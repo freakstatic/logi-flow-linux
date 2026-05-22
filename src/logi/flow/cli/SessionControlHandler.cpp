@@ -1,0 +1,105 @@
+
+#include "logi/flow/cli/SessionControlHandler.hpp"
+
+#include "logi/flow/cli/CliClipboard.hpp"
+#include "logi/flow/cli/CliCommon.hpp"  // tokenValue, parseInt, parseDouble, fmtFloat, parseDirectionValue, startsWith, kControlClientRecvTimeoutMs
+#include "logi/flow/cli/CliSettings.hpp"
+#include "logi/flow/cli/SocketUtil.hpp"  // acceptPending, fdReadable, recv
+
+#include <sys/socket.h>  // recv
+
+#include <array>
+#include <optional>
+
+namespace logi::flow::cli {
+
+namespace {
+// Daemon-local timeout (ms) used only by SessionControlHandler.
+constexpr std::int64_t kControlClientRecvTimeoutMs = 2000;
+constexpr std::int64_t kFlowSocketReadMs = 1000;
+}  // namespace
+
+void SessionControlHandler::process() {
+    if (!controlEnabled)
+        return;
+    while (true) {
+        logi::flow::cli::UniqueFd client(logi::flow::cli::acceptPending(controlFd));
+        if (!client)
+            break;
+        if (logi::flow::cli::fdReadable(client.get(), int(kControlClientRecvTimeoutMs))) {
+            std::array<char, 4096> buf{};
+            ssize_t n = recv(client.get(), buf.data(), buf.size(), 0);
+            logi::flow::cli::Args tokens = logi::flow::cli::splitWhitespace(
+                n > 0 ? logi::flow::cli::trim(std::string(buf.data(), static_cast<std::size_t>(n))) : "");
+            Bytes reply = dispatcher.handleServerControl(
+                tokens, connected, peerHostName, peerChannelKnown, peerChannel, sessionFrames, sessionKeyId, [&]() {
+                    std::string directionValue = logi::flow::cli::tokenValue(tokens, "direction");
+                    std::string posValue = logi::flow::cli::tokenValue(tokens, "pos");
+                    std::string countValue = logi::flow::cli::tokenValue(tokens, "count");
+                    std::string hidIndexValue = logi::flow::cli::tokenValue(tokens, "hid-index");
+                    std::string hidTimeoutValue = logi::flow::cli::tokenValue(tokens, "hid-timeout-ms");
+                    std::uint32_t direction = 0;
+                    auto posParsed =
+                        posValue.empty() ? std::optional<double>(0.55) : logi::flow::cli::parseDouble(posValue);
+                    auto countParsed =
+                        countValue.empty() ? std::optional<int>(4) : logi::flow::cli::parseInt(countValue);
+                    auto hidIndexParsed = logi::flow::cli::parseInt(hidIndexValue);
+                    auto hidTimeoutParsed = hidTimeoutValue.empty() ? std::optional<int>(int(kFlowSocketReadMs))
+                                                                    : logi::flow::cli::parseInt(hidTimeoutValue);
+                    if (directionValue.empty() || !logi::flow::cli::parseDirectionValue(directionValue, &direction))
+                        return Bytes("error invalid direction; use 0|1|forward|reverse|left|right\n");
+                    if (!posParsed || *posParsed < 0.0 || *posParsed > 1.0)
+                        return Bytes("error invalid pos; use 0.0..1.0\n");
+                    if (!countParsed || *countParsed <= 0 || *countParsed > 10)
+                        return Bytes("error invalid count; use 1..10\n");
+                    if (!hidIndexValue.empty() && (!hidIndexParsed || *hidIndexParsed < 0))
+                        return Bytes("error invalid hid-index; run hid-list first\n");
+                    if (!hidTimeoutParsed || *hidTimeoutParsed <= 0)
+                        return Bytes("error invalid hid-timeout-ms\n");
+                    std::string message;
+                    bool sent = sendInitiateFlowCommand(direction, float(*posParsed), *countParsed, &message);
+                    out << "control " << message << "; waiting for peer SetCurrentHost\n";
+                    if (!sent)
+                        return Bytes("error " + message + "\n");
+                    return Bytes("ok switch requested direction=" + std::to_string(direction) +
+                                 " pos=" + logi::flow::cli::fmtFloat(*posParsed) +
+                                 " count=" + std::to_string(*countParsed) + "\n");
+                });
+            // Handle deferred commands requiring session context
+            {
+                std::string replyStr(reply.begin(), reply.end());
+                if (logi::flow::cli::startsWith(replyStr, "defer:unpair")) {
+                    connected = false;
+                    reply = Bytes("ok unpaired\n");
+                } else if (logi::flow::cli::startsWith(replyStr, "defer:disable") ||
+                           logi::flow::cli::startsWith(replyStr, "defer:enable")) {
+                    const bool enable = logi::flow::cli::startsWith(replyStr, "defer:enable");
+                    if (!connected || !peerChannelKnown || !localChannel.has_value())
+                        reply = Bytes("error no active Flow session with known peer\n");
+                    else {
+                        const auto responseCounter = std::uint32_t(lastSettingsCounter + 1);
+                        std::string msg;
+                        reply = logi::flow::cli::sendPeerSettingsControlFrame(
+                            sock, sessionKeyId, sessionKey, localHostName, std::uint32_t(localChannel.value()), peerHostName,
+                            peerChannel, responseCounter, enable, true, bootstrapKeyId, bootstrapKey, &msg);
+                        if (logi::flow::cli::startsWith(reply, "ok")) {
+                            peerState.enabled = enable;
+                            saveKnownPeerState(peerState);
+                            lastSettingsCounter = responseCounter;
+                            out << "control " << (enable ? "enable" : "disable") << ": " << msg << "\n";
+                        }
+                    }
+                } else if (logi::flow::cli::startsWith(replyStr, "defer:clipboard")) {
+                    std::string msg;
+                    reply = logi::flow::cli::sendClipboardControlFrames(sock, sessionKeyId, sessionKey, localHostName,
+                                                                        tokens, &msg);
+                    if (logi::flow::cli::startsWith(reply, "ok"))
+                        out << "control " << msg << "\n";
+                }
+            }
+            (void)logi::flow::cli::writeAll(client.get(), reply);
+        }
+    }
+}
+
+}  // namespace logi::flow::cli

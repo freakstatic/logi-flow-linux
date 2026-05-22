@@ -416,10 +416,28 @@ FARS!GlobalDataPacket
 version:          u16 = 0x0001
 payload_length:   varint
 hostname:         length-prefixed string (sender's hostname)
-nested frames:    one or more nested FARS frames (e.g. SetOwnerPacket)
+object_marker:    03 03 02
+object_size:      encoded size of the nested object payload
+inner_marker:     u8 = 0x01
+inner_length:     encoded size
+allocator_length: encoded size
+allocator:        ASCII "DefaultAllocator"
+inner_body:       nested plaintext FARS body (e.g. SetOwnerPacket)
 ```
 
-Contains the sender's hostname and nested FARS frames. The `SetOwnerPacket` is always found inside a `GlobalDataPacket`.
+Exact layout from `parseGlobalDataPayloadResult()`:
+
+```text
+<host_len> <host>
+03 03 02
+<object_size>
+01
+<inner_len>
+<allocator_len> "DefaultAllocator"
+<inner_fars_body>
+```
+
+Contains the sender's hostname and nested plaintext FARS frames. The `SetOwnerPacket` is always found inside a `GlobalDataPacket`, and unlike `DeviceDataPacket`, the nested body here is not separately bootstrap-encrypted.
 
 ### SetOwnerPacket (nested inside GlobalDataPacket)
 
@@ -438,11 +456,32 @@ FARS!DeviceDataPacket
 version:          u16 = 0x0001
 payload_length:   varint
 serial/identity:  8 bytes (0006b0234c477493)
-flags/counter:    several u32/u16 fields
-nested frames:    one or more nested encrypted Marconi frames (bootstrap key)
+channel:          u32be
+object_marker:    03 03 02
+object_size:      encoded size, observed = inner_frame_len + 84
+inner_marker:     u8 = 0x01
+inner_length:     encoded size
+allocator_length: encoded size
+allocator:        ASCII "DefaultAllocator"
+inner_frame:      nested Marconi frame encrypted with the bootstrap key
+tail:             84 bytes, host/context-specific
 ```
 
-The body after the header contains a **second layer** of encryption using the bootstrap key. Decrypting that inner frame yields one of: `SettingsPacket`, `InitiateFlowPacket`, or `SetCurrentHostPacket`.
+Exact layout from `extractDeviceDataInnerFrameResult()`:
+
+```text
+0006b0234c477493
+<channel:u32be>
+03 03 02
+<object_size>
+01
+<inner_len>
+<allocator_len> "DefaultAllocator"
+<bootstrap_encrypted_inner_marconi_frame>
+<84-byte tail>
+```
+
+The body after the header contains a **second layer** of encryption using the bootstrap key. Decrypting that inner frame yields one of: `ClientDeviceConnectPacket`, `ServerDeviceConnectPacket`, `SettingsPacket`, `InitiateFlowPacket`, or `SetCurrentHostPacket`.
 
 ### SettingsPacket (nested, bootstrap-key encrypted inside DeviceDataPacket)
 
@@ -459,21 +498,106 @@ serial/identity:  8 bytes (0006b0234c477493)
 channel:          u32 (sender Flow channel)
 counter:          u32 (increments each settings change, e.g. 0x36e5, 0x36e6, 0x36e7)
 layout:           len-prefixed string, usually "horizontal"
-state_blob:       25 bytes from captures:
-                  0100010100000006b35b42c4573600000000ffffffff0101
-peer rows[]:
-  channel:        u32
-  keyboardChannel:u32 (row's linked keyboard channel; ffffffff only for empty/no-keyboard row)
-  hostname:       length-prefixed string
-  enabled:        u8 (0x01 = enabled, 0x00 = disabled)
+state_blob:       22 bytes in all settled 2026-06-06 captures
+rows[]:           heterogeneous row variants; see below
 ```
+
+Observed state blob variants:
+
+```text
+keyboard link OFF, linked channels known:
+0100010100000006b35b42c457360000000000000000
+
+keyboard link ON, linked channels known:
+0100010100010006b35b42c457360000000000000000
+
+placeholder / unknown keyboard-channel variant:
+010001010000ffffffffffffffff00000000ffffffff
+```
+
+Byte-by-byte interpretation of the 22-byte `state_blob`:
+
+```text
+offset  size  example        meaning
+0x00    1     01             `on` boolean
+0x01    1     00 / 01        `ctrlKey` boolean
+0x02    1     00 / 01        `copyPaste` boolean
+0x03    1     01             `dragDrop` boolean
+0x04    1     00 / 01        `hotCorners` boolean
+0x05    1     00 / 01        `keyboardLink` boolean
+0x06    4     0006b35b       keyboardId (439131) when known, else ffffffff
+0x0a    4     42c45736       keyboardSerialNumber (1120163638) when known, else ffffffff
+0x0e    4     00000000       trailing u32 #1; zero in all known-identity and placeholder variants seen so far
+0x12    4     00000000       trailing u32 #2; zero in known-identity variants, ffffffff in placeholder variants
+```
+
+What is confirmed vs still open:
+
+- Confirmed:
+  - bytes `0x00..0x05` match the live Windows Flow XML booleans
+    - `on`, `ctrlKey`, `copyPaste`, `dragDrop`, `hotCorners`, `keyboardLink`
+  - bytes `0x06..0x09` are `keyboardId`
+  - bytes `0x0a..0x0d` are `keyboardSerialNumber`
+- Not fully decoded yet:
+  - exact meaning of the last two u32s beyond the placeholder vs known-identity distinction
+
+The boolean mapping is backed directly by live Logi Options+ mouse XML on both Windows peers:
+
+```xml
+<settings
+  on="true"
+  ctrlKey="false"
+  copyPaste="true"
+  dragDrop="true"
+  hotCorners="false"
+  keyboardLink="true"
+  keyboardId="439131"
+  keyboardSerialNumber="1120163638">
+```
+
+which matches the observed blob prefix exactly:
+
+```text
+01 00 01 01 00 01 0006b35b 42c45736
+```
+
+Historical stability note:
+
+- Across the older 2026-05-27 captures, `ctrlKey`, `copyPaste`, and `keyboardLink` each toggled as single inner-blob bytes.
+- `keyboardId` / `keyboardSerialNumber` stayed fixed.
+- The trailing two u32s did not surface as the changing part in those action captures.
+- So far, only two trailing forms have been observed:
+  - known keyboard identity: `00000000 00000000`
+  - placeholder / unknown keyboard-channel view: `00000000 ffffffff`
+
+Observed row variants after the state blob:
+
+```text
+compact host-only row:
+  hostname:       length-prefixed string
+  enabled:        u8
+
+full row:
+  channel:        u32be
+  keyboardChannel:u32be
+  hostname:       length-prefixed string (may be empty)
+  enabled:        u8
+```
+
+Important corrections from live three-host captures:
+
+- The rows are not always "sender first".
+- A `full row` can legally carry an empty hostname (`host_len = 0`, then `enabled = 0x01`).
+- `keyboardChannel = ffffffff` is the no-keyboard / placeholder sentinel.
+- In three-host linked sessions, the first row can be a compact host-only row, followed by one or more full rows.
+- The `state_blob` is 22 bytes, not 23.
 
 Example working two-row payload for `.241` channel 1 and `.27` channel 2:
 
 ```text
 0006b0234c477493 00000001 <counter>
 15 "horizontal"
-0100010100000006b35b42c4573600000000ffffffff0101
+0100010100000006b35b42c457360000000000000000
 00000001 00000001 15 "desktop-pc" 01
 00000002 00000002 1d "dinm1H85271XBC" 01
 ```
@@ -485,6 +609,76 @@ If Linux sends its own row as `ffffffff`, the Windows peer can show Flow online 
 trigger the linked keyboard on host switch.
 
 For position/unpair operations, the peer rows can contain `--remove-from-flow` as a length-prefixed string instead of a hostname, with additional flag bytes.
+
+### Settled 3-host SettingsPacket examples (`.20`, `.172`, `.56`)
+
+Final stable `.20 <-> .56` / `.172 <-> .56` captures on 2026-06-06 resolved to these exact inner `SettingsPacket` payloads:
+
+1. `.20 -> .56`, counter `0x3dcd`, keyboard link OFF:
+
+```text
+0006b0234c477493 00000000 00003dcd
+15 "horizontal"
+0100010100000006b35b42c457360000000000000000
+1f "DESKTOP-6JKCGN0" 01
+00000001 00000001 1f "DESKTOP-BHSEAP9" 01
+00000002 ffffffff 1d "dinm1H85271XBC" 01
+```
+
+2. `.56 -> .20`, counter `0x3dce`, placeholder keyboard-channel view:
+
+```text
+0006b0234c477493 00000002 00003dce
+15 "horizontal"
+010001010000ffffffffffffffff00000000ffffffff
+1f "DESKTOP-6JKCGN0" 01
+00000001 ffffffff 01 "" 01
+00000002 ffffffff 1d "dinm1H85271XBC" 01
+```
+
+3. Final settled linked state (`.20 -> .56`, counter `0x3dd1`) with keyboard link ON:
+
+```text
+0006b0234c477493 00000000 00003dd1
+15 "horizontal"
+0100010100010006b35b42c457360000000000000000
+1f "DESKTOP-6JKCGN0" 01
+00000001 00000001 1f "DESKTOP-BHSEAP9" 01
+00000002 ffffffff 1d "dinm1H85271XBC" 01
+```
+
+4. `.172 -> .56`, counter `0x3dd0`, same settled three-host topology from channel 1:
+
+```text
+0006b0234c477493 00000001 00003dd0
+15 "horizontal"
+0100010100000006b35b42c457360000000000000000
+1f "DESKTOP-6JKCGN0" 01
+00000001 00000001 1f "DESKTOP-BHSEAP9" 01
+00000002 ffffffff 1d "dinm1H85271XBC" 01
+```
+
+These captures confirm that the final three-host steady state is encoded entirely through nested `SettingsPacket` updates inside `DeviceDataPacket`, with no post-bootstrap `GlobalDataPacket` phase on the settled `.56` links.
+
+### Settled 3-host session choreography (`.56`)
+
+Recovered inner packet sequence for the final stable sessions:
+
+#### `.20:50322 <-> .56:59869` (keyId `b01c1266...`)
+
+1. `ClientDeviceConnectPacket` from `.20` (`DESKTOP-6JKCGN0`, channel 0)
+2. `ServerDeviceConnectPacket` from `.56` (`dinm1H85271XBC`, channel 2)
+3. `SettingsPacket` x7
+4. `HeartbeatPacket` every ~15s
+
+#### `.172:54728 <-> .56:59869` (keyId `440d0747...`)
+
+1. `ClientDeviceConnectPacket` from `.172` (`DESKTOP-BHSEAP9`, channel 1)
+2. `ServerDeviceConnectPacket` from `.56` (`dinm1H85271XBC`, channel 2)
+3. `SettingsPacket` x2
+4. `HeartbeatPacket` every ~15s
+
+There were no `GlobalDataPacket`s on either final stable `.56` link after bootstrap.
 
 ### InitiateFlowPacket (nested, bootstrap-key encrypted inside DeviceDataPacket)
 

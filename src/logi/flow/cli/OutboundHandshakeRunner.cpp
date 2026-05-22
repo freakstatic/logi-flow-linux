@@ -1,0 +1,575 @@
+
+#include "logi/flow/cli/OutboundHandshakeRunner.hpp"
+
+#include "logi/flow/cli/CliCommon.hpp"
+#include "logi/flow/cli/CliServeConfig.hpp"
+#include "logi/flow/cli/SocketUtil.hpp"
+#include "logi/flow/lib/FlowProtocol.hpp"
+#include "logi/flow/lib/PlaintextPacket.hpp"
+
+#include <sys/socket.h>
+
+#include <array>
+#include <cerrno>
+
+namespace logi::flow::cli {
+namespace {
+
+using logi::flow::cli::Clock;
+using logi::flow::cli::connectTcp;
+using logi::flow::cli::elapsedMs;
+using logi::flow::cli::fdReadable;
+using logi::flow::cli::left;
+using logi::flow::cli::setNonblock;
+using logi::flow::cli::UniqueFd;
+using logi::flow::cli::writeAll;
+using logi::flow::lib::decryptAesGcm;
+using logi::flow::lib::decryptInnerDeviceData;
+using logi::flow::lib::deriveFromSecretAndSalt;
+using logi::flow::lib::deriveX25519SharedSecret;
+using logi::flow::lib::analyzeSettingsReplyPlan;
+using logi::flow::lib::extractClientHandshakeMaterial;
+using logi::flow::lib::extractDeviceDataSettingsTail;
+using logi::flow::lib::flowSlotFromLocalChannel;
+using logi::flow::lib::makeClientConnectDeviceDataFrame;
+using logi::flow::lib::makeClientHelloFrame;
+using logi::flow::lib::makeGlobalSetOwnerFrame;
+using logi::flow::lib::makeHeartbeatEchoFrame;
+using logi::flow::lib::makeInitiateFlowDeviceDataFrame;
+using logi::flow::lib::makePeerClientHelloMaterial;
+using logi::flow::lib::makePromoteConnectionFrame;
+using logi::flow::lib::makeSetCurrentHostDeviceDataFrame;
+using logi::flow::lib::makeSettingsDeviceDataFrame;
+using logi::flow::lib::makeSettingsDeviceDataFrameFromTemplateRows;
+using logi::flow::lib::parseDeviceConnectPayload;
+using logi::flow::lib::parseGlobalDataPayload;
+using logi::flow::lib::parseMarconiFrame;
+using logi::flow::lib::parsePlaintextFarsPacket;
+using logi::flow::lib::parseSettingsRows;
+using logi::flow::lib::readU32BeAt;
+using logi::flow::lib::settingsCounterFromPayload;
+using logi::flow::lib::takeOneFrame;
+using logi::flow::lib::SettingsReplyPlan;
+
+}  // namespace
+
+std::uint32_t OutboundHandshakeRunner::localFlowSlot() const noexcept {
+    return flowSlotFromLocalChannel(std::uint32_t(context_.localChannel.value()));
+}
+
+bool OutboundHandshakeRunner::udpReadable() const {
+    return (context_.udpFd >= 0 && fdReadable(context_.udpFd, int(context_.outboundUdpPollMs))) ||
+           (context_.udpPeerFd >= 0 && fdReadable(context_.udpPeerFd, int(context_.outboundUdpPollMs)));
+}
+
+int OutboundHandshakeRunner::run(const std::string& targetIp) {
+    auto& ctx = context_;
+    auto& out = ctx.out;
+    auto& err = ctx.err;
+    auto& peerState = ctx.peerState;
+    auto& adState = ctx.adState;
+    auto& outboundSession = ctx.outboundSession;
+    auto& preSessionControl = ctx.preSessionControl;
+    auto& presence = ctx.presence;
+    auto& discovery = ctx.discovery;
+    auto& peerFlow = ctx.peerFlow;
+    auto& hidSwitcher = ctx.hidSwitcher;
+    auto& localChannel = ctx.localChannel;
+    if (!localChannel.has_value()) {
+        err << "outbound: local Flow channel is not resolved yet\n";
+        return 1;
+    }
+    auto& reconnectEnabled = ctx.reconnectEnabled;
+    auto& savedPeerPresenceEnabled = ctx.savedPeerPresenceEnabled;
+    auto& savedPeerReconnectEnabled = ctx.savedPeerReconnectEnabled;
+    auto& postRemovePairingSessionActive = ctx.postRemovePairingSessionActive;
+    auto& advertisePeerAddress = ctx.advertisePeerAddress;
+    auto& pendingOutboundPeer = ctx.pendingOutboundPeer;
+    auto& error = ctx.error;
+    const auto& runForever = ctx.runForever;
+    const auto& manualAdvertise = ctx.manualAdvertise;
+    const auto& noReconnect = ctx.noReconnect;
+    const auto& localHostName = ctx.localHostName;
+    const auto& stateFile = ctx.stateFile;
+    const auto& removeGuardFile = ctx.removeGuardFile;
+    const auto& bootstrapKeyId = ctx.bootstrapKeyId;
+    const auto& bootstrapKey = ctx.bootstrapKey;
+    const auto& daemonStart = ctx.daemonStart;
+    auto& saveKnownPeerState = ctx.saveKnownPeerState;
+
+    out << "trying outbound connection to " << targetIp << ":" << cli::kFlowTunnelPort << "\n";
+    const bool outSavedReconnect =
+        peerState.valid && !adState.pairingAdvertiseActive(daemonStart) && targetIp == peerState.peerAddress;
+    outboundSession.clear();
+    outboundSession.lastPaired = false;
+
+    UniqueFd outSock(connectTcp(targetIp, cli::kFlowTunnelPort, int(ctx.outboundTcpConnectMs), err));
+    if (!outSock) {
+        out << "outbound connect failed\n";
+        return 0;
+    }
+
+    int outSockFd = outSock.get();
+    setNonblock(outSockFd);
+    int outFrames = 0;
+
+    auto clientHello = makePeerClientHelloMaterial(localHostName, &error);
+    if (clientHello.clientHelloBody.empty()) {
+        err << "outbound ClientHello build failed: " << error << "\n";
+        return outFrames;
+    }
+
+    Bytes outClientObject;
+    if (!extractClientHandshakeMaterial(clientHello.clientHelloBody, nullptr, nullptr, &outClientObject, &error) ||
+        outClientObject.empty()) {
+        err << "outbound ClientHello material extract failed: " << error << "\n";
+        return outFrames;
+    }
+
+    Bytes clientHelloFrame = makeClientHelloFrame(clientHello.clientHelloBody, bootstrapKeyId, bootstrapKey, &error);
+    if (writeAll(outSockFd, clientHelloFrame) <= 0) {
+        err << "outbound ClientHello write failed\n";
+        return outFrames;
+    }
+
+    out << "sent ClientHello outbound\n";
+
+    Bytes outBuffer;
+    bool outConnected = true;
+    auto outStart = Clock::now();
+    outboundSession.peerHostName = peerState.valid ? peerState.peerHostName : std::string{};
+    std::uint32_t outPeerChannel = peerState.valid ? peerState.peerChannel : 0;
+    std::uint32_t outLastSettingsCounter = 0;
+    int outSettingsReplyCount = 0;
+    bool outSentPostRemoveInitialSettings = false;
+    bool outPairingSettingsComplete = false;
+    bool outSentSavedReconnectOwner = false;
+    bool outSentPostRemoveHeartbeatOwner = false;
+    bool outSentPostRemoveInitiateFlow = false;
+    bool outSawRemoveFromFlow = false;
+    const bool outPairingAfterRemove = adState.pairingAdvertiseActive(daemonStart) && adState.pairAdvertiseAfterRemove;
+    if (outPairingAfterRemove)
+        postRemovePairingSessionActive = true;
+    Bytes outLastHandledSettingsPayload;
+
+    auto outHeartbeatTime = Clock::now();
+    while (outConnected && (runForever || elapsedMs(outStart) < ctx.outboundHandshakeTimeoutMs)) {
+        preSessionControl.process();
+        if (!fdReadable(outSockFd, int(ctx.flowSocketReadMs))) {
+            if (adState.advertisingActive(daemonStart))
+                presence.broadcast();
+            if (udpReadable())
+                discovery.drain();
+            // Windows closes the session when we initiate the first outbound heartbeat.
+            // Stay passive here and only echo peer HeartbeatPacket frames when received.
+            (void)outHeartbeatTime;
+            preSessionControl.process();
+            continue;
+        }
+
+        std::array<char, 8192> obuf{};
+        ssize_t on = recv(outSockFd, obuf.data(), obuf.size(), 0);
+        if (on < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (udpReadable())
+                discovery.drain();
+            preSessionControl.process();
+            continue;
+        }
+        if (on <= 0) {
+            outConnected = false;
+            break;
+        }
+
+        out << "outbound recv " << on << " bytes\n";
+        outBuffer.append(obuf.data(), std::size_t(on));
+        Bytes orawFrame;
+        while (takeOneFrame(&outBuffer, &orawFrame)) {
+            Frame oframe;
+            if (!parseMarconiFrame(orawFrame, &oframe, &error))
+                continue;
+
+            if (oframe.keyId == bootstrapKeyId) {
+                Bytes opt;
+                if (!decryptAesGcm(oframe, bootstrapKey, &opt, &error)) {
+                    err << "outbound: bootstrap decrypt failed: " << error << "\n";
+                    continue;
+                }
+
+                auto plainPacket = parsePlaintextFarsPacket(opt);
+                const Bytes& obody = plainPacket.body;
+                const auto& oklass = plainPacket.klass();
+
+                if (oklass == "ServerHelloPacket" && outboundSession.sessionKeyId.empty()) {
+                    Bytes srvPub;
+                    Bytes outServerObject;
+                    (void)extractClientHandshakeMaterial(obody, &srvPub, &outboundSession.sessionKeyId,
+                                                         &outServerObject, &error);
+                    if (srvPub.empty() || outServerObject.empty()) {
+                        err << "outbound: failed to extract ServerHello: " << error << "\n";
+                        outConnected = false;
+                        break;
+                    }
+
+                    Bytes secret = deriveX25519SharedSecret(clientHello.privateKey, srvPub, &error);
+                    if (secret.size() != 32) {
+                        err << "outbound: failed to derive session key\n";
+                        outConnected = false;
+                        break;
+                    }
+
+                    Bytes salt(1, '\x01');
+                    salt += outClientObject;
+                    salt += outServerObject;
+                    outboundSession.sessionKey = deriveFromSecretAndSalt(secret, salt, 32, 1, "SHA512", &error);
+                    if (outboundSession.sessionKey.size() != 32) {
+                        err << "outbound: failed to derive wrapped session key: " << error << "\n";
+                        outConnected = false;
+                        break;
+                    }
+                    outboundSession.sockFd = outSockFd;
+                    outboundSession.active = true;
+                    outboundSession.frames = outFrames;
+                    // Real Windows flow: ClientHello -> ServerHello -> PromoteConnection (bootstrap),
+                    // then first-session-key DeviceData. No ClientKeyExchange before first data.
+                    {
+                        const Bytes promoteFrame =
+                            makePromoteConnectionFrame(localHostName, bootstrapKeyId, bootstrapKey, &error);
+                        if (promoteFrame.empty())
+                            err << "outbound PromoteConnection build failed: " << error << "\n";
+                        else {
+                            if (writeAll(outSockFd, promoteFrame) > 0)
+                                out << "sent PromoteConnection outbound frame=" << promoteFrame.size() << "\n";
+                            else
+                                err << "outbound PromoteConnection write failed\n";
+                        }
+                    }
+                    // DeviceData(ClientDeviceConnect) first, matching captured .172 -> .27 pairing.
+                    {
+                        const Bytes clientConnectFrame = makeClientConnectDeviceDataFrame(
+                            localHostName, localFlowSlot(), bootstrapKeyId, bootstrapKey, outboundSession.sessionKeyId,
+                            outboundSession.sessionKey, &error);
+                        out << "outbound ClientDeviceConnect frame=" << clientConnectFrame.size() << " bytes\n";
+                        if (!clientConnectFrame.empty()) {
+                            if (writeAll(outSockFd, clientConnectFrame) > 0)
+                                out << "sent outbound DeviceData(ClientDeviceConnect)\n";
+                            else
+                                err << "outbound ClientDeviceConnect write failed\n";
+                        }
+                    }
+                    // Keep startup minimal. Settled .56 captures show the initiator sends only
+                    // DeviceData(ClientDeviceConnect) here, then waits for the peer
+                    // DeviceData(SettingsPacket) before replying with exactly one corrected
+                    // SettingsPacket.
+                }
+                continue;
+            }
+
+            if (!outboundSession.sessionKeyId.empty() && oframe.keyId == outboundSession.sessionKeyId) {
+                Bytes opt;
+                if (!decryptAesGcm(oframe, outboundSession.sessionKey, &opt, &error))
+                    continue;
+
+                ++outFrames;
+                auto plainPacket = parsePlaintextFarsPacket(opt);
+                const Bytes& obody = plainPacket.body;
+                const auto& oklass = plainPacket.klass();
+                const auto& opayload = plainPacket.payload();
+                out << "outbound session " << oklass << " bytes=" << opt.size() << "\n";
+                if (oklass == "DeviceDataPacket") {
+                    std::string innerClass;
+                    Bytes innerPayload;
+                    if (decryptInnerDeviceData(opayload, bootstrapKeyId, bootstrapKey, &innerClass, &innerPayload,
+                                               &error)) {
+                        out << "outbound DeviceData inner=" << innerClass << "\n";
+                        if (innerClass == "ServerDeviceConnectPacket" || innerClass == "ClientDeviceConnectPacket") {
+                            if (auto info = parseDeviceConnectPayload(innerPayload)) {
+                                outboundSession.peerHostName = info->hostName;
+                                outPeerChannel = info->channel;
+                                outboundSession.peerChannelKnown = true;
+                                outboundSession.peerChannel = outPeerChannel;
+                                outboundSession.frames = outFrames;
+                                out << "outbound peer DeviceConnect host=" << outboundSession.peerHostName
+                                    << " channel=" << outPeerChannel << "\n";
+                                cli::PersistedPeerState updated;
+                                updated.valid = !targetIp.empty() && localChannel.has_value();
+                                updated.peerAddress = targetIp;
+                                updated.peerHostName = outboundSession.peerHostName;
+                                updated.localHostName = localHostName;
+                                updated.localChannel = std::uint32_t(localChannel.value());
+                                updated.peerChannel = outPeerChannel;
+                                updated.settingsCounter = peerState.settingsCounter;
+                                updated.enabled = peerState.enabled;
+                                if (saveKnownPeerState(updated)) {
+                                    peerState = updated;
+                                    reconnectEnabled = !manualAdvertise && !noReconnect;
+                                    savedPeerPresenceEnabled = true;
+                                    savedPeerReconnectEnabled = outSavedReconnect ? !noReconnect : false;
+                                    out << "saved outbound paired peer " << outboundSession.peerHostName << "@"
+                                        << targetIp << " state=" << stateFile << "\n";
+                                }
+                                if (!outSentPostRemoveInitialSettings && !outSavedReconnect && outPairingAfterRemove) {
+                                    std::uint32_t initialCounter =
+                                        peerState.settingsCounter > 0 ? peerState.settingsCounter + 1 : 1;
+                                    const std::uint32_t initialLocalKeyboardChannel =
+                                        lib::defaultSettingsKeyboardChannel(std::uint32_t(localChannel.value()));
+                                    const std::uint32_t initialPeerKeyboardChannel = outPeerChannel;
+                                    std::string errStr;
+                                    Bytes frame = makeSettingsDeviceDataFrame(
+                                        localHostName, std::uint32_t(localChannel.value()),
+                                        initialLocalKeyboardChannel, outboundSession.peerHostName, outPeerChannel,
+                                        initialPeerKeyboardChannel, initialCounter, peerState.enabled, true,
+                                        bootstrapKeyId, bootstrapKey, Bytes{}, outboundSession.sessionKeyId,
+                                        outboundSession.sessionKey, &errStr);
+                                    if (!frame.empty()) {
+                                        if (writeAll(outSockFd, frame) > 0) {
+                                            outSentPostRemoveInitialSettings = true;
+                                            outLastSettingsCounter = initialCounter;
+                                            outboundSession.lastSettingsCounter = initialCounter;
+                                            peerState.settingsCounter = initialCounter;
+                                            if (peerState.valid)
+                                                saveKnownPeerState(peerState);
+                                            out << "sent outbound post-remove DeviceData(SettingsPacket) counter="
+                                                << initialCounter << " localKeyboardChannel="
+                                                << initialLocalKeyboardChannel << " peerKeyboardChannel="
+                                                << initialPeerKeyboardChannel << "\n";
+                                            if (outPairingAfterRemove && !outSentPostRemoveInitiateFlow) {
+                                                const std::uint32_t flowSlotChannel =
+                                                    flowSlotFromLocalChannel(std::uint32_t(localChannel.value()));
+                                                Bytes flowFrame = makeInitiateFlowDeviceDataFrame(
+                                                    flowSlotChannel, false, bootstrapKeyId, bootstrapKey,
+                                                    outboundSession.sessionKeyId, outboundSession.sessionKey, &error);
+                                                if (!flowFrame.empty() && writeAll(outSockFd, flowFrame) > 0) {
+                                                    outSentPostRemoveInitiateFlow = true;
+                                                    out << "sent outbound DeviceData(InitiateFlowPacket) x1 after "
+                                                           "post-remove initial Settings channel="
+                                                        << flowSlotChannel << "\n";
+                                                }
+                                            }
+                                        } else {
+                                            err << "outbound post-remove SettingsPacket send failed: " << errStr
+                                                << "\n";
+                                        }
+                                    } else {
+                                        err << "outbound post-remove SettingsPacket build failed: " << errStr << "\n";
+                                    }
+                                } else if (!outSavedReconnect) {
+                                    out << "waiting for outbound peer SettingsPacket before sending corrected reply\n";
+                                }
+                            }
+                        } else if (innerClass == "SettingsPacket") {
+                            if (innerPayload == outLastHandledSettingsPayload) {
+                                out << "received duplicate outbound SettingsPacket; ignoring retransmit\n";
+                                continue;
+                            }
+                            outLastHandledSettingsPayload = innerPayload;
+                            outLastSettingsCounter = settingsCounterFromPayload(innerPayload, outLastSettingsCounter);
+                            outboundSession.lastSettingsCounter = outLastSettingsCounter;
+                            if (peerState.valid && outLastSettingsCounter > peerState.settingsCounter) {
+                                peerState.settingsCounter = outLastSettingsCounter;
+                                saveKnownPeerState(peerState);
+                            }
+                            out << "received outbound SettingsPacket counter=" << outLastSettingsCounter << "\n";
+                            const auto settingsRows = parseSettingsRows(innerPayload);
+                            const Bytes outKbdLinkTail = extractDeviceDataSettingsTail(opayload, bootstrapKeyId);
+                            for (const auto& row : settingsRows) {
+                                out << "outbound peer Settings row host=" << row.hostName
+                                    << (row.isCompact ? " (compact)" : "") << " channel=" << row.channel
+                                    << " keyboardChannel=" << row.keyboardChannel << " enabled=" << int(row.enabled)
+                                    << "\n";
+                            }
+                            if (!outKbdLinkTail.empty()) {
+                                out << "captured outbound SettingsPacket keyboard-link tail bytes="
+                                    << outKbdLinkTail.size() << "\n";
+                            }
+                            const SettingsReplyPlan settingsPlan =
+                                analyzeSettingsReplyPlan(settingsRows, localHostName, std::uint32_t(localChannel.value()),
+                                                         outboundSession.peerHostName, outPeerChannel);
+                            if (settingsPlan.action == SettingsReplyPlan::Action::RemoveFromFlow) {
+                                outSawRemoveFromFlow = true;
+                                outboundSession.switchReady = false;
+                                outPairingSettingsComplete = false;
+                                cli::PersistedPeerState resetState;
+                                resetState.enabled = true;
+                                resetState.localHostName = localHostName;
+                                if (localChannel.has_value())
+                                    resetState.localChannel = std::uint32_t(localChannel.value());
+                                peerState = resetState;
+                                reconnectEnabled = false;
+                                savedPeerPresenceEnabled = false;
+                                savedPeerReconnectEnabled = false;
+                                adState.pairAdvertise = false;
+                                adState.untilMs = 0;
+                                advertisePeerAddress.clear();
+                                pendingOutboundPeer.clear();
+                                adState.startRemovePendingGuard(elapsedMs(daemonStart) + ctx.pairAfterRemoveTimeoutMs,
+                                                                removeGuardFile, err);
+                                if (!logi::flow::cli::removePeerStateFile(stateFile))
+                                    err << "failed to remove peer state " << stateFile << "\n";
+                                out << "peer requested remove-from-flow; cleared paired state and stopped "
+                                       "advertising; next pairing requires InitiateDiscovery\n";
+                                continue;
+                            }
+                            if (outSavedReconnect) {
+                                out << "saved-peer reconnect received SettingsPacket; not sending pairing Settings "
+                                       "reply\n";
+                                continue;
+                            }
+
+                            if (settingsPlan.action == SettingsReplyPlan::Action::Defer) {
+                                // During pairing some peers still emit placeholder or partial rows
+                                // before the corrected Settings update arrives.
+                                if (settingsRows.empty())
+                                    out << "outbound peer Settings rows unparsed; deferring reply\n";
+                                else
+                                    out << "outbound peer Settings rows incomplete; deferring reply\n";
+                            } else if (outPairingAfterRemove && settingsPlan.peerRowConfirmed &&
+                                       !settingsPlan.duplicateLocalRows) {
+                                outPairingSettingsComplete = true;
+                                reconnectEnabled = !manualAdvertise && !noReconnect;
+                                savedPeerPresenceEnabled = true;
+                                savedPeerReconnectEnabled = false;
+                                outboundSession.lastSettingsCounter = outLastSettingsCounter;
+                                if (peerState.valid) {
+                                    peerState.settingsCounter = outLastSettingsCounter;
+                                    saveKnownPeerState(peerState);
+                                }
+                                outboundSession.active = true;
+                                outboundSession.frames = outFrames;
+                                outboundSession.peerChannelKnown = true;
+                                outboundSession.peerChannel = outPeerChannel;
+                                outboundSession.sockFd = outSockFd;
+                                out << "outbound post-remove Settings finalized by peer; accepted without Settings "
+                                       "echo; keeping session open\n";
+                            } else if (outSettingsReplyCount < (outPairingAfterRemove ? 2 : 1)) {
+                                std::uint32_t responseCounter = outLastSettingsCounter;
+                                std::string errStr;
+                                Bytes frame = makeSettingsDeviceDataFrameFromTemplateRows(
+                                    settingsRows, localHostName, settingsPlan.localChannel.value(),
+                                    settingsPlan.localKeyboardChannel.value(), outboundSession.peerHostName,
+                                    settingsPlan.peerChannel.value(), settingsPlan.peerKeyboardChannel.value(),
+                                    responseCounter,
+                                    peerState.enabled, true, bootstrapKeyId, bootstrapKey, outKbdLinkTail,
+                                    outboundSession.sessionKeyId, outboundSession.sessionKey, &errStr);
+                                if (frame.empty() || writeAll(outSockFd, frame) <= 0) {
+                                    err << "outbound SettingsPacket send failed: " << errStr << "\n";
+                                    continue;
+                                }
+                                ++outSettingsReplyCount;
+                                outLastSettingsCounter = responseCounter;
+                                outboundSession.lastSettingsCounter = responseCounter;
+                                if (peerState.valid) {
+                                    peerState.settingsCounter = responseCounter;
+                                    saveKnownPeerState(peerState);
+                                }
+                                out << "building outbound Settings row host=" << localHostName
+                                    << " channel=" << settingsPlan.localChannel.value()
+                                    << " keyboardChannel=" << settingsPlan.localKeyboardChannel.value()
+                                    << " peerHost=" << outboundSession.peerHostName
+                                    << " peerChannel=" << settingsPlan.peerChannel.value()
+                                    << " peerKeyboardChannel=" << settingsPlan.peerKeyboardChannel.value() << "\n";
+                                outboundSession.switchReady = false;
+                                out << "sent outbound DeviceData(SettingsPacket) x1 counter=" << responseCounter
+                                    << "\n";
+                                outPairingSettingsComplete = true;
+                                reconnectEnabled = !manualAdvertise && !noReconnect;
+                                savedPeerPresenceEnabled = true;
+                                savedPeerReconnectEnabled = false;
+                                if (settingsPlan.peerRowConfirmed && !settingsPlan.duplicateLocalRows)
+                                    out << "outbound Settings finalized paired rows; waiting for peer "
+                                           "owner/heartbeat or close\n";
+                                else
+                                    out << "outbound Settings reply accepted as pairing completion candidate\n";
+                                out << "outbound Settings reply sent; waiting for peer SetCurrentHost/owner\n";
+                            }
+                            // Do not initiate a Flow switch as part of pairing. Captured Windows pairing
+                        } else if (innerClass == "InitiateFlowPacket") {
+                            notePeerInitiateFlow(innerPayload, "outbound peer", &peerFlow, out);
+                            for (int i = 0; i < 1; ++i) {
+                                const Bytes frame = makeSetCurrentHostDeviceDataFrame(
+                                    localFlowSlot(), bootstrapKeyId, bootstrapKey, outboundSession.sessionKeyId,
+                                    outboundSession.sessionKey, &error);
+                                if (frame.empty() || writeAll(outSockFd, frame) <= 0) {
+                                    err << "outbound SetCurrentHost send failed: " << error << "\n";
+                                    continue;
+                                }
+                                out << "sent outbound DeviceData(SetCurrentHost) x1\n";
+                            }
+                        } else if (innerClass == "SetCurrentHostPacket") {
+                            if (innerPayload.size() >= 4) {
+                                peerFlow.ackTarget = readU32BeAt(innerPayload, 0);
+                                peerFlow.ackSeen = true;
+                                ++peerFlow.ackSeq;
+                                out << "outbound local InitiateFlow acknowledged targetFlowChannel="
+                                    << peerFlow.ackTarget << " seq=" << peerFlow.ackSeq << "\n";
+                            }
+                            // After our outbound InitiateFlow, the peer's SetCurrentHost tells
+                            // this receiver to follow the peer Easy-Switch slot, not to snap
+                            // back to the local saved slot.
+                            hidSwitcher.switchLocalHidFromSetCurrentHost(innerPayload, "outbound peer", true);
+                        }
+                    } else {
+                        err << "failed to decrypt outbound DeviceData inner: " << error << "\n";
+                    }
+                } else if (oklass == "GlobalDataPacket") {
+                    std::string globalInnerClass;
+                    Bytes globalInnerPayload;
+                    std::string globalOwnerHost;
+                    if (parseGlobalDataPayload(opayload, &globalInnerClass, &globalInnerPayload, &globalOwnerHost)) {
+                        out << "outbound GlobalData owner=" << globalOwnerHost << " inner=" << globalInnerClass
+                            << "\n";
+                        if (globalInnerClass == "SetOwnerPacket") {
+                            if (outSavedReconnect && !outSentSavedReconnectOwner) {
+                                const Bytes globalFrame = makeGlobalSetOwnerFrame(
+                                    localHostName, outboundSession.sessionKeyId, outboundSession.sessionKey, &error);
+                                if (!globalFrame.empty() && writeAll(outSockFd, globalFrame) > 0) {
+                                    outSentSavedReconnectOwner = true;
+                                    out << "sent outbound GlobalData(SetOwnerPacket self) x1 for saved reconnect\n";
+                                }
+                            }
+                            outboundSession.switchReady = true;
+                            out << "received outbound GlobalData(SetOwnerPacket) confirmation\n";
+                        }
+                    } else {
+                        out << "outbound GlobalData parse failed\n";
+                    }
+                } else if (oklass == "HeartbeatPacket") {
+                    const Bytes heartbeatFrame =
+                        makeHeartbeatEchoFrame(obody, outboundSession.sessionKeyId, outboundSession.sessionKey, &error);
+                    if (!heartbeatFrame.empty() && writeAll(outSockFd, heartbeatFrame) > 0) {
+                        out << "echoed outbound HeartbeatPacket\n";
+                        if (outPairingAfterRemove && outSentPostRemoveInitialSettings && !outPairingSettingsComplete &&
+                            !outSentPostRemoveHeartbeatOwner) {
+                            const Bytes globalFrame = makeGlobalSetOwnerFrame(
+                                localHostName, outboundSession.sessionKeyId, outboundSession.sessionKey, &error);
+                            if (!globalFrame.empty() && writeAll(outSockFd, globalFrame) > 0) {
+                                outSentPostRemoveHeartbeatOwner = true;
+                                outPairingSettingsComplete = true;
+                                out << "sent outbound GlobalData(SetOwnerPacket self) x1 after post-remove "
+                                       "heartbeat\n";
+                            }
+                        }
+                        outboundSession.switchReady = true;
+                        outHeartbeatTime = Clock::now();
+                        outboundSession.active = true;
+                        outboundSession.frames = outFrames;
+                        outboundSession.peerChannelKnown = true;
+                        outboundSession.peerChannel = outPeerChannel;
+                        outboundSession.sockFd = outSockFd;
+                    } else {
+                        err << "outbound HeartbeatPacket echo failed: " << error << "\n";
+                    }
+                }
+            }
+        }
+    }
+
+    out << "outbound finished frames=" << outFrames << " connected=" << (outConnected ? 1 : 0) << "\n";
+    outboundSession.lastReady = outboundSession.switchReady && !outSawRemoveFromFlow;
+    outboundSession.lastPaired = outPairingSettingsComplete && !outSawRemoveFromFlow;
+    if (outPairingAfterRemove)
+        postRemovePairingSessionActive = false;
+    outboundSession.clear();
+    return outFrames;
+}
+
+}  // namespace logi::flow::cli

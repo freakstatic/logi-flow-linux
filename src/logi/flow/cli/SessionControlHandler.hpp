@@ -1,0 +1,60 @@
+
+#pragma once
+
+#include "logi/flow/cli/ControlDispatcher.hpp"
+#include "logi/flow/cli/PeerState.hpp"  // PersistedPeerState
+
+#include <cstdint>
+#include <functional>
+#include <iosfwd>
+#include <optional>
+#include <string>
+
+namespace logi::flow::cli {
+
+// In-session control request handler.  Accepts pending control
+// clients while an inbound Flow session is active, dispatches through
+// ControlDispatcher, and applies deferred actions against the active
+// session state (connected, sock, session keys, counters, etc.).
+struct SessionControlHandler {
+    // --- socket + flags ---
+    int controlFd;
+    const bool& controlEnabled;
+
+    // --- active session state (read+write via dispatcher) ---
+    bool& connected;
+    const std::string& peerHostName;
+    const bool& peerChannelKnown;
+    const std::uint32_t& peerChannel;
+    const int& sessionFrames;
+    const Bytes& sessionKeyId;
+    const Bytes& sessionKey;
+    int& sock;  // used to write Settings / clipboard frames back to peer
+
+    // --- session counters / persisted state ---
+    logi::flow::cli::PersistedPeerState& peerState;
+    std::uint32_t& lastSettingsCounter;
+
+    // --- crypto + config ---
+    std::optional<int>& localChannel;
+    const std::string& localHostName;
+    const Bytes& bootstrapKeyId;
+    const Bytes& bootstrapKey;
+
+    // --- dispatcher ---
+    ControlDispatcher& dispatcher;
+
+    // --- output stream ---
+    std::ostream& out;
+
+    // --- callbacks supplied by the daemon runtime ---
+    std::function<bool(const logi::flow::cli::PersistedPeerState&)> saveKnownPeerState;
+    std::function<bool(std::uint32_t, float, int, std::string*)> sendInitiateFlowCommand;
+
+    // Main entry point.  Loops accepting and dispatching pending
+    // control clients until no more are pending.  No-op if
+    // `controlEnabled` is false.
+    void process();
+};
+
+}  // namespace logi::flow::cli

@@ -29,3 +29,7 @@ dist/
 *.pcapng
 *.log
 dump/
+
+# Python caches
+__pycache__/
+*.py[cod]

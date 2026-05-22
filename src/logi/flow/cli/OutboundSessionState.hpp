@@ -1,0 +1,47 @@
+
+#pragma once
+
+#include "logi/flow/lib/MarconiCrypto.hpp"
+
+#include <cstdint>
+#include <string>
+
+namespace logi::flow::cli {
+
+// Shared state for an outbound Flow session while commandServePeer is waiting
+// for an inbound peer. PreSessionControlHandler reads this state so control
+// commands can operate on a session initiated by the daemon before Windows
+// reconnects inbound.
+struct OutboundSessionState {
+    bool active = false;
+    bool switchReady = false;
+    bool lastReady = false;
+    bool lastPaired = false;
+
+    std::string peerHostName;
+    bool peerChannelKnown = false;
+    std::uint32_t peerChannel = 0;
+    std::uint32_t lastSettingsCounter = 0;
+
+    int frames = 0;
+    Bytes sessionKeyId;
+    Bytes sessionKey;
+    int sockFd = -1;
+
+    void clear() {
+        // Preserve lastReady/lastPaired; callers use those result flags after
+        // clearing per-connection handles and key material.
+        active = false;
+        switchReady = false;
+        peerHostName.clear();
+        peerChannelKnown = false;
+        peerChannel = 0;
+        lastSettingsCounter = 0;
+        frames = 0;
+        sessionKeyId.clear();
+        sessionKey.clear();
+        sockFd = -1;
+    }
+};
+
+}  // namespace logi::flow::cli

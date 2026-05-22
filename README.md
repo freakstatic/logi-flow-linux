@@ -4,10 +4,8 @@ A Linux-native replacement for Logi Options+ with deeper ecosystem integration t
 
 ## Goals
 1. Device discovery and management (USB Unifying/Bolt + Bluetooth)
-2. Logitech account login (SSO via id.logi.com)
-3. Cloud settings sync
-4. Flow: automatic cursor/clipboard switching at screen edges
-5. Qt5 GUI + system tray
+2. Flow: automatic cursor/clipboard switching at screen edges
+3. Qt5 GUI + system tray
 
 ## Architecture
 
@@ -20,17 +18,17 @@ A Linux-native replacement for Logi Options+ with deeper ecosystem integration t
 ┌──────────────▼──────────────────────┐
 │          Core Daemon                 │
 │  ┌──────────┐ ┌────────┐ ┌────────┐ │
-│  │ HID++    │ │ Flow   │ │ Auth   │ │
-│  │ Protocol │ │ Engine │ │ SSO   │ │
+│  │ HID++    │ │ Flow   │ │ Update │ │
+│  │ Protocol │ │ Engine │ │ Check  │ │
 │  └──────────┘ └────────┘ └────────┘ │
-│  ┌──────────┐ ┌────────┐ ┌────────┐ │
-│  │ Device   │ │ Cloud  │ │ Update │ │
-│  │ Manager  │ │ Sync   │ │ Check  │ │
-│  └──────────┘ └────────┘ └────────┘ │
+│  ┌──────────┐                        │
+│  │ Device   │                        │
+│  │ Manager  │                        │
+│  └──────────┘                        │
 └─────────────────────────────────────┘
         │               │
-   USB/BT/HID++     HTTPS to Logitech
-   (via hidraw)     (flow, accounts, backup)
+   USB/BT/HID++     LAN Flow transport
+   (via hidraw)     (Marconi packets)
 ```
 
 ## Tech Stack
@@ -47,11 +45,7 @@ A Linux-native replacement for Logi Options+ with deeper ecosystem integration t
 ```
 Linux/
 ├── src/
-│   ├── daemon/        — Core daemon (device mgmt, HID++ engine)
-│   ├── ui/            — Qt5 GUI
-│   ├── protocols/     — Protobuf definitions + HID++ protocol
-│   ├── flow/          — Flow edge detection + host switching
-│   └── auth/          — Logitech SSO (PKCE OAuth2)
+│   └── logi/flow/     — Flow lib, CLI daemon/runtime, and Qt UI
 ├── docs/              — Reverse engineering notes
 │   ├── REVERSE_ENGINEERING.md — Full RE findings
 │   └── PROTO_EXTRACTION.md   — Proto extraction methodology
@@ -105,14 +99,12 @@ Current verified behavior:
 - [x] Windows binary analysis
 - [x] Protocol namespace mapping (70+ .proto files identified)
 - [x] Flow protocol structure identified
-- [x] Account/SSO flow mapped (PKCE OAuth2)
 - [x] Cloud endpoints discovered
 - [x] Protobuf descriptors extracted from agent binary (72 files)
 - [x] .proto files reconstructed (1,162 messages, 259 enums)
 - [ ] Implement HID++ protocol layer
 - [x] Implement initial Flow CLI crypto/KDF/decrypt tooling
 - [ ] Implement Flow engine
-- [ ] Implement Account SSO
 - [ ] Build Qt5 UI
 
 ## References
