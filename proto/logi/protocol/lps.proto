@@ -1,0 +1,778 @@
+syntax = "proto2";
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/wrappers.proto";
+
+package logi.protocol.lps;
+
+enum ErrorCode {
+  Success = 0;
+  InvalidFunction = 1;
+  NotFound = 2;
+  AccessDenied = 5;
+  BadFormat = 11;
+  InvalidData = 13;
+  NotImplemented = 120;
+  BadArguments = 160;
+  Busy = 170;
+  AlreadyExists = 183;
+  GenericError = -1;
+}
+
+enum MessageType {
+  None = 0;
+  Request = 1;
+  Event = 2;
+  Response = 3;
+}
+
+message Endpoint {
+  enum State {
+    INVALID_STATE = 0;
+    CREATED = 1;
+    SHUTTING_DOWN = 2;
+    LOADING_DEPOT = 3;
+    LOADING_RESOURCES = 4;
+    LOADED = 5;
+    INSTALLATION_RUNNING = 6;
+    INSTALLATION_INVALID = 7;
+    INSTALLED = 8;
+    DISCONNECTED = 9;
+    WAITING_LPS_PROCESS = 10;
+    CONNECTING = 11;
+    CONNECTED = 12;
+    PENDING_HANDSHAKE = 13;
+    ACTIVE = 14;
+  }
+
+  message Information {
+    optional logi.protocol.lps.Endpoint.State state = 1;
+  }
+
+  message Control {
+    enum Type {
+      INVALID_TYPE = 0;
+      START = 1;
+      STOP = 2;
+    }
+
+    optional logi.protocol.lps.Endpoint.Control.Type type = 1;
+    optional uint32 delay = 2;
+    optional bool force = 3;
+  }
+
+}
+
+message Watchdog {
+  message Condition {
+    enum Type {
+      INVALID_TYPE = 0;
+      PROCESS = 1;
+      APPLICATION_ID = 2;
+      MUTEX = 3;
+    }
+
+    enum State {
+      INVALID_STATE = 0;
+      PRESENT = 1;
+      NOT_PRESENT = 2;
+    }
+
+    optional logi.protocol.lps.Watchdog.Condition.Type type = 1;
+    optional logi.protocol.lps.Watchdog.Condition.State state = 2;
+    optional string name = 3;
+  }
+
+  message CommandLine {
+    optional string executable = 1;
+    repeated string arguments = 2;
+    optional bool is_system = 3;
+    optional string new_working_dir = 4;
+  }
+
+  message WatchSettings {
+    enum ModificatorType {
+      INVALID_TYPE = 0;
+      ADDITION = 1;
+      MULTIPLICATION = 2;
+    }
+
+    optional uint32 base_timeout = 1;
+    optional uint32 timeout_modificator = 2;
+    optional uint32 timeout_max = 3;
+    optional uint32 retries_max = 4;
+    optional logi.protocol.lps.Watchdog.WatchSettings.ModificatorType modificator_type = 5;
+  }
+
+  message ShutdownPolicy {
+    enum Type {
+      INVALID_TYPE = 0;
+      PROCESS = 1;
+      BUNDLE_ID = 2;
+    }
+
+    optional logi.protocol.lps.Watchdog.ShutdownPolicy.Type type = 1;
+    optional string name = 2;
+  }
+
+  optional logi.protocol.lps.Watchdog.Condition active_condition = 1;
+  repeated logi.protocol.lps.Watchdog.Condition start_conditions = 2;
+  optional logi.protocol.lps.Watchdog.CommandLine start_command = 3;
+  optional logi.protocol.lps.Watchdog.CommandLine stop_command = 4;
+  optional logi.protocol.lps.Watchdog.ShutdownPolicy shutdown_policy = 5;
+  optional logi.protocol.lps.Watchdog.WatchSettings watch_settings = 6;
+  optional bool keepalive = 7;
+}
+
+message Configuration {
+  optional string platform = 1;
+  repeated string activation_devices = 2;
+  optional logi.protocol.lps.Watchdog watchdog = 3;
+}
+
+message Configurations {
+  repeated logi.protocol.lps.Configuration configurations = 1;
+}
+
+message GenericMessage {
+  optional int32 id = 1;
+  optional string name = 2;
+  optional string channel = 3;
+  optional logi.protocol.lps.MessageType message_type = 4;
+  optional google.protobuf.Value data = 5;
+  optional google.protobuf.Value parameters = 6;
+  optional string error_message = 7;
+  optional logi.protocol.lps.ErrorCode error_code = 8;
+}
+
+message HandshakeRequest {
+  optional int32 minimum_protocol_version = 1;
+  optional int32 maximum_protocol_version = 2;
+}
+
+message HandshakeResponse {
+  optional int32 negotiated_protocol_version = 1;
+}
+
+message ServiceStatus {
+  optional int32 status = 1;
+  optional int32 uptime = 2;
+  optional string version = 3;
+}
+
+message LoggingStartup {
+  optional bool enabled = 1;
+}
+
+message LoggingStatus {
+  optional bool enabled = 1;
+  optional string log_directory = 2;
+}
+
+message LoginInfo {
+  optional bool logged_in = 1;
+  optional string user_id = 2;
+  optional string user_display_name = 3;
+}
+
+message UserInfo {
+  optional string id = 1;
+  optional string display_name = 2;
+}
+
+message LogoutUserRequest {
+  optional bool forget_me = 1;
+}
+
+message StartDeviceRequest {
+  optional string icon_size = 1;
+  optional string device_type = 2;
+}
+
+message ScreenInfo {
+  optional string resolution = 1;
+  optional int32 dpi = 2;
+}
+
+message StartDeviceResponse {
+  repeated logi.protocol.lps.ScreenInfo screens = 1;
+}
+
+message SetProperties {
+  repeated int32 icon_sizes = 1;
+}
+
+message ButtonEvent {
+  optional string device_id = 1;
+  optional uint32 control_id = 2;
+  optional string event_type = 3;
+}
+
+message MouseEvent {
+  optional string device_id = 1;
+  optional uint32 control_id = 2;
+  optional string event_type = 3;
+}
+
+message EncoderEvent {
+  optional string device_id = 1;
+  optional uint32 control_id = 2;
+  optional string event_type = 3;
+  optional int32 clicks = 4;
+}
+
+message SendInput {
+  optional int32 clicks = 1;
+}
+
+message ExecuteAction {
+  optional string action_name = 1;
+  optional int32 number_of_ticks = 2;
+  optional google.protobuf.Struct action_parameters = 3;
+}
+
+message ExecuteRegisteredAction {
+  optional string registered_action_id = 1;
+  optional int32 number_of_ticks = 2;
+}
+
+message GetPluginActions {
+  optional string plugin_name = 1;
+}
+
+message RegisterActionRequest {
+  message ActionParametersEntry {
+    optional string key = 1;
+    optional string value = 2;
+  }
+
+  optional string action_name = 1;
+  optional int32 number_of_ticks = 2;
+  repeated logi.protocol.lps.RegisterActionRequest.ActionParametersEntry action_parameters = 3;
+}
+
+message RegisterActionResponse {
+  optional string action_name = 1;
+}
+
+message UnregisterAction {
+  optional string registered_action_id = 1;
+}
+
+message TelemetryStatus {
+  optional bool enabled = 1;
+}
+
+message GetServiceStateRequest {
+  optional string client_type = 1;
+}
+
+message GetServiceStateResponse {
+  optional string software_version = 1;
+  optional int32 software_type = 2;
+  optional google.protobuf.Value connected_devices = 3;
+  optional string last_seen_device = 4;
+  optional google.protobuf.Value last_seen_applications = 5;
+  optional google.protobuf.Value follow_active_applications = 6;
+  optional google.protobuf.Value current_applications = 7;
+  optional google.protobuf.Value device_states = 8;
+  optional google.protobuf.Value locked_applications = 9;
+  optional bool is_bluetooth_enabled = 10;
+  repeated string paired_bluetooth_devices = 11;
+  optional google.protobuf.Value user_info = 12;
+  optional google.protobuf.Value overlay_settings = 13;
+  optional google.protobuf.Value application_backup_settings = 14;
+  optional google.protobuf.Value software_update_info = 15;
+  optional string current_language = 16;
+  repeated string supported_languages = 17;
+  optional string base_marketplace_url = 18;
+  optional bool is_production = 19;
+}
+
+message PluginStatus {
+  optional string plugin_name = 1;
+  optional string status = 2;
+  optional string message = 3;
+  optional string support_url = 4;
+  optional string support_url_title = 5;
+}
+
+message PluginPreference {
+  optional string name = 1;
+  optional string display_name = 2;
+  optional bool has_logout = 3;
+  optional string login_url_title = 4;
+  optional string logout_url_title = 5;
+  optional string logout_url = 6;
+  optional string login_url = 7;
+  optional string description = 8;
+  optional bool is_valid = 9;
+  optional bool is_required = 10;
+  optional string error_message = 11;
+  optional string value = 12;
+  optional string access_token = 13;
+  optional string type = 14;
+  optional string refresh_token = 15;
+}
+
+message PluginInfo {
+  message LicenseInfo {
+    optional bool is_license_required = 1;
+    optional bool is_license_available = 2;
+    optional bool is_trial_license = 3;
+    optional string license_last_day = 4;
+  }
+
+  message Mode {
+    optional string plugin_name = 1;
+    optional string name = 2;
+    optional string display_name = 3;
+    optional string description = 4;
+    optional string parent_name = 5;
+    optional bool is_customizable = 6;
+    optional bool has_sub_modes = 7;
+  }
+
+  optional string name = 1;
+  optional string display_name = 2;
+  optional string description = 3;
+  optional string author = 4;
+  optional string copyright = 5;
+  optional string version = 6;
+  optional string homepage = 7;
+  optional string icon16x16 = 8;
+  optional string icon32x32 = 9;
+  optional string icon48x48 = 10;
+  optional string icon256x256 = 11;
+  repeated logi.protocol.lps.PluginPreference plugin_preferences = 12;
+  repeated logi.protocol.lps.PluginInfo.Mode modes = 13;
+  optional logi.protocol.lps.PluginStatus plugin_status = 14;
+  optional bool requires_admin_install = 15;
+  optional bool requires_admin_uninstall = 16;
+  optional bool will_be_enabled_at_next_startup = 17;
+  optional bool require_application_close_on_install = 18;
+  optional bool is_application_plugin = 19;
+  optional bool is_additional_plugin = 20;
+  optional string supported_devices = 21;
+  optional bool can_be_uninstalled = 22;
+  optional bool is_available_in_marketplace = 23;
+  optional logi.protocol.lps.PluginInfo.LicenseInfo license_info = 24;
+}
+
+message Action {
+  optional string name = 1;
+  optional string display_name = 2;
+  optional string description = 3;
+  optional string group_name = 4;
+  optional bool is_command = 5;
+  optional string super_group_name = 6;
+  optional string icon = 7;
+  repeated string mode_names = 8;
+  optional int32 order_id = 9;
+  optional bool is_reset_command = 10;
+  optional string reset_command_name = 11;
+  optional bool is_widget = 12;
+  optional string action_parameter = 13;
+  optional bool is_multi_state = 14;
+  optional bool is_profile_action_template = 15;
+  optional string profile_action_type = 16;
+  optional string template_id = 17;
+  optional bool show_as_single_action = 18;
+  optional bool is_hidden = 19;
+}
+
+message GetPluginActionsRequest {
+  optional string plugin_name = 1;
+}
+
+message GetPluginActionsResponse {
+  repeated logi.protocol.lps.PluginInfo plugins = 1;
+  repeated logi.protocol.lps.Action actions = 2;
+}
+
+message GetPluginsRequest {
+  optional string device_type = 1;
+}
+
+message GetPluginsResponse {
+  repeated logi.protocol.lps.PluginInfo plugins = 1;
+}
+
+message PluginLoadedEvent {
+  optional string plugin_name = 1;
+  optional logi.protocol.lps.PluginInfo plugin_info = 2;
+}
+
+message PluginUnloadedEvent {
+  optional string plugin_name = 1;
+}
+
+message InstallPluginFromFileRequest {
+  optional string file_name = 1;
+}
+
+message InstallPluginFromMarketplaceRequest {
+  optional string package_id = 1;
+  optional string package_version_id = 2;
+}
+
+message InstallPluginFromMarketplaceRequestEvent {
+  optional string package_id = 1;
+  optional string package_version_id = 2;
+  optional bool is_application_plugin = 3;
+  optional string display_name = 4;
+  optional string description = 5;
+  optional string version = 6;
+  optional string icon = 7;
+  optional string author = 8;
+  optional string homepage_url = 9;
+}
+
+message PluginInstallationStartedEvent {
+  optional int32 web_socket_port_number = 1;
+}
+
+message PluginInstallationProgressEvent {
+  optional int32 progress_percentage = 1;
+}
+
+message PluginInstallationFinishedEvent {
+  optional int32 error_code = 1;
+}
+
+message PluginStatusChangedEvent {
+  optional logi.protocol.lps.PluginStatus plugin_status = 1;
+}
+
+message PluginActionsChanged {
+  optional string plugin_name = 1;
+  optional bool commands_modified = 2;
+  optional bool adjustments_modified = 3;
+}
+
+message UninstallPluginRequest {
+  optional string plugin_name = 1;
+}
+
+message ProcessLoupedeckUrlRequest {
+  optional string url = 1;
+}
+
+message ProcessingLoupedeckUrlFinishedEvent {
+  optional string url = 1;
+  optional int32 error_code = 2;
+  optional string error_message = 3;
+}
+
+message GetActions {
+}
+
+message GetActionsResponse {
+  message Entry {
+    optional string name = 1;
+    optional string displayName = 2;
+    optional string description = 3;
+    optional string groupName = 4;
+    optional string superGroupName = 5;
+    optional bool isProfileAction = 6;
+  }
+
+  repeated logi.protocol.lps.GetActionsResponse.Entry commands = 1;
+  repeated logi.protocol.lps.GetActionsResponse.Entry adjustments = 2;
+}
+
+message LpsEnabledInBackgroundStatus {
+  enum State {
+    UNDEFINED = 0;
+    ON = 1;
+    OFF = 2;
+  }
+
+  optional logi.protocol.lps.LpsEnabledInBackgroundStatus.State status = 1;
+  optional bool is_locked = 2;
+  optional bool is_showing_toggle = 3;
+}
+
+message UpdateEasySwitch {
+  message Device {
+    message Channel {
+      optional int32 channel = 1;
+      optional string display_name = 2;
+    }
+
+    optional string device_id = 1;
+    optional string display_name = 2;
+    optional int32 channel = 3;
+    repeated logi.protocol.lps.UpdateEasySwitch.Device.Channel channels = 4;
+  }
+
+  repeated logi.protocol.lps.UpdateEasySwitch.Device devices = 1;
+}
+
+message TriggerEasySwitch {
+  optional string device_id = 1;
+  optional int32 channel = 2;
+}
+
+message SetOverlaySettings {
+  optional bool enabled = 1;
+}
+
+message GetOverlaySettings {
+  optional bool enabled = 1;
+}
+
+message OverlaySettingsChanged {
+  optional bool enabled = 1;
+}
+
+message EnableEventTracingRequest {
+  optional bool enable_tracing = 1;
+  optional bool enable_logging = 2;
+}
+
+message EnableEventTracingResponse {
+  optional bool is_tracing_enabled = 1;
+  optional bool is_loggingEnabled = 2;
+}
+
+message Plugin {
+  message Event {
+    optional string name = 1;
+    optional string display_name = 2;
+    optional string description = 3;
+  }
+
+  message EventSource {
+    optional string name = 1;
+    optional string display_name = 2;
+    optional string description = 3;
+    optional string icon = 4;
+    optional string icon_type = 5;
+    optional string plugin_data_directory_path = 6;
+    repeated logi.protocol.lps.Plugin.Event events = 7;
+    repeated string capabilities = 8;
+  }
+
+  message EventSourceArrivedResponse {
+    optional logi.protocol.lps.Plugin.EventSource event_source = 1;
+  }
+
+  message EventSourceModifiedResponse {
+    optional logi.protocol.lps.Plugin.EventSource event_source = 1;
+  }
+
+  message EventSourceDepartedResponse {
+    optional logi.protocol.lps.Plugin.EventSource event_source = 1;
+  }
+
+  message EventRaised {
+    optional string event_source_name = 1;
+    optional string event_name = 2;
+  }
+
+  message EventRaisedResponse {
+    optional logi.protocol.lps.Plugin.EventRaised event = 1;
+  }
+
+  message GetEventSourcesResponse {
+    repeated logi.protocol.lps.Plugin.EventSource event_sources = 1;
+  }
+
+}
+
+message LpsAssignment {
+  optional string action_id = 1;
+  optional string slot_id = 2;
+  optional string display_name = 3;
+  optional string profile_id = 4;
+  optional string category = 5;
+  optional string description = 6;
+}
+
+message PluginPreferenceChangedEvent {
+  optional string plugin_name = 1;
+  optional logi.protocol.lps.PluginPreference plugin_preference = 2;
+}
+
+message StartActionEditorData {
+  optional string action_name = 1;
+}
+
+message StopActionEditorData {
+  optional string action_name = 1;
+  optional bool is_canceled = 2;
+}
+
+message PluginActionControlState {
+  optional string name = 1;
+  optional string value = 2;
+  optional bool is_enabled = 3;
+  optional bool is_visible = 4;
+}
+
+message PluginActionState {
+  optional string action_name = 1;
+  optional string control_name = 2;
+  repeated logi.protocol.lps.PluginActionControlState control_states = 3;
+}
+
+message PluginActionControlValue {
+  optional string name = 1;
+  optional string display_name = 2;
+  optional string description = 3;
+}
+
+message ActionListboxItemsResponse {
+  optional google.protobuf.Struct action_edit_state = 1;
+  optional string control_name = 2;
+  repeated logi.protocol.lps.PluginActionControlValue items = 3;
+  optional string selected_item_name = 4;
+}
+
+message ProfileActionControlPropertyValueRequest {
+  optional string action_name = 1;
+  optional string control_name = 2;
+  optional string control_value = 3;
+  optional string property_name = 4;
+}
+
+message UpdateProfileActionControlPropertyValue {
+  optional string action_name = 1;
+  optional string control_name = 2;
+  optional string control_value = 3;
+  optional string property_name = 4;
+  optional string property_value = 5;
+}
+
+message ProfileActionControlsStateRequest {
+  optional string action_name = 1;
+  repeated logi.protocol.lps.PluginActionControlState control_states = 2;
+}
+
+message ProfileActionControlState {
+  optional string control_name = 1;
+  optional string message_name = 2;
+  optional string message_value = 3;
+  optional string hint = 4;
+}
+
+message ProfileActionControlsStateResponse {
+  repeated logi.protocol.lps.ProfileActionControlState values = 1;
+}
+
+message ShowOverlayEventData {
+  optional string device_id = 1;
+  optional string primary_text = 2;
+  optional google.protobuf.StringValue primary_icon = 3;
+  optional google.protobuf.StringValue secondary_text = 4;
+  optional string secondary_icon = 5;
+  optional uint32 background_color = 6;
+  optional uint32 foreground_color = 7;
+}
+
+message HideOverlayEventData {
+  optional string device_id = 1;
+}
+
+message ShowDeviceEventData {
+  optional string device_id = 1;
+  optional bool show = 2;
+}
+
+message AdjustmentValueData {
+  optional string value_string = 1;
+  optional string format_string = 2;
+  optional float value = 3;
+  optional float min_value = 4;
+  optional float max_value = 5;
+  optional float default_value = 6;
+}
+
+message NestedControlAssignments {
+  repeated logi.protocol.lps.ControlAssignment control_assignments = 1;
+}
+
+message ControlAssignment {
+  message ActionAssignment {
+    optional string action_name = 1;
+    optional string display_name = 2;
+    optional string image = 3;
+    optional string active_image = 4;
+    optional uint32 plugin_background_color = 5;
+    optional uint32 plugin_foreground_color = 6;
+    optional uint32 background_color = 7;
+    optional uint32 foreground_color = 8;
+    optional google.protobuf.StringValue adjustment_value = 9;
+    optional logi.protocol.lps.AdjustmentValueData adjustment_value_data = 10;
+  }
+
+  optional uint32 control_id = 1;
+  optional logi.protocol.lps.ControlAssignment.ActionAssignment press_action_assignment = 2;
+  optional logi.protocol.lps.ControlAssignment.ActionAssignment rotate_action_assignment = 3;
+  repeated logi.protocol.lps.ControlAssignment nested_control_assignments = 4;
+}
+
+message AssignmentsChangedData {
+  optional string device_id = 1;
+  repeated logi.protocol.lps.ControlAssignment control_assignments = 2;
+}
+
+message AssignmentChangedData {
+  optional string device_id = 1;
+  optional logi.protocol.lps.ControlAssignment control_assignment = 2;
+}
+
+message AdjustmentValueChangedData {
+  optional int32 control_id = 1;
+  optional string action_name = 2;
+  optional google.protobuf.StringValue adjustment_value = 3;
+  optional logi.protocol.lps.AdjustmentValueData adjustment_value_data = 4;
+  optional int32 adjustment_clicks = 5;
+}
+
+message StartRadialMenuDeviceRequestParameters {
+  optional string device_id = 1;
+  optional string device_model = 2;
+  optional string firmware_version = 3;
+  optional string serial_number = 4;
+  optional int32 image_width = 5;
+  optional int32 image_height = 6;
+}
+
+message RequestDeviceRedraw {
+  optional string device_id = 1;
+  optional int32 image_width = 2;
+  optional int32 image_height = 3;
+}
+
+message SetImageSize {
+  optional string device_id = 1;
+  optional uint32 image_width = 2;
+  optional uint32 image_height = 3;
+}
+
+message LibraryPackageUpdatesAvailable {
+  message PackageUpdates {
+    optional string type = 1;
+    optional string name = 2;
+    optional string display_name = 3;
+    optional string version = 4;
+    optional string description = 5;
+    optional string author = 6;
+    optional string copyright = 7;
+    optional string license = 8;
+    optional string license_url = 9;
+    optional string home_page_url = 10;
+    optional string support_page_url = 11;
+    optional string more_content_url = 12;
+    optional string icon16x16 = 13;
+    optional string icon32x32 = 14;
+    optional string icon48x48 = 15;
+    optional string icon256x256 = 16;
+    optional bool is_available_in_marketplace = 17;
+  }
+
+  repeated logi.protocol.lps.LibraryPackageUpdatesAvailable.PackageUpdates updates = 1;
+}
+

@@ -1,0 +1,67 @@
+syntax = "proto2";
+
+import "logi/protocol/mouse.proto";
+import "logi/protocol/macros.proto";
+import "logi/protocol/firmware_lighting.proto";
+import "logi/protocol/util.proto";
+
+package logi.protocol.onboard_profiles;
+
+message Info {
+  enum ProfileID {
+    PROFILE_UNKNOWN = 0;
+    PROFILE_1 = 1;
+    PROFILE_2 = 2;
+    PROFILE_3 = 3;
+    PROFILE_4 = 4;
+    PROFILE_5 = 5;
+    PROFILE_ROM_1 = 6;
+    PROFILE_ROM_2 = 7;
+    PROFILE_ROM_3 = 8;
+    PROFILE_ROM_4 = 9;
+    PROFILE_ROM_5 = 10;
+    PROFILE_ALL = 11;
+    PROFILE_CURRENT = 12;
+  }
+
+  repeated logi.protocol.onboard_profiles.Info.ProfileID profile_ids = 2;
+}
+
+message ProfileDirectory {
+  message Entry {
+    optional logi.protocol.onboard_profiles.Info.ProfileID onboard_slot_id = 1;
+    optional bool enabled = 2;
+    optional string name = 3;
+    optional uint32 report_rate = 4;
+    optional logi.protocol.mouse.Dpi.Table dpi_table = 5;
+    optional logi.protocol.util.Enable angle_snapping = 6;
+    optional logi.protocol.firmware_lighting.Effects lighting = 7;
+    repeated logi.protocol.onboard_profiles.MacroMapping button_mappings = 8;
+    repeated logi.protocol.onboard_profiles.MacroMapping gshift_mappings = 9;
+  }
+
+  repeated logi.protocol.onboard_profiles.ProfileDirectory.Entry directory_entries = 1;
+  optional logi.protocol.onboard_profiles.Info.ProfileID active_profile = 2;
+}
+
+message MacroMapping {
+  optional uint32 button = 1;
+  optional logi.protocol.macros.Macro macro = 2;
+}
+
+message ProfileSlot {
+  optional string profile_id = 1;
+  optional logi.protocol.onboard_profiles.Info.ProfileID onboard_slot_id = 2;
+}
+
+message OnboardMode {
+  enum Mode {
+    INVALID = 0;
+    HOST = 1;
+    ONBOARD = 2;
+  }
+
+  optional logi.protocol.onboard_profiles.OnboardMode.Mode mode = 1;
+  optional bool is_temporary = 2;
+}
+

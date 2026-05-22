@@ -1,0 +1,61 @@
+---
+# Project formatting profile.
+# Base: Google C++ style, tuned for the current C++20/Qt/Linux codebase.
+Language: Cpp
+BasedOnStyle: Google
+Standard: c++20
+
+ColumnLimit: 120
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ContinuationIndentWidth: 4
+ConstructorInitializerIndentWidth: 4
+AccessModifierOffset: -4
+NamespaceIndentation: None
+
+DerivePointerAlignment: false
+PointerAlignment: Left
+ReferenceAlignment: Pointer
+
+AllowShortFunctionsOnASingleLine: InlineOnly
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortEnumsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterCaseLabel: false
+  AfterClass: false
+  AfterControlStatement: Never
+  AfterEnum: false
+  AfterFunction: false
+  AfterNamespace: false
+  AfterStruct: false
+  AfterUnion: false
+  BeforeCatch: false
+  BeforeElse: false
+  IndentBraces: false
+
+SortIncludes: CaseSensitive
+IncludeBlocks: Regroup
+IncludeCategories:
+  - Regex: '^"(config|ui|flow|auth|daemon|protocols)/'
+    Priority: 1
+  - Regex: '^"'
+    Priority: 2
+  - Regex: '^<Qt|^<Q[A-Za-z]+'
+    Priority: 3
+  - Regex: '^<openssl/'
+    Priority: 4
+  - Regex: '^<linux/|^<sys/|^<net/|^<arpa/|^<unistd\.h>|^<fcntl\.h>|^<ifaddrs\.h>|^<errno\.h>'
+    Priority: 5
+  - Regex: '^<'
+    Priority: 6
+
+SpaceAfterCStyleCast: false
+SpacesInCStyleCastParentheses: false
+Cpp11BracedListStyle: true
+DeriveLineEnding: true

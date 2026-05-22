@@ -1,0 +1,10 @@
+syntax = "proto2";
+
+package logi.protocol.logioptions;
+
+message LogiOptionsInfo {
+  optional bool installed = 1;
+  optional string path = 2;
+  optional string version = 3;
+}
+

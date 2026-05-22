@@ -1,0 +1,36 @@
+#pragma once
+
+#include "flow/MarconiCrypto.h"
+
+#include <cstdint>
+#include <optional>
+#include <string>
+
+namespace logi::flow {
+
+struct FarsPacket {
+    std::string klass;
+    Bytes payload;
+};
+
+Bytes encodeSizeT(std::uint64_t value);
+std::uint64_t readEncodedSizeT(const Bytes &data, int offset, int *encodedLength = nullptr);
+void appendSizeT(Bytes *out, std::uint64_t value);
+void appendU32Be(Bytes *out, std::uint32_t value);
+std::uint32_t readU32BeAt(const Bytes &data, int offset);
+
+Bytes wrapPlaintext(const Bytes &body, int randomLength, std::string *error = nullptr);
+Bytes wrapPlaintextWithFlags(const Bytes &body, int randomLength, std::uint8_t flags, std::string *error = nullptr);
+
+bool parseFarsPacket(const Bytes &body, FarsPacket *packet);
+bool parseFarsPacket(const Bytes &body, std::string *klass, Bytes *payload);
+
+std::optional<std::uint32_t> extractDiscoveryFlowChannel(const Bytes &payload);
+std::uint32_t nextFlowChannel(std::uint32_t senderChannel);
+
+Bytes buildDiscoveryBody(std::uint32_t channel, std::uint8_t presenceFlag = 0);
+Bytes buildDiscoveryPlaintext(std::uint32_t channel, std::string *error = nullptr, std::uint8_t presenceFlag = 0, int randomLength = 95);
+Bytes buildBeaconBody(const std::string &hostName, std::uint32_t channel, std::uint8_t presenceFlag = 0, const Bytes &tail = hexToBytes("e9de"));
+Bytes buildPingBody(const std::string &hostName, std::uint32_t channel, std::uint8_t presenceFlag = 0);
+
+} // namespace logi::flow

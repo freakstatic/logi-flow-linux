@@ -1,0 +1,19 @@
+syntax = "proto2";
+
+package logi.protocol.lux_report;
+
+message Capabilities {
+  optional int32 max_reports_number = 1;
+  optional int32 max_reports_period = 2;
+  optional int32 device_delta_value = 3;
+}
+
+message LightMeasurementRequest {
+  optional int32 reports_number = 1;
+  optional int32 reports_period = 2;
+}
+
+message LightMeasurement {
+  optional int32 lux_value = 1;
+}
+

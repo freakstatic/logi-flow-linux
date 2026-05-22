@@ -1,0 +1,31 @@
+# Build directories
+build/
+CMakeFiles/
+*_autogen/
+
+# CMake generated files in source tree
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+compile_commands.json
+
+# Built artifacts
+*.o
+*.a
+*.so
+*.so.*
+logi-flow-cli
+logi-options-linux
+dist/
+
+# Local caches and editor state
+.cache/
+*.swp
+*.swo
+*~
+
+# Local runtime/debug captures
+*.pcap
+*.pcapng
+*.log
+dump/

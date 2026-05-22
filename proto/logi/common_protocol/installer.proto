@@ -1,0 +1,17 @@
+syntax = "proto2";
+
+import "logi/common_protocol/depot_extensions.proto";
+import "logi/common_protocol/updates.proto";
+
+package logi.protocol.installer;
+
+message Product {
+  optional string guid = 1;
+  optional string name = 2;
+  optional string publisher = 3;
+  optional string icon = 4;
+  optional string link_about = 5;
+  optional string link_help = 6;
+  optional string version = 7;
+}
+

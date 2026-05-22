@@ -1,0 +1,30 @@
+syntax = "proto2";
+
+package logi.protocol.crash_reporting;
+
+message Status {
+  optional bool enabled = 1;
+  optional bool user_prompted = 2;
+  optional string version_number = 3;
+}
+
+message ManualEvent {
+  enum Action {
+    INVALID = 0;
+    SEND = 1;
+    CANCEL = 2;
+  }
+
+  optional logi.protocol.crash_reporting.ManualEvent.Action action = 1;
+  optional string message = 2;
+  repeated string attachments = 3;
+}
+
+message UserInfo {
+  optional string user_id = 1;
+  optional string user_name = 2;
+  optional string lids_id = 3;
+  optional string analytics_id = 4;
+  optional string laclient_id = 5;
+}
+

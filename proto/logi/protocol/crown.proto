@@ -1,0 +1,74 @@
+syntax = "proto2";
+
+package logi.protocol.crown;
+
+enum CrownButtonState {
+  INACTIVE = 0;
+  START = 1;
+  SHORT = 2;
+  LONG_TRIGGER = 3;
+  LONG = 4;
+  STOP = 5;
+}
+
+message CrownMode {
+  enum RatchetMode {
+    INVALID = 0;
+    FREEWHEEL = 1;
+    RATCHET = 2;
+  }
+
+  optional logi.protocol.crown.CrownMode.RatchetMode ratchet = 1;
+}
+
+message Settings {
+  optional logi.protocol.crown.CrownMode crown_mode = 1;
+}
+
+message CrownGestureEvent {
+  enum GestureType {
+    NONE = 0;
+    SINGLE_TAP = 1;
+    DOUBLE_TAP = 2;
+  }
+
+  optional logi.protocol.crown.CrownGestureEvent.GestureType gesture_type = 1;
+  optional string device_id = 2;
+  optional string device_prefix = 3;
+}
+
+message CrownTouchEvent {
+  enum State {
+    INACTIVE = 0;
+    START = 1;
+    ACTIVE = 2;
+    STOP = 3;
+  }
+
+  optional logi.protocol.crown.CrownTouchEvent.State touch_state = 1;
+  optional string device_id = 2;
+  optional string device_prefix = 3;
+}
+
+message CrownPressEvent {
+  optional string device_id = 1;
+  optional string device_prefix = 2;
+}
+
+message CrownTurnEvent {
+  enum RotationState {
+    INACTIVE = 0;
+    START = 1;
+    ACTIVE = 2;
+    STOP = 3;
+  }
+
+  optional logi.protocol.crown.CrownTurnEvent.RotationState rotation_state = 1;
+  optional int32 rotation_slot = 2;
+  optional int32 rotation_ratchet = 3;
+  optional int32 rotation_speed = 4;
+  optional bool is_press_and_turn = 5;
+  optional string device_id = 6;
+  optional string device_prefix = 7;
+}
+

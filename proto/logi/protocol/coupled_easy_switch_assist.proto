@@ -1,0 +1,32 @@
+syntax = "proto2";
+
+import "logi/protocol/devices.proto";
+
+package logi.protocol.coupled_easy_switch_assist;
+
+message CoupledSwitchCompatibleDevices {
+  message Device {
+    optional string device_id = 1;
+    optional string device_serial_number = 2;
+    optional bool linked = 3;
+    optional bool need_fw_update = 4;
+  }
+
+  optional bool toggle = 1;
+  optional bool lead_need_fw_update = 2;
+  repeated logi.protocol.coupled_easy_switch_assist.CoupledSwitchCompatibleDevices.Device devices = 3;
+  optional string lead_serial_number = 4;
+}
+
+message LinkDeviceInfo {
+  optional bool link = 1;
+  optional string follow_device_id = 2;
+  optional string lead_serial_number = 3;
+}
+
+message FollowDeviceCookieInfo {
+  optional bool link = 1;
+  optional bool coupled_switch_capable = 2;
+  optional string lead_hashed_serial_number = 3;
+}
+

@@ -1,0 +1,32 @@
+syntax = "proto2";
+
+package logi.protocol.disable_keys;
+
+message DisableKeysCapabilities {
+  optional bool winKey = 1;
+  optional bool insertKey = 2;
+  optional bool scrollLockKey = 3;
+  optional bool numLockKey = 4;
+  optional bool capsLockKey = 5;
+}
+
+message DisableKeysSettings {
+  optional bool disableWinKey = 1;
+  optional bool disableInsertKey = 2;
+  optional bool disableScrollLockKey = 3;
+  optional bool disableNumLockKey = 4;
+  optional bool disableCapsLockKey = 5;
+}
+
+message DisableKeys {
+  message State {
+    optional logi.protocol.disable_keys.DisableKeysSettings disable_keys_settings = 1;
+  }
+
+  message NewState {
+    optional logi.protocol.disable_keys.DisableKeysSettings disable_keys_settings = 1;
+  }
+
+  optional logi.protocol.disable_keys.DisableKeysCapabilities disable_keys_capabilities = 1;
+}
+

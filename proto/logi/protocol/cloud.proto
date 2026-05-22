@@ -1,0 +1,41 @@
+syntax = "proto2";
+
+package logi.protocol.cloud;
+
+message Server {
+  message Blob {
+    optional string id = 1;
+    optional string key = 2;
+    optional string uploaded_by = 3;
+    optional string url = 4;
+    optional uint64 filesize = 5;
+    optional string created_at = 6;
+    optional string updated_at = 7;
+  }
+
+  message LipIdentity {
+    optional string sub = 1;
+    optional string email = 2;
+    optional string given_name = 3;
+    optional string family_name = 4;
+    optional string picture = 5;
+    optional string phone_number = 6;
+  }
+
+  message LipToken {
+    optional string id_token = 1;
+    optional string access_token = 2;
+    optional string refresh_token = 3;
+    optional int32 expires_in = 4;
+    optional int64 refresh_token_expires_in = 5;
+  }
+
+  message Response {
+    optional int32 status_code = 1;
+    optional string text = 2;
+    optional logi.protocol.cloud.Server.LipToken lip_token = 10;
+    optional logi.protocol.cloud.Server.LipIdentity lip_identity = 11;
+  }
+
+}
+

@@ -1,0 +1,121 @@
+syntax = "proto2";
+
+import "logi/protocol/devices.proto";
+
+package logi.protocol.devices_support;
+
+enum Adaptor {
+  INVALID = 0;
+  TELEPHONY = 1;
+  VENDOR = 2;
+}
+
+message Device {
+  message ComboDevice {
+    optional string model_id = 1;
+    optional bool consider_for_onboarding = 2;
+  }
+
+  message Support {
+    optional string model_id = 1;
+    optional string display_name = 2;
+    optional string extended_display_name = 3;
+    optional string slot_prefix = 4;
+    optional logi.protocol.devices.Device.Type type = 5;
+    optional string depot = 6;
+    optional string depot_prefix = 7;
+    optional logi.protocol.devices.Capabilities capabilities = 8;
+    optional string thumbnail = 9;
+    optional string dfu_depot = 10;
+    repeated logi.protocol.devices_support.Device.Mode modes = 11;
+    optional logi.protocol.devices.Driver driver = 12;
+    optional string hotspot_color = 13;
+    optional bool hide_easy_switch_connection_type = 14;
+    optional bool is_predefined_profiles_enabled = 30;
+    repeated string supported_apps = 31;
+    optional string support_page_id = 35;
+    optional bool use_display_name_from_fw = 36;
+    optional bool left_handed = 37;
+    optional bool vertical = 38;
+    optional bool inverted = 39;
+    optional string string_package = 41;
+    optional bool business = 42;
+    repeated logi.protocol.devices_support.Device.ComboDevice combo_devices = 43;
+    optional bool disable_fw_update = 44;
+  }
+
+  message Model {
+    message List {
+      repeated logi.protocol.devices_support.Device.Model devices = 1;
+    }
+
+    optional string model_id = 1;
+    optional string slot_prefix = 2;
+    optional string display_name = 3;
+    optional string extended_display_name = 4;
+    optional logi.protocol.devices.Device.Type type = 5;
+    optional string thumbnail = 6;
+    optional string hotspot_color = 7;
+    optional bool hide_easy_switch_connection_type = 8;
+  }
+
+  message Derivative {
+    optional uint32 extended_model = 1;
+    optional string model_id = 2;
+    optional string display_name = 3;
+    optional string extended_display_name = 4;
+    optional string thumbnail = 5;
+    optional logi.protocol.devices.Capabilities capabilities = 6;
+    optional string support_page_id = 7;
+    optional bool use_display_name_from_fw = 8;
+    optional string hotspot_color = 9;
+    optional bool left_handed = 10;
+    optional bool vertical = 11;
+    optional bool inverted = 12;
+    repeated logi.protocol.devices_support.Device.ComboDevice combo_devices = 13;
+  }
+
+  message Interface {
+    optional logi.protocol.devices.Device.Interface.Type type = 1;
+    optional string id = 2;
+    optional uint32 extended_model = 3;
+    repeated logi.protocol.devices_support.Device.Derivative derivatives = 7;
+    optional bool is_optional = 8;
+  }
+
+  message Mode {
+    repeated logi.protocol.devices_support.Device.Interface interfaces = 1;
+  }
+
+}
+
+message Devices {
+  repeated logi.protocol.devices_support.Device.Support devices = 1;
+}
+
+message OptionsDevice {
+  optional string model_id = 1;
+  optional string display_name = 2;
+  optional logi.protocol.devices.Device.Type type = 3;
+  optional string thumbnail = 4;
+  optional bool win_support = 5;
+  optional bool mac_support = 6;
+  optional string hotspot_color = 7;
+  optional bool hide_easy_switch_connection_type = 8;
+}
+
+message OptionsDevices {
+  repeated logi.protocol.devices_support.OptionsDevice devices = 1;
+}
+
+message GuruDevice {
+  optional string model_id = 1;
+  optional string display_name = 2;
+  optional logi.protocol.devices.Device.Type type = 3;
+  optional string thumbnail = 4;
+}
+
+message GuruDevices {
+  repeated logi.protocol.devices_support.GuruDevice devices = 1;
+}
+

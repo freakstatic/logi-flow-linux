@@ -1,0 +1,17 @@
+GLIBC_2.2.5 {
+    __isoc23_strtol;
+    __isoc23_strtoul;
+    __isoc23_strtoll;
+    __isoc23_strtoull;
+};
+
+GLIBC_2.38 {
+    __isoc23_strtol;
+    __isoc23_strtoul;
+    __isoc23_strtoll;
+    __isoc23_strtoull;
+};
+
+* {
+    *;
+};

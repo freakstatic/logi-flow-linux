@@ -1,0 +1,107 @@
+syntax = "proto2";
+
+package logi.protocol.flow;
+
+message DeviceLocation {
+  optional uint32 device_channel = 1;
+  optional uint32 self_channel = 2;
+}
+
+message Discover {
+  optional uint32 tries = 1;
+  optional uint32 timeout = 2;
+}
+
+message DiscoverResult {
+  optional bool changed = 1;
+}
+
+message DiscoverProgress {
+  enum Status {
+    DUMMY = 0;
+    IDLE = 1;
+    STARTED = 2;
+    FOUND = 3;
+    CANCELED = 4;
+  }
+
+  optional logi.protocol.flow.DiscoverProgress.Status status = 1;
+}
+
+message PeerStatus {
+  message HostConfig {
+    optional uint32 channel = 1;
+    optional uint32 keyboard_channel = 2;
+    optional string id = 3;
+    optional bool enabled = 4;
+    optional bool connected = 5;
+  }
+
+  repeated logi.protocol.flow.PeerStatus.HostConfig peers = 1;
+}
+
+message Config {
+  enum Arrangement {
+    DUMMY = 0;
+    LEFT_TOP = 1;
+    RIGHT_TOP = 2;
+    LEFT_BOTTOM = 3;
+    RIGHT_BOTTOM = 4;
+    HORIZONTAL = 5;
+    VERTICAL = 6;
+  }
+
+  message HostConfig {
+    optional uint32 channel = 1;
+    optional uint32 keyboard_channel = 2;
+    optional string id = 3;
+    optional bool enabled = 4;
+  }
+
+  optional bool on = 1;
+  optional bool hot_corners = 2;
+  optional bool control_key = 3;
+  optional bool copy_paste = 4;
+  optional bool drag_drop = 5;
+  optional bool keyboard_link = 6;
+  optional string keyboard_id = 7;
+  optional logi.protocol.flow.Config.Arrangement arrangement = 8;
+  repeated logi.protocol.flow.Config.HostConfig hosts = 9;
+}
+
+message EdgeHit {
+  message Range {
+    optional int32 min = 1;
+    optional int32 max = 2;
+  }
+
+  message Point {
+    optional int32 x = 1;
+    optional int32 y = 2;
+  }
+
+  message Rectangle {
+    optional logi.protocol.flow.EdgeHit.Point point = 1;
+    optional uint32 width = 2;
+    optional uint32 height = 3;
+  }
+
+  message Edge {
+    enum Type {
+      LEFT = 0;
+      RIGHT = 1;
+      TOP = 2;
+      BOTTOM = 3;
+    }
+
+    optional logi.protocol.flow.EdgeHit.Edge.Type type = 1;
+    optional int32 position = 2;
+    optional logi.protocol.flow.EdgeHit.Range range = 3;
+    optional logi.protocol.flow.EdgeHit.Rectangle monitor = 4;
+  }
+
+  optional logi.protocol.flow.EdgeHit.Edge edge = 1;
+  optional logi.protocol.flow.EdgeHit.Point position = 2;
+  optional bool is_ctrl_key_down = 3;
+}
+

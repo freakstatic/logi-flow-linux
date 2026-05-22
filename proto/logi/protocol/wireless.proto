@@ -1,0 +1,110 @@
+syntax = "proto2";
+
+import "logi/protocol/firmware_lighting.proto";
+import "logi/protocol/util.proto";
+import "google/protobuf/timestamp.proto";
+
+package logi.protocol.wireless;
+
+message Wireless {
+  enum State {
+    INVALID = 0;
+    DISCONNECTED = 1;
+    CONNECTED = 2;
+    WIRED = 3;
+  }
+
+  enum BusType {
+    UNKNOWN = 0;
+    USB = 1;
+    UNIIFYING = 2;
+    BLUETOOTH = 3;
+  }
+
+  message ReportRate {
+    repeated uint32 rate_list = 1;
+    optional uint32 report_rate = 2;
+  }
+
+  optional logi.protocol.wireless.Wireless.State state = 1;
+  optional logi.protocol.wireless.Wireless.BusType bus_type = 2;
+}
+
+message Power {
+  message Consumption {
+    message Brightness {
+      optional bool supported = 1;
+      optional uint32 value = 2;
+    }
+
+    message Update {
+      optional logi.protocol.firmware_lighting.Effects lighting = 1;
+      optional logi.protocol.wireless.Power.Consumption.Brightness brightness = 2;
+      optional logi.protocol.util.BoolValue dpi_lighting_off = 3;
+      optional logi.protocol.util.Int report_rate = 4;
+      optional logi.protocol.util.Number audio_gain = 5;
+    }
+
+    message Details {
+      optional float system = 1;
+      optional float report_rate = 2;
+      optional float lighting = 3;
+      optional float volume = 4;
+    }
+
+    optional float value = 1;
+    optional logi.protocol.wireless.Power.Consumption.Details details = 2;
+  }
+
+}
+
+message Battery {
+  message Warning {
+    enum Level {
+      DEAD = 0;
+      CRITICAL = 15;
+      LOW = 30;
+      GOOD = 50;
+      GREAT = 90;
+      FULL = 100;
+    }
+
+    optional string device_id = 1;
+    optional float percentage = 2;
+    optional uint64 time = 3;
+    optional logi.protocol.wireless.Battery.Warning.Level level = 4;
+  }
+
+  optional string device_id = 1;
+  optional float percentage = 2;
+  optional uint32 mileage = 3;
+  optional bool charging = 4;
+  optional logi.protocol.wireless.Power.Consumption consumption = 5;
+  optional bool simple_battery = 6;
+  optional bool critical_level = 7;
+  optional logi.protocol.wireless.Battery.Warning.Level level = 8;
+}
+
+message BatteryCache {
+  optional float percentage = 1;
+  optional google.protobuf.Timestamp time = 2;
+  optional float millivolts = 3;
+  optional bool is_charging = 4;
+}
+
+message BatteryNotifyRule {
+  message DeviceState {
+    optional string serial_number = 1;
+    optional string model_id = 2;
+    optional logi.protocol.wireless.Battery.Warning state = 3;
+    optional uint64 time = 4;
+    optional uint32 count = 5;
+  }
+
+  optional logi.protocol.wireless.Battery.Warning.Level level = 1;
+  optional uint32 interval = 2;
+  optional uint32 count = 3;
+  optional uint32 keep = 4;
+  repeated logi.protocol.wireless.BatteryNotifyRule.DeviceState states = 5;
+}
+

@@ -1,0 +1,643 @@
+syntax = "proto2";
+
+import "logi/protocol/applications.proto";
+import "logi/protocol/backlight.proto";
+import "logi/protocol/devices.proto";
+import "logi/protocol/devices_support.proto";
+import "logi/protocol/disable_keys.proto";
+import "logi/protocol/force_sensing.proto";
+import "logi/protocol/haptics.proto";
+import "logi/protocol/highlights.proto";
+import "logi/protocol/illumination_light.proto";
+import "logi/protocol/keyboard.proto";
+import "logi/protocol/macros_categories.proto";
+import "logi/protocol/macros.proto";
+import "logi/protocol/media.proto";
+import "logi/protocol/mouse.proto";
+import "logi/protocol/presentation.proto";
+import "logi/protocol/presentation_timers.proto";
+import "logi/protocol/presenter.proto";
+import "logi/protocol/radial_menu.proto";
+import "logi/protocol/touchpad.proto";
+import "logi/protocol/util.proto";
+import "logi/protocol/crown.proto";
+
+package logi.protocol.profiles_v2;
+
+enum SyncAssignmentError {
+  FAILED_SYNC = 0;
+  SYNC_NOT_AVAILABLE = 1;
+}
+
+enum MacroState {
+  ACTIVE = 0;
+  INACTIVE_DRAFT = 1;
+  INACTIVE_MANUALLY = 2;
+}
+
+message Profile {
+  message Slots {
+    message Cards {
+      message SlotCardsEntry {
+        optional string key = 1;
+        optional logi.protocol.profiles_v2.Card value = 2;
+      }
+
+      optional string profile_id = 1;
+      repeated logi.protocol.profiles_v2.Profile.Slots.Cards.SlotCardsEntry slot_cards = 2;
+    }
+
+    optional string profile_id = 1;
+    repeated string slots = 2;
+  }
+
+  optional string id = 1;
+  optional string name = 2;
+  optional string application_id = 3;
+  optional bool active_for_application = 4;
+  repeated logi.protocol.profiles_v2.Assignment assignments = 5;
+  optional string base_profile_id = 9;
+}
+
+message Profiles {
+  repeated logi.protocol.profiles_v2.Profile profiles = 1;
+}
+
+message GestureInfo {
+  enum GestureImplementation {
+    GENERIC = 0;
+    CUSTOM_APPLICATION_NAVIGATION = 1;
+    CUSTOM_ZOOM_ROTATE = 2;
+    CUSTOM_PAN = 3;
+    CUSTOM_SWITCH_DESKTOPS = 4;
+    CUSTOM_HORIZONTAL_SCROLL = 5;
+    CUSTOM_VOLUME_CONTROL = 6;
+    CUSTOM_ZOOM_IN_OUT = 7;
+    CUSTOM_DO_NOTHING = 8;
+    CUSTOM_SWIPE_PAGES = 9;
+    CUSTOM_INTEGRATION_THUMBWHEEL = 10;
+    CUSTOM_PHOTOSHOP_ZOOM_AT_CURSOR = 11;
+    CUSTOM_INTEGRATION_PHOTOSHOP_SLOWER_THUMBWHEEL = 12;
+    CUSTOM_PAN_EXCEL = 13;
+    CUSTOM_PAN_WORD = 14;
+    CUSTOM_PAN_POWERPOINT = 15;
+    CUSTOM_PAN_PREMIERE_PRO = 16;
+    CUSTOM_INTEGRATION_PREMIERE_PRO_FASTER_THUMBWHEEL = 17;
+    CUSTOM_PAN_FINAL_CUT_PRO = 18;
+    CUSTOM_APP_EXPOSE_MISSION_CONTROL = 19;
+    CUSTOM_NOTIFICATION_CENTER = 20;
+    CUSTOM_SHOW_DESKTOP_LAUCHPAD = 21;
+    CUSTOM_ROTATE = 22;
+    CUSTOM_ZOOM_IN_OUT_TOUCHPAD = 23;
+    CUSTOM_SCROLL_TOUCHPAD = 24;
+    CUSTOM_SWIPE_PAGES_TOUCHPAD = 25;
+    CUSTOM_SMART_ZOOM_TOUCHPAD = 26;
+    CUSTOM_LOOK_UP_TOUCHPAD = 27;
+    CUSTOM_STOP_TAP_TOUCHPAD = 28;
+    CUSTOM_PRESENTER_VOLUME_CONTROL = 29;
+    CUSTOM_PRESENTER_SCROLL = 30;
+    CUSTOM_HIGHLIGHTS = 31;
+    CUSTOM_INTEGRATION_CROWN = 32;
+  }
+
+  enum Units {
+    DEVICE = 0;
+    DEGREES = 1;
+  }
+
+  message Threshold {
+    optional uint32 minimum_sensitivity_threshold = 1;
+    optional uint32 maximum_sensitivity_threshold = 2;
+    optional logi.protocol.profiles_v2.GestureInfo.Units units = 3;
+  }
+
+  message ActionDurationMs {
+    optional uint32 minimum_sensitivity_action_duration_ms = 1;
+    optional uint32 maximum_sensitivity_action_duration_ms = 2;
+  }
+
+  message AxisInfo {
+    message Bounds {
+      optional double min = 1;
+      optional double max = 2;
+      optional double step = 3;
+    }
+
+    optional bool invertable = 1;
+    optional bool speed_control = 2;
+    optional bool auto_repeat = 3;
+    optional uint32 pause_between_actions_ms = 4;
+    optional uint32 action_duration_ms = 5;
+    optional double speed_factor = 6;
+    optional logi.protocol.profiles_v2.GestureInfo.Threshold start_threshold = 7;
+    optional logi.protocol.profiles_v2.GestureInfo.Threshold action_threshold = 8;
+    optional logi.protocol.profiles_v2.GestureInfo.ActionDurationMs action_duration = 9;
+    optional bool step_based = 10;
+    optional logi.protocol.profiles_v2.GestureInfo.AxisInfo.Bounds bounds = 11;
+  }
+
+  message Direction {
+    optional logi.protocol.touchpad.GestureDirection direction = 1;
+    optional bool enabled = 2;
+  }
+
+  message ParametersEntry {
+    optional string key = 1;
+    optional string value = 2;
+  }
+
+  optional logi.protocol.profiles_v2.GestureInfo.AxisInfo x = 1;
+  optional logi.protocol.profiles_v2.GestureInfo.AxisInfo y = 2;
+  optional bool direction_locked = 3;
+  optional logi.protocol.profiles_v2.GestureInfo.GestureImplementation implementation = 4;
+  optional bool prevent_delayed_termination = 5;
+  optional uint32 custom_gesture_action_duration = 6;
+  optional string integration_id = 7;
+  optional string action_id = 8;
+  repeated logi.protocol.profiles_v2.GestureInfo.ParametersEntry parameters = 9;
+  repeated logi.protocol.profiles_v2.GestureInfo.Direction directions = 10;
+}
+
+message TouchpadGestureInfo {
+  optional string slot_id = 1;
+  optional logi.protocol.profiles_v2.GestureInfo gesture_info = 2;
+}
+
+message Card {
+  enum Attribute {
+    INVALID = 0;
+    MACRO_PLAYBACK = 1;
+    MOUSE_SETTINGS = 4;
+    MOUSE_THUMB_WHEEL_SETTINGS = 16;
+    MOUSE_SCROLL_WHEEL_SETTINGS = 17;
+    ADAPTER_2WAYS = 18;
+    ADAPTER_4WAYS = 19;
+    KEYBOARD_SETTINGS = 20;
+    GESTURE = 21;
+    BACKLIGHTING_SETTINGS = 22;
+    FN_INVERSION_SETTINGS = 23;
+    ONE_OF = 24;
+    MACRO_REF = 25;
+    ADAPTER_CROWN = 26;
+    VIRTUAL_PRECISION_MODE = 27;
+    DISABLE_KEYS_SETTINGS = 28;
+    DISABLE_KEYS_CAPABILITIES = 29;
+    ILLUMINATION_LIGHT_SETTINGS = 30;
+    CAMERA_PREVIEW_SETTINGS = 31;
+    TOUCHPAD_SETTINGS = 32;
+    TOUCHPAD_ACTION_GESTURE_MAP = 33;
+    FOLDER = 34;
+    BRIGHTNESS_SETTINGS = 35;
+    WEBCAM_CAMERA_SETTINGS = 36;
+    WEBCAM_VIDEO_SETTINGS = 37;
+    WEBCAM_GLOBAL_SETTINGS = 38;
+    CONTEXTUAL_ACTION = 39;
+    START_PRESENTATION = 40;
+    FOCUS_SCREEN = 41;
+    PRESENTER_SETTINGS = 42;
+    WEBCAM_CROP_SETTINGS = 43;
+    WEBCAM_FOCUS_SETTINGS = 44;
+    SOFTWARE_EVENT_SHORTCUT = 45;
+    CHANGE_HIGHLIGHT = 46;
+    PRESENTATION_TIMER_SETTINGS = 47;
+    SOFTWARE_EVENT_TRY_MACRO = 48;
+    SOFTWARE_EVENT_LPS = 49;
+    SOFTWARE_EVENT_APPLICATION = 50;
+    WHEEL_MODE_SHIFT = 51;
+    WEBCAM_MICROPHONE_SETTINGS = 52;
+    HAPTIC_SETTINGS = 53;
+    FORCE_SENSING_SETTINGS = 54;
+    CROWN_MODE_SETTINGS = 55;
+    ADAPTER_CROWN_TURN = 56;
+    ADAPTER_CROWN_PRESS_TURN = 57;
+    ADAPTER_CROWN_PRESS = 58;
+    TRIGGER_WAVEFORM = 59;
+    HAPTIC_PROPERTIES = 60;
+    SPECIAL_KEYS_DIVERT_STATE = 61;
+    PLAY_BREATHING_EXERCISE = 62;
+  }
+
+  enum State {
+    READY = 0;
+    APPLICATION_PATH_REQUIRED = 1;
+    PLUGIN_INSTALLATION_REQUIRED = 2;
+    AI_PROMPT_BUILDER_ENABLING_REQUIRED = 3;
+    DEVICE_NOT_CONNECTED = 4;
+    HAPTIC_ENABLING_REQUIRED = 5;
+  }
+
+  message ChangePointerSpeed {
+    message PointerSpeedsEntry {
+      optional string key = 1;
+      optional float value = 2;
+    }
+
+    optional string active = 1;
+    repeated logi.protocol.profiles_v2.Card.ChangePointerSpeed.PointerSpeedsEntry pointer_speeds = 2;
+    optional bool high_resolution_sensor_active = 3;
+  }
+
+  message Icons {
+    optional string uri = 1;
+    repeated string icons = 2;
+  }
+
+  message UserIntefaceSettings {
+    optional string value_format = 1;
+    optional string color_scheme = 2;
+  }
+
+  message NestedCardsEntry {
+    optional string key = 1;
+    optional logi.protocol.profiles_v2.Card value = 2;
+  }
+
+  optional string id = 1;
+  optional string name = 2;
+  optional logi.protocol.profiles_v2.Card.Attribute attribute = 3;
+  optional bool read_only = 6;
+  optional bool execute_on_profile_change = 7;
+  optional logi.protocol.macros.Macro macro = 8;
+  optional logi.protocol.mouse.Settings mouse_settings = 11;
+  optional string selected_nested_card = 12;
+  repeated logi.protocol.profiles_v2.Card.NestedCardsEntry nested_cards = 13;
+  repeated string nested_cards_order = 14;
+  optional logi.protocol.mouse.ThumbWheelSettings mouse_thumb_wheel_settings = 25;
+  optional logi.protocol.mouse.ScrollWheelSettings mouse_scroll_wheel_settings = 26;
+  optional logi.protocol.keyboard.KeyboardSettings keyboard_settings = 30;
+  optional logi.protocol.backlight.Settings backlighting_settings = 34;
+  optional logi.protocol.devices.FnInversionSettings fn_inversion_settings = 35;
+  optional logi.protocol.profiles_v2.Card.ChangePointerSpeed change_pointer_speed = 36;
+  optional logi.protocol.mouse.PrecisionMode precision_mode = 37;
+  optional logi.protocol.disable_keys.DisableKeysSettings disable_keys_settings = 38;
+  optional logi.protocol.disable_keys.DisableKeysCapabilities disable_keys_capabilities = 39;
+  optional logi.protocol.illumination_light.LightSettings illumination_light_settings = 40;
+  optional logi.protocol.illumination_light.CameraPreview camera_preview_settings = 41;
+  optional logi.protocol.profiles_v2.Card.State state = 42;
+  optional logi.protocol.touchpad.Settings touchpad_settings = 43;
+  optional logi.protocol.touchpad.ActionGestureMapping touchpad_action_gesture_map = 44;
+  optional logi.protocol.devices.DeviceBrightness brightness_settings = 45;
+  optional logi.protocol.profiles_v2.Card.Icons icons = 46;
+  optional logi.protocol.profiles_v2.Card.UserIntefaceSettings ui_settings = 47;
+  optional bool require_focus = 48;
+  optional logi.protocol.devices.Webcam.CameraSettingsGroup camera_settings_group = 49;
+  optional logi.protocol.devices.Webcam.VideoSettingsGroup video_settings_group = 50;
+  optional logi.protocol.devices.Webcam.GlobalSettings webcam_global_settings = 51;
+  optional logi.protocol.presentation.Presentation presentation = 52;
+  optional logi.protocol.presenter.Settings presenter_settings = 53;
+  optional logi.protocol.devices.Webcam.CropSettingsGroup crop_settings_group = 54;
+  optional logi.protocol.devices.Webcam.FocusSettingsGroup focus_settings_group = 55;
+  optional logi.protocol.highlights.FocusScreen focus_screen = 56;
+  optional logi.protocol.highlights.ChangeHighlight change_highlight = 57;
+  optional logi.protocol.highlights.HighlightsSettings highlights_settings = 58;
+  optional logi.protocol.presentation_timers.TimerSettings timer_settings = 59;
+  optional logi.protocol.devices.Webcam.MicrophoneSettingsGroup microphone_settings_group = 60;
+  optional logi.protocol.haptics.HapticSettings haptic_settings = 61;
+  optional logi.protocol.force_sensing.ForceSensingSettings force_sensing_settings = 62;
+  optional logi.protocol.crown.Settings crown_mode_settings = 63;
+  optional logi.protocol.haptics.TriggerWaveformExecute waveform_info = 64;
+  optional logi.protocol.haptics.Haptics.HapticProperties haptic_properties = 65;
+  optional logi.protocol.devices.SpecialKeysDivertState special_keys_divert_state = 66;
+  repeated string tags = 27;
+  optional uint32 task_id = 28;
+  optional string application_id = 29;
+  optional logi.protocol.macros.Gesture gesture = 31;
+  optional logi.protocol.profiles_v2.GestureInfo gesture_info = 32;
+  optional bool continuous = 33;
+  optional string category = 67;
+  optional bool isCommand = 68;
+}
+
+message Assignment {
+  optional string slot_id = 1;
+  optional string card_id = 2;
+  optional logi.protocol.profiles_v2.Card card = 3;
+  optional bool is_disabled = 4;
+  repeated string tags = 5;
+}
+
+message Update {
+  repeated logi.protocol.profiles_v2.Profile updated_profiles = 1;
+  repeated string removed_profile_ids = 2;
+  repeated string updated_slot_ids = 3;
+  optional bool skip_for_settings_backup = 4;
+  optional bool settings_migration = 5;
+}
+
+message Slot {
+  optional string id = 1;
+  optional string name = 2;
+  optional logi.protocol.profiles_v2.Card.Attribute attribute = 3;
+}
+
+message MacroAction {
+  optional logi.protocol.devices.TriggerEvent trigger = 1;
+  optional logi.protocol.macros.Macro macro = 2;
+}
+
+message TriggerEventCardBundle {
+  optional logi.protocol.devices.TriggerEvent trigger_event = 1;
+  optional string card_id = 2;
+}
+
+message HiddenSlots {
+  repeated string slot_ids = 1;
+}
+
+message ProfileAssignment {
+  optional string profile_id = 1;
+  optional logi.protocol.profiles_v2.Assignment assignment = 2;
+  optional logi.protocol.profiles_v2.Card card = 3;
+  optional bool do_not_broadcast = 4;
+  optional bool is_migrated = 5;
+}
+
+message DeviceAppInfo {
+  optional string app_id = 1;
+  optional string device_id = 2;
+  optional string slot_prefix = 3;
+  optional string slice_name = 4;
+  optional string model_id = 5;
+  optional bool is_predefined_profiles_enabled = 6;
+}
+
+message ProfileAppInfo {
+  optional string profile_id = 1;
+  optional string slot_prefix = 2;
+}
+
+message DefaultAssignmentV2 {
+  optional string id = 1;
+  optional string card_info = 2;
+  optional logi.protocol.macros.Macro macro = 3;
+  repeated string tags = 4;
+  optional logi.protocol.profiles_v2.Card.ChangePointerSpeed change_pointer_speed = 5;
+}
+
+message DefaultAssignment {
+  optional string id = 1;
+  optional logi.protocol.profiles_v2.Card card = 2;
+  repeated string tags = 3;
+}
+
+message DefaultsMap {
+  message DefaultsEntry {
+    optional string key = 1;
+    optional logi.protocol.profiles_v2.DefaultAssignmentList value = 2;
+  }
+
+  repeated logi.protocol.profiles_v2.DefaultsMap.DefaultsEntry defaults = 1;
+}
+
+message Defaults {
+  repeated logi.protocol.profiles_v2.Assignment assignments = 1;
+}
+
+message DefaultAssignmentList {
+  repeated logi.protocol.profiles_v2.DefaultAssignmentV2 default_assignment = 1;
+}
+
+message DefaultsSliceInfo {
+  optional string device_id = 1;
+  optional string app_id = 2;
+  repeated string tags = 3;
+  optional string slot_id = 4;
+  optional string predefined_profile_id = 5;
+}
+
+message AssignmentQueryInfo {
+  optional string profile_id = 1;
+  optional string slot_id = 2;
+}
+
+message SyncAssignmentInfoError {
+  optional logi.protocol.profiles_v2.SyncAssignmentError error_code = 1;
+  optional string slot_id = 2;
+}
+
+message SyncAssignmentInfoPayload {
+  optional string profile_id = 1;
+  optional string device_id = 2;
+  repeated string slot_ids = 3;
+  repeated logi.protocol.profiles_v2.SyncAssignmentInfoError errors = 4;
+}
+
+message SyncAssignmentInfo {
+  optional string profile_id = 1;
+  optional string device_id = 2;
+  repeated string slot_ids = 3;
+  optional bool sync_broadcast_disable = 4;
+}
+
+message SetFeatureFlag {
+  message FeatureFlagStateEntry {
+    optional string key = 1;
+    optional bool value = 2;
+  }
+
+  repeated logi.protocol.profiles_v2.SetFeatureFlag.FeatureFlagStateEntry feature_flag_state = 1;
+}
+
+message DeviceDefaultsInfo {
+  optional logi.protocol.devices.Device.Info device = 1;
+  optional logi.protocol.profiles_v2.Defaults defaults = 2;
+}
+
+message GetCardQuery {
+  optional string slot_id = 1;
+  optional string device_id = 2;
+  optional logi.protocol.profiles_v2.Card card = 3;
+}
+
+message CardCollection {
+  repeated logi.protocol.profiles_v2.Card cards = 1;
+}
+
+message MapAppCardCollection {
+  message AppsEntry {
+    optional string key = 1;
+    optional logi.protocol.profiles_v2.CardCollection value = 2;
+  }
+
+  repeated logi.protocol.profiles_v2.MapAppCardCollection.AppsEntry apps = 1;
+}
+
+message ProfileSliceQueryInfo {
+  optional string profile_id = 1;
+  optional string app_id = 2;
+  optional string device_id = 3;
+  repeated string tags = 4;
+  optional string predefined_profile_id = 5;
+}
+
+message ProfileSliceQueryInfoV2 {
+  optional string profile_id = 1;
+  optional string app_id = 2;
+  optional string predefined_profile_id = 3;
+  optional string device_id = 4;
+  repeated string tags = 5;
+}
+
+message DeviceDeck {
+  repeated logi.protocol.profiles_v2.Slot slots = 1;
+}
+
+message MigrationDefaults {
+  optional logi.protocol.devices_support.Device.Support device_support = 1;
+  optional logi.protocol.profiles_v2.Defaults defaults = 2;
+}
+
+message DeviceRestoreQueryInfo {
+  optional string device_id = 1;
+  optional string slot_prefix = 2;
+}
+
+message MergeProfilesInput {
+  optional string device_id = 1;
+  optional logi.protocol.profiles_v2.Profiles profiles = 2;
+  optional logi.protocol.applications.Applications apps = 3;
+}
+
+message MergeProfilesIntegrationResults {
+  message Instance {
+    optional string integration_guid = 1;
+    optional bool status = 2;
+  }
+
+  repeated logi.protocol.profiles_v2.MergeProfilesIntegrationResults.Instance instances = 1;
+}
+
+message ModeShiftResetInfo {
+  message IsModeShiftResetEntry {
+    optional string key = 1;
+    optional bool value = 2;
+  }
+
+  repeated logi.protocol.profiles_v2.ModeShiftResetInfo.IsModeShiftResetEntry is_mode_shift_reset = 1;
+}
+
+message MacroInfo {
+  enum OriginType {
+    CUSTOM = 0;
+    PREDEFINED = 1;
+    SHARED = 2;
+  }
+
+  enum Platform {
+    NOT_SPECIFIED = 0;
+    WIN = 1;
+    OSX = 2;
+  }
+
+  enum Category {
+    PRODUCTIVITY = 0;
+    MEETINGS = 1;
+    FOR_DESIGNERS = 2;
+    FOR_DEVELOPERS = 3;
+    MODES = 4;
+    AI = 5;
+    LEISURE = 6;
+  }
+
+  optional string id = 1;
+  optional string name = 2;
+  optional string description = 3;
+  optional string icon_path = 4;
+  repeated logi.protocol.profiles_v2.Card cards = 5;
+  optional logi.protocol.profiles_v2.MacroState state = 6;
+  optional uint64 last_edit_timestamp = 7;
+  optional logi.protocol.profiles_v2.MacroInfo.OriginType origin_type = 8;
+  optional string predefined_id_ref = 9;
+  optional logi.protocol.profiles_v2.MacroInfo.Platform platform = 10;
+  optional uint32 usage_count = 11;
+  repeated logi.protocol.profiles_v2.MacroInfo.Category categories = 12;
+  repeated string specific_regions = 13;
+  repeated string restricted_regions = 14;
+  optional logi.protocol.macros_categories.CustomCategories custom_categories = 15;
+}
+
+message MacroInfosCollection {
+  repeated logi.protocol.profiles_v2.MacroInfo macro_infos = 1;
+}
+
+message MergeMacroInfos {
+  optional logi.protocol.profiles_v2.MacroInfosCollection macro_infos = 1;
+}
+
+message MacroSlotInfo {
+  optional string slot_id = 1;
+  optional string folder_nested_key = 2;
+}
+
+message MacroSlotInfosCollection {
+  repeated logi.protocol.profiles_v2.MacroSlotInfo macro_slot_infos = 1;
+}
+
+message MacroAssignmentRef {
+  message ProfileSlotsEntry {
+    optional string key = 1;
+    optional logi.protocol.profiles_v2.MacroSlotInfosCollection value = 2;
+  }
+
+  repeated logi.protocol.profiles_v2.MacroAssignmentRef.ProfileSlotsEntry profile_slots = 1;
+  optional string macro_id = 2;
+  optional string macro_name = 3;
+}
+
+message MacroAssignmentTriggerRef {
+  optional logi.protocol.macros.Macros.Trigger trigger_info = 1;
+  optional string macro_id = 2;
+}
+
+message MacroAssignmentRefCollection {
+  repeated logi.protocol.profiles_v2.MacroAssignmentRef macro_assignment_refs = 1;
+}
+
+message MacroAssignmentVal {
+  repeated logi.protocol.macros.Macros.Trigger triggers = 1;
+  optional logi.protocol.profiles_v2.MacroInfo macro_info = 2;
+}
+
+message MacroAssignmentValCollection {
+  repeated logi.protocol.profiles_v2.MacroAssignmentVal macro_assignment_vals = 1;
+}
+
+message MacroUsageCounter {
+  optional logi.protocol.macros.Macros.Trigger trigger_info = 1;
+  optional logi.protocol.profiles_v2.MacroInfo macro_info = 2;
+  optional uint64 count = 3;
+}
+
+message MacroUsageCountersCollection {
+  repeated logi.protocol.profiles_v2.MacroUsageCounter macro_usage_counters = 1;
+}
+
+message DeviceSharedContext {
+  optional string active_card_id = 1;
+}
+
+message SlotIdsReport {
+  repeated string new_slot_ids = 1;
+  repeated string removed_slot_ids = 2;
+}
+
+message CopySettingsInfo {
+  optional string source_device_id = 1;
+  optional string target_device_id = 2;
+}
+
+message CopySettingsResponse {
+  optional string source_device_id = 1;
+  optional string target_device_id = 2;
+  repeated logi.protocol.profiles_v2.Profile copied_profiles = 3;
+}
+
+message AssignmentsBulkRequest {
+  message Entry {
+    optional logi.protocol.profiles_v2.ProfileAssignment set = 1;
+    optional logi.protocol.profiles_v2.AssignmentQueryInfo remove = 2;
+  }
+
+  repeated logi.protocol.profiles_v2.AssignmentsBulkRequest.Entry ops = 1;
+}
+

@@ -1,0 +1,146 @@
+syntax = "proto2";
+
+import "logi/protocol/util.proto";
+
+package logi.protocol.notifications;
+
+enum NotificationType {
+  INVALID_NOTIFICATION_TYPE = 0;
+  BATTERY_STATUS = 1;
+  CAPS_LOCK = 2;
+  NUM_LOCK = 3;
+  FN_LOCK = 4;
+  SCROLL_LOCK = 5;
+  FN_INVERSION = 6;
+  BACKLIGHT = 7;
+  TOAST = 8;
+  MIC = 9;
+  SHOW_MODE = 10;
+  NOTIFICATION_TYPES_COUNT = 11;
+}
+
+message SystemNotification {
+  enum DisplayStyle {
+    SYSTEM = 0;
+    TOAST = 1;
+  }
+
+  message DataEntry {
+    optional string key = 1;
+    optional string value = 2;
+  }
+
+  optional string message_key = 1;
+  repeated logi.protocol.notifications.SystemNotification.DataEntry data = 2;
+  optional logi.protocol.util.Time timeout = 3;
+  optional logi.protocol.notifications.SystemNotification.DisplayStyle style = 4;
+}
+
+message NotificationSettings {
+  optional logi.protocol.notifications.NotificationType notification_type = 1;
+  optional bool enabled = 2;
+}
+
+message GetNotificationSettings {
+  optional logi.protocol.notifications.NotificationType notification_type = 1;
+}
+
+message GenericNotification {
+  enum ToastAction {
+    INVALID_TOAST_ACTION = 0;
+    TOAST_ACTIVATED = 1;
+    TOAST_CANCELED = 2;
+    TOAST_TIMED_OUT = 3;
+    TOAST_APPLICATION_HIDDEN = 4;
+    TOAST_FAILED = 5;
+  }
+
+  message BatteryStatus {
+    optional string device_id = 1;
+    optional uint32 battery_level = 2;
+    optional uint64 time = 3;
+  }
+
+  message CapsLock {
+    optional bool caps_lock_enabled = 1;
+  }
+
+  message ShowMode {
+    optional bool show_mode_enabled = 1;
+  }
+
+  message NumLock {
+    optional bool num_lock_enabled = 1;
+  }
+
+  message FnLock {
+    optional bool fn_lock_enabled = 1;
+  }
+
+  message ScrollLock {
+    optional bool scroll_lock_enabled = 1;
+  }
+
+  message FnInversion {
+    optional bool fn_inversion_enabled = 1;
+  }
+
+  message BacklightInfo {
+    enum BacklightEffect {
+      StaticEffect = 0;
+      NoneEffect = 1;
+      BreathingLightEffect = 2;
+      ContrastEffect = 3;
+      ReactionEffect = 4;
+      RandomEffect = 5;
+      WavesEffect = 6;
+      DoNotChangeTheCurrentEffect = 255;
+    }
+
+    optional bool low_power = 1;
+    optional bool bright_environment = 2;
+    optional uint32 level = 3;
+    optional logi.protocol.notifications.GenericNotification.BacklightInfo.BacklightEffect notif_info_backlight_effect = 4;
+    optional bool is_backlight_effect_change = 5;
+  }
+
+  message Mic {
+    optional bool is_mute = 1;
+  }
+
+  message Quarantine {
+    optional string device_id = 1;
+    optional bool quarantined = 2;
+  }
+
+  message Toast {
+    optional string title = 1;
+    optional string description = 2;
+    optional string app_name = 3;
+    optional string app_user_model_id = 4;
+    optional uint64 expiration = 5;
+    repeated string actions = 6;
+    optional string notification_id = 7;
+    optional string category_id = 8;
+    optional bool remove = 9;
+  }
+
+  message ToastEvent {
+    optional string notification_id = 1;
+    optional logi.protocol.notifications.GenericNotification.ToastAction action = 2;
+    optional int32 action_index = 3;
+  }
+
+  optional logi.protocol.notifications.NotificationType notification_type = 1;
+  optional logi.protocol.notifications.GenericNotification.BatteryStatus battery_status = 2;
+  optional logi.protocol.notifications.GenericNotification.CapsLock caps_lock = 3;
+  optional logi.protocol.notifications.GenericNotification.NumLock num_lock = 4;
+  optional logi.protocol.notifications.GenericNotification.FnLock fn_lock = 5;
+  optional logi.protocol.notifications.GenericNotification.ScrollLock scroll_lock = 6;
+  optional logi.protocol.notifications.GenericNotification.FnInversion fn_inversion = 7;
+  optional logi.protocol.notifications.GenericNotification.BacklightInfo backlight_info = 8;
+  optional logi.protocol.notifications.GenericNotification.Toast toast = 9;
+  optional logi.protocol.notifications.GenericNotification.Mic mic = 10;
+  optional logi.protocol.notifications.GenericNotification.ShowMode show_mode = 11;
+}
+

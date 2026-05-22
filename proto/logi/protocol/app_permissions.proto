@@ -1,0 +1,20 @@
+syntax = "proto2";
+
+import "logi/protocol/util.proto";
+
+package logi.protocol.app_permissions;
+
+message Permissions {
+  optional logi.protocol.util.BoolValue analytics = 1;
+  optional logi.protocol.util.BoolValue flow = 2;
+  optional logi.protocol.util.BoolValue sso = 3;
+  optional logi.protocol.util.BoolValue update = 4;
+  optional logi.protocol.util.BoolValue backlight = 5;
+  optional logi.protocol.util.BoolValue logivoice = 6;
+  optional logi.protocol.util.BoolValue dfu = 7;
+  optional logi.protocol.util.BoolValue aipromptbuilder = 8;
+  optional logi.protocol.util.BoolValue device_recommendation = 9;
+  optional logi.protocol.util.BoolValue smartactions = 10;
+  optional logi.protocol.util.BoolValue actions_ring = 11;
+}
+

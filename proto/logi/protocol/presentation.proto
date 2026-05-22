@@ -1,0 +1,58 @@
+syntax = "proto2";
+
+package logi.protocol.presentation;
+
+enum PresentationApp {
+  none = 0;
+  power_point = 1;
+  adobe_reader = 2;
+  adobe_acrobat = 3;
+  prezi_present_desktop = 4;
+  google_slides_edge = 5;
+  google_slides_chrome = 6;
+  google_slides_firefox = 7;
+  power_point_edge = 8;
+  power_point_chrome = 9;
+  power_point_firefox = 10;
+  prezi_present_edge = 11;
+  prezi_present_chrome = 12;
+  prezi_present_firefox = 13;
+  keynote = 14;
+  preview = 15;
+  safari = 16;
+  power_point_safari = 17;
+  google_slides_safari = 18;
+  prezi_present_safari = 19;
+}
+
+message PresentationStatus {
+  optional bool in_presentation_mode = 1;
+}
+
+message PresentationReport {
+  optional logi.protocol.presentation.PresentationStatus status = 1;
+  optional uint32 process_id = 2;
+  optional string process_name = 3;
+  optional string window_title = 4;
+  optional string app_name = 5;
+  optional string browser_name = 6;
+  optional int64 hwnd_audience = 7;
+  optional logi.protocol.presentation.PresentationApp presentation_app = 8;
+  optional uint32 screen_number = 9;
+  optional string app_version = 10;
+  optional string browser_version = 11;
+}
+
+message Presentation {
+  optional bool start = 1;
+  optional bool stop = 2;
+}
+
+message PresentationScreenRect {
+  optional uint32 left = 1;
+  optional uint32 right = 2;
+  optional uint32 top = 3;
+  optional uint32 bottom = 4;
+  optional uint32 screen_index = 5;
+}
+
