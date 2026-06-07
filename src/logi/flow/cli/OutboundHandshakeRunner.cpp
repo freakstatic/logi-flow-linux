@@ -54,7 +54,7 @@ using logi::flow::lib::SettingsReplyPlan;
 }  // namespace
 
 std::uint32_t OutboundHandshakeRunner::localFlowSlot() const noexcept {
-    return flowSlotFromLocalChannel(std::uint32_t(context_.localChannel.value()));
+    return flowSlotFromLocalChannel(std::uint32_t(context_.localChannel));
 }
 
 bool OutboundHandshakeRunner::udpReadable() const {
@@ -74,11 +74,9 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
     auto& discovery = ctx.discovery;
     auto& peerFlow = ctx.peerFlow;
     auto& hidSwitcher = ctx.hidSwitcher;
-    auto& localChannel = ctx.localChannel;
-    if (!localChannel.has_value()) {
-        err << "outbound: local Flow channel is not resolved yet\n";
-        return 1;
-    }
+    const int localChannel = ctx.localChannel;
+    const std::uint32_t localKeyboardChannel = ctx.localKeyboardChannel;
+    const Bytes& configuredKeyboardLinkTail = ctx.keyboardLinkTail;
     auto& reconnectEnabled = ctx.reconnectEnabled;
     auto& savedPeerPresenceEnabled = ctx.savedPeerPresenceEnabled;
     auto& savedPeerReconnectEnabled = ctx.savedPeerReconnectEnabled;
@@ -291,11 +289,11 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                                 out << "outbound peer DeviceConnect host=" << outboundSession.peerHostName
                                     << " channel=" << outPeerChannel << "\n";
                                 cli::PersistedPeerState updated;
-                                updated.valid = !targetIp.empty() && localChannel.has_value();
+                                updated.valid = !targetIp.empty();
                                 updated.peerAddress = targetIp;
                                 updated.peerHostName = outboundSession.peerHostName;
                                 updated.localHostName = localHostName;
-                                updated.localChannel = std::uint32_t(localChannel.value());
+                                updated.localChannel = std::uint32_t(localChannel);
                                 updated.peerChannel = outPeerChannel;
                                 updated.settingsCounter = peerState.settingsCounter;
                                 updated.enabled = peerState.enabled;
@@ -310,15 +308,15 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                                 if (!outSentPostRemoveInitialSettings && !outSavedReconnect && outPairingAfterRemove) {
                                     std::uint32_t initialCounter =
                                         peerState.settingsCounter > 0 ? peerState.settingsCounter + 1 : 1;
-                                    const std::uint32_t initialLocalKeyboardChannel =
-                                        lib::defaultSettingsKeyboardChannel(std::uint32_t(localChannel.value()));
+                                    const std::uint32_t initialLocalKeyboardChannel = localKeyboardChannel;
                                     const std::uint32_t initialPeerKeyboardChannel = outPeerChannel;
                                     std::string errStr;
                                     Bytes frame = makeSettingsDeviceDataFrame(
-                                        localHostName, std::uint32_t(localChannel.value()),
+                                        localHostName, std::uint32_t(localChannel),
                                         initialLocalKeyboardChannel, outboundSession.peerHostName, outPeerChannel,
                                         initialPeerKeyboardChannel, initialCounter, peerState.enabled, true,
-                                        bootstrapKeyId, bootstrapKey, Bytes{}, outboundSession.sessionKeyId,
+                                        bootstrapKeyId, bootstrapKey, configuredKeyboardLinkTail,
+                                        outboundSession.sessionKeyId,
                                         outboundSession.sessionKey, &errStr);
                                     if (!frame.empty()) {
                                         if (writeAll(outSockFd, frame) > 0) {
@@ -334,7 +332,7 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                                                 << initialPeerKeyboardChannel << "\n";
                                             if (outPairingAfterRemove && !outSentPostRemoveInitiateFlow) {
                                                 const std::uint32_t flowSlotChannel =
-                                                    flowSlotFromLocalChannel(std::uint32_t(localChannel.value()));
+                                                    flowSlotFromLocalChannel(std::uint32_t(localChannel));
                                                 Bytes flowFrame = makeInitiateFlowDeviceDataFrame(
                                                     flowSlotChannel, false, bootstrapKeyId, bootstrapKey,
                                                     outboundSession.sessionKeyId, outboundSession.sessionKey, &error);
@@ -381,9 +379,10 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                                 out << "captured outbound SettingsPacket keyboard-link tail bytes="
                                     << outKbdLinkTail.size() << "\n";
                             }
-                            const SettingsReplyPlan settingsPlan =
-                                analyzeSettingsReplyPlan(settingsRows, localHostName, std::uint32_t(localChannel.value()),
+                            SettingsReplyPlan settingsPlan =
+                                analyzeSettingsReplyPlan(settingsRows, localHostName, std::uint32_t(localChannel),
                                                          outboundSession.peerHostName, outPeerChannel);
+                            settingsPlan.localKeyboardChannel = lib::KeyboardChannelId(localKeyboardChannel);
                             if (settingsPlan.action == SettingsReplyPlan::Action::RemoveFromFlow) {
                                 outSawRemoveFromFlow = true;
                                 outboundSession.switchReady = false;
@@ -391,8 +390,7 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                                 cli::PersistedPeerState resetState;
                                 resetState.enabled = true;
                                 resetState.localHostName = localHostName;
-                                if (localChannel.has_value())
-                                    resetState.localChannel = std::uint32_t(localChannel.value());
+                                resetState.localChannel = std::uint32_t(localChannel);
                                 peerState = resetState;
                                 reconnectEnabled = false;
                                 savedPeerPresenceEnabled = false;
@@ -443,12 +441,14 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                             } else if (outSettingsReplyCount < (outPairingAfterRemove ? 2 : 1)) {
                                 std::uint32_t responseCounter = outLastSettingsCounter;
                                 std::string errStr;
+                                const Bytes& keyboardLinkTail =
+                                    !configuredKeyboardLinkTail.empty() ? configuredKeyboardLinkTail : outKbdLinkTail;
                                 Bytes frame = makeSettingsDeviceDataFrameFromTemplateRows(
                                     settingsRows, localHostName, settingsPlan.localChannel.value(),
                                     settingsPlan.localKeyboardChannel.value(), outboundSession.peerHostName,
                                     settingsPlan.peerChannel.value(), settingsPlan.peerKeyboardChannel.value(),
                                     responseCounter,
-                                    peerState.enabled, true, bootstrapKeyId, bootstrapKey, outKbdLinkTail,
+                                    peerState.enabled, true, bootstrapKeyId, bootstrapKey, keyboardLinkTail,
                                     outboundSession.sessionKeyId, outboundSession.sessionKey, &errStr);
                                 if (frame.empty() || writeAll(outSockFd, frame) <= 0) {
                                     err << "outbound SettingsPacket send failed: " << errStr << "\n";

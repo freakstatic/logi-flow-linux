@@ -1,0 +1,423 @@
+#include "logi/flow/cli/CliDevice.hpp"
+
+#include "logi/flow/cli/CliCommon.hpp"
+#include "logi/flow/cli/DaemonSettings.hpp"
+#include "logi/flow/cli/HidSwitch.hpp"
+#include "logi/flow/cli/SocketUtil.hpp"
+
+#include <sys/socket.h>
+
+#include <array>
+#include <optional>
+#include <sstream>
+
+namespace logi::flow::cli {
+
+namespace {
+
+constexpr int kDefaultControlPort = 59900;
+
+enum class DeviceRole {
+    Mouse,
+    Keyboard,
+};
+
+[[nodiscard]] std::string_view roleName(DeviceRole role) {
+    return role == DeviceRole::Mouse ? "mouse" : "keyboard";
+}
+
+std::string deviceTokenValue(const Args& args, std::string_view bareName, std::string_view optionName) {
+    const std::string optionValue = argValue(args, std::string(optionName));
+    if (!optionValue.empty())
+        return optionValue;
+    return tokenValue(args, std::string(bareName));
+}
+
+bool hasDeviceFlag(const Args& args, std::string_view bareName, std::string_view optionName) {
+    return hasArg(args, std::string(optionName)) || hasArg(args, std::string(bareName));
+}
+
+std::optional<DeviceRole> parseRequestedRole(const Args& args, std::ostream& err) {
+    const std::string role = lower(deviceTokenValue(args, "kind", "--kind"));
+    if (role.empty())
+        return std::nullopt;
+    if (role == "mouse")
+        return DeviceRole::Mouse;
+    if (role == "keyboard")
+        return DeviceRole::Keyboard;
+    err << "invalid --kind; use mouse or keyboard\n";
+    return std::nullopt;
+}
+
+std::optional<HidRawDeviceInfo> findDeviceByArgs(const Args& args, std::ostream& err) {
+    const std::string path = !deviceTokenValue(args, "flow-device", "--flow-device").empty()
+                                 ? deviceTokenValue(args, "flow-device", "--flow-device")
+                             : !deviceTokenValue(args, "device", "--device").empty()
+                                 ? deviceTokenValue(args, "device", "--device")
+                                 : deviceTokenValue(args, "path", "--path");
+    const std::string indexValue = deviceTokenValue(args, "index", "--index");
+    const auto devices = enumerateHidrawDevices();
+
+    if (!path.empty()) {
+        for (const auto& device : devices) {
+            if (device.path == path)
+                return device;
+        }
+        err << "device not found: " << path << "\n";
+        return std::nullopt;
+    }
+
+    if (!indexValue.empty()) {
+        const auto index = parseInt(indexValue);
+        if (!index || *index < 0 || static_cast<std::size_t>(*index) >= devices.size()) {
+            err << "invalid --index; run hid-list first\n";
+            return std::nullopt;
+        }
+        return devices[static_cast<std::size_t>(*index)];
+    }
+
+    err << "device add requires --path /dev/hidrawN, --device /dev/hidrawN, --flow-device /dev/hidrawN, or --index N\n";
+    return std::nullopt;
+}
+
+ConfiguredFlowDevice toConfiguredDevice(const HidRawDeviceInfo& device, std::optional<int> flowChannel) {
+    ConfiguredFlowDevice configured;
+    configured.path = device.path;
+    configured.hidName = device.hidName;
+    configured.uniq = device.uniq;
+    configured.vendorId = device.vendorId;
+    configured.productId = device.productId;
+    configured.lastKnownFlowChannel = flowChannel;
+    return configured;
+}
+
+std::optional<DeviceRole> inferDeviceRole(const HidRawDeviceInfo& device) {
+    if (looksLikeKeyboardDevice(device))
+        return DeviceRole::Keyboard;
+
+    std::string ignoredMessage;
+    if (inferFlowChannelFromHidDevice(device.path, 250, nullptr, &ignoredMessage).has_value())
+        return DeviceRole::Mouse;
+
+    if (looksLikePointerDevice(device))
+        return DeviceRole::Mouse;
+    return std::nullopt;
+}
+
+bool configuredDeviceMatches(const ConfiguredFlowDevice& configured, const HidRawDeviceInfo& device) {
+    return configured.path == device.path || (!configured.uniq.empty() && configured.uniq == device.uniq);
+}
+
+std::optional<DeviceRole> inferSavedRoleForRemoval(const Args& args, const DaemonSettings& settings, std::ostream& err) {
+    const std::string path = !deviceTokenValue(args, "flow-device", "--flow-device").empty()
+                                 ? deviceTokenValue(args, "flow-device", "--flow-device")
+                             : !deviceTokenValue(args, "device", "--device").empty()
+                                 ? deviceTokenValue(args, "device", "--device")
+                                 : deviceTokenValue(args, "path", "--path");
+    if (!path.empty()) {
+        if (settings.flowDevice.has_value() && settings.flowDevice->path == path)
+            return DeviceRole::Mouse;
+        if (settings.keyboardDevice.has_value() && settings.keyboardDevice->path == path)
+            return DeviceRole::Keyboard;
+        for (const auto& device : enumerateHidrawDevices()) {
+            if (device.path != path)
+                continue;
+            if (settings.flowDevice.has_value() && configuredDeviceMatches(settings.flowDevice.value(), device))
+                return DeviceRole::Mouse;
+            if (settings.keyboardDevice.has_value() && configuredDeviceMatches(settings.keyboardDevice.value(), device))
+                return DeviceRole::Keyboard;
+        }
+        err << "device is not configured: " << path << "\n";
+        return std::nullopt;
+    }
+
+    const std::string indexValue = deviceTokenValue(args, "index", "--index");
+    if (!indexValue.empty()) {
+        const auto index = parseInt(indexValue);
+        const auto devices = enumerateHidrawDevices();
+        if (!index || *index < 0 || static_cast<std::size_t>(*index) >= devices.size()) {
+            err << "invalid --index; run hid-list first\n";
+            return std::nullopt;
+        }
+        const auto& device = devices[static_cast<std::size_t>(*index)];
+        if (settings.flowDevice.has_value() && configuredDeviceMatches(settings.flowDevice.value(), device))
+            return DeviceRole::Mouse;
+        if (settings.keyboardDevice.has_value() && configuredDeviceMatches(settings.keyboardDevice.value(), device))
+            return DeviceRole::Keyboard;
+        err << "device is not configured: " << device.path << "\n";
+        return std::nullopt;
+    }
+
+    if (settings.flowDevice.has_value() && !settings.keyboardDevice.has_value())
+        return DeviceRole::Mouse;
+    if (!settings.flowDevice.has_value() && settings.keyboardDevice.has_value())
+        return DeviceRole::Keyboard;
+
+    err << "device remove requires --path /dev/hidrawN, --device /dev/hidrawN, --index N, or --all\n";
+    return std::nullopt;
+}
+
+std::string deviceMode(const Args& args) {
+    for (const auto& arg : args) {
+        if (!startsWith(arg, "--")) {
+            if (arg == "device")
+                continue;
+            return arg;
+        }
+    }
+    return "show";
+}
+
+std::string deviceControlHost(const Args& args) {
+    std::string host = argValue(args, "--control-host");
+    if (host.empty())
+        host = argValue(args, "--host");
+    if (host.empty())
+        host = "127.0.0.1";
+    return host;
+}
+
+std::optional<int> deviceControlPort(const Args& args) {
+    std::string value = argValue(args, "--control-port");
+    if (value.empty())
+        value = argValue(args, "--port");
+    if (value.empty())
+        return kDefaultControlPort;
+    return parseInt(value);
+}
+
+std::string buildDeviceControlRequest(const Args& args, const std::string& mode) {
+    std::ostringstream request;
+    request << "device " << mode;
+    if (hasDeviceFlag(args, "all", "--all"))
+        request << " all";
+    if (const std::string kind = deviceTokenValue(args, "kind", "--kind"); !kind.empty())
+        request << " kind=" << kind;
+    if (const std::string path = !deviceTokenValue(args, "flow-device", "--flow-device").empty()
+                                     ? deviceTokenValue(args, "flow-device", "--flow-device")
+                                 : !deviceTokenValue(args, "device", "--device").empty()
+                                     ? deviceTokenValue(args, "device", "--device")
+                                     : deviceTokenValue(args, "path", "--path");
+        !path.empty()) {
+        request << " path=" << path;
+    }
+    if (const std::string index = deviceTokenValue(args, "index", "--index"); !index.empty())
+        request << " index=" << index;
+    request << "\n";
+    return request.str();
+}
+
+std::optional<bool> trySendDeviceCommandToDaemon(const Args& args, const std::string& mode, std::ostream& out,
+                                                 std::ostream& err) {
+    const std::string host = deviceControlHost(args);
+    const auto port = deviceControlPort(args);
+    if (!port || *port <= 0 || *port > 65535) {
+        err << "invalid control host/port\n";
+        return false;
+    }
+
+    std::ostringstream connectError;
+    UniqueFd fd(connectTcp(host, static_cast<std::uint16_t>(*port), 500, connectError));
+    if (!fd)
+        return std::nullopt;
+
+    const std::string request = buildDeviceControlRequest(args, mode);
+    if (!writeAll(fd.get(), request)) {
+        err << "failed to write device control request\n";
+        return false;
+    }
+
+    std::array<char, 4096> buf{};
+    if (!fdReadable(fd.get(), 3000)) {
+        err << "device control request timed out\n";
+        return false;
+    }
+    const ssize_t n = recv(fd.get(), buf.data(), buf.size(), 0);
+    if (n <= 0) {
+        err << "failed to read device control reply\n";
+        return false;
+    }
+
+    const Bytes reply(buf.data(), static_cast<std::size_t>(n));
+    out << reply;
+    out.flush();
+    return startsWith(reply, "ok");
+}
+
+}  // namespace
+
+DeviceCommandResult handleDeviceSettingsCommand(const Args& rawArgs,
+                                                const std::function<Bytes()>& reloadRuntimeDeviceSettings,
+                                                std::ostream& log, std::ostream& err) {
+    Args args = rawArgs;
+    if (!args.empty() && args.front() == "device")
+        args.erase(args.begin());
+
+    const std::string mode = deviceMode(args);
+    const std::string settingsFile = defaultDaemonSettingsFilePath();
+    DaemonSettings settings = loadDaemonSettings(settingsFile);
+
+    if (mode == "remove" || mode == "clear") {
+        const bool removeAll = hasDeviceFlag(args, "all", "--all");
+        const bool removedKeyboard = removeAll ? settings.keyboardDevice.has_value() : false;
+        if (removeAll) {
+            if (!removeDaemonSettingsFile(settingsFile))
+                return {.reply = Bytes("error failed to remove settings " + settingsFile + "\n")};
+            if (removedKeyboard && reloadRuntimeDeviceSettings) {
+                const Bytes reloadReply = reloadRuntimeDeviceSettings();
+                if (!startsWith(reloadReply, "ok"))
+                    return {.reply = reloadReply};
+            }
+            return {.reply = Bytes("ok removed daemon settings " + settingsFile + "\n"),
+                    .refreshSessions = removedKeyboard};
+        }
+
+        std::ostringstream validationErrors;
+        const auto requestedRole = parseRequestedRole(args, validationErrors);
+        if (!deviceTokenValue(args, "kind", "--kind").empty() && !requestedRole.has_value())
+            return {.reply = Bytes("error " + trim(validationErrors.str()) + "\n")};
+        const auto inferredRole = inferSavedRoleForRemoval(args, settings, validationErrors);
+        if (!inferredRole.has_value())
+            return {.reply = Bytes("error " + trim(validationErrors.str()) + "\n")};
+        const DeviceRole role = requestedRole.value_or(inferredRole.value());
+        const bool refreshSessions = role == DeviceRole::Keyboard;
+
+        if (role == DeviceRole::Mouse)
+            settings.flowDevice.reset();
+        else
+            settings.keyboardDevice.reset();
+
+        if (!settings.flowDevice.has_value() && !settings.keyboardDevice.has_value()) {
+            if (!removeDaemonSettingsFile(settingsFile))
+                return {.reply = Bytes("error failed to remove settings " + settingsFile + "\n")};
+        } else if (!saveDaemonSettings(settingsFile, settings)) {
+            return {.reply = Bytes("error failed to save settings " + settingsFile + "\n")};
+        }
+
+        if (refreshSessions && reloadRuntimeDeviceSettings) {
+            const Bytes reloadReply = reloadRuntimeDeviceSettings();
+            if (!startsWith(reloadReply, "ok"))
+                return {.reply = reloadReply};
+        }
+        return {.reply = Bytes("ok removed " + std::string(roleName(role)) + " device from " + settingsFile + "\n"),
+                .refreshSessions = refreshSessions};
+    }
+
+    if (mode == "add" || mode == "set") {
+        std::ostringstream validationErrors;
+        const auto requestedRole = parseRequestedRole(args, validationErrors);
+        if (!deviceTokenValue(args, "kind", "--kind").empty() && !requestedRole.has_value())
+            return {.reply = Bytes("error " + trim(validationErrors.str()) + "\n")};
+
+        const auto device = findDeviceByArgs(args, validationErrors);
+        if (!device.has_value())
+            return {.reply = Bytes("error " + trim(validationErrors.str()) + "\n")};
+        if (!device->isLogitech)
+            return {.reply = Bytes("error device is not a Logitech HID device: " + device->path + "\n")};
+
+        const auto inferredRole = inferDeviceRole(device.value());
+        if (!inferredRole.has_value()) {
+            return {.reply = Bytes("error could not infer device role for " + device->path + " " + device->hidName +
+                                   "\n")};
+        }
+
+        const DeviceRole role = requestedRole.value_or(inferredRole.value());
+        if (requestedRole.has_value() && requestedRole.value() != inferredRole.value()) {
+            return {.reply = Bytes("error requested --kind=" + std::string(roleName(requestedRole.value())) +
+                                   " does not match inferred role " + std::string(roleName(inferredRole.value())) +
+                                   " for " + device->path + " " + device->hidName + "\n")};
+        }
+
+        std::string hidMessage;
+        std::optional<int> flowChannel;
+        if (role == DeviceRole::Mouse) {
+            flowChannel = inferFlowChannelFromHidDevice(device->path, 1000, &validationErrors, &hidMessage);
+            if (!flowChannel.has_value()) {
+                return {.reply = Bytes("error failed to infer Flow channel from " + device->path + ": " + hidMessage +
+                                       "\n")};
+            }
+        }
+
+        if (role == DeviceRole::Mouse)
+            settings.flowDevice = toConfiguredDevice(device.value(), flowChannel);
+        else
+            settings.keyboardDevice = toConfiguredDevice(device.value(), flowChannel);
+
+        if (!saveDaemonSettings(settingsFile, settings))
+            return {.reply = Bytes("error failed to save settings " + settingsFile + "\n")};
+
+        const bool refreshSessions = role == DeviceRole::Keyboard;
+        if (refreshSessions && reloadRuntimeDeviceSettings) {
+            const Bytes reloadReply = reloadRuntimeDeviceSettings();
+            if (!startsWith(reloadReply, "ok"))
+                return {.reply = reloadReply};
+        }
+
+        std::ostringstream reply;
+        reply << "ok saved " << roleName(role) << " device path=" << device->path << " name=" << device->hidName;
+        if (!device->uniq.empty())
+            reply << " uniq=" << device->uniq;
+        if (flowChannel.has_value())
+            reply << " flowChannel=" << flowChannel.value();
+        reply << " settings=" << settingsFile << "\n";
+        return {.reply = reply.str(), .refreshSessions = refreshSessions};
+    }
+
+    log << "unsupported device control mode: " << mode << "\n";
+    return {.reply = Bytes("error unsupported device command: " + mode + "\n")};
+}
+
+int commandDevice(const Args& args, std::ostream& out, std::ostream& err) {
+    if (hasArg(args, "--help") || hasArg(args, "-h")) {
+        out << "Usage:\n"
+            << "  logi-flow-cli device show\n"
+            << "  logi-flow-cli device add (--path /dev/hidrawN|--index N)\n"
+            << "  logi-flow-cli device remove [--path /dev/hidrawN|--index N|--all]\n";
+        return 0;
+    }
+
+    const std::string mode = deviceMode(args);
+
+    const std::string settingsFile = defaultDaemonSettingsFilePath();
+    DaemonSettings settings = loadDaemonSettings(settingsFile);
+
+    if (mode == "show" || mode == "status") {
+        out << "settingsFile=" << settingsFile << "\n";
+        if (settings.flowDevice.has_value()) {
+            const auto resolved = resolveConfiguredFlowDevice(settings);
+            out << "flowDevice.path=" << settings.flowDevice->path << "\n"
+                << "flowDevice.name=" << settings.flowDevice->hidName << "\n"
+                << "flowDevice.uniq=" << settings.flowDevice->uniq << "\n"
+                << "flowDevice.resolved=" << (resolved.has_value() ? resolved->path : "missing") << "\n";
+        } else {
+            out << "flowDevice=unset\n";
+        }
+        if (settings.keyboardDevice.has_value()) {
+            const auto resolved = resolveConfiguredKeyboardDevice(settings);
+            out << "keyboardDevice.path=" << settings.keyboardDevice->path << "\n"
+                << "keyboardDevice.name=" << settings.keyboardDevice->hidName << "\n"
+                << "keyboardDevice.uniq=" << settings.keyboardDevice->uniq << "\n"
+                << "keyboardDevice.resolved=" << (resolved.has_value() ? resolved->path : "missing") << "\n";
+        } else {
+            out << "keyboardDevice=unset\n";
+        }
+        return 0;
+    }
+
+    if (mode == "remove" || mode == "clear" || mode == "add" || mode == "set") {
+        if (const std::optional<bool> daemonResult = trySendDeviceCommandToDaemon(args, mode, out, err);
+            daemonResult.has_value()) {
+            return daemonResult.value() ? 0 : 1;
+        }
+
+        DeviceCommandResult result = handleDeviceSettingsCommand(args, {}, out, err);
+        out << result.reply;
+        out.flush();
+        return startsWith(result.reply, "ok") ? 0 : 1;
+    }
+
+    err << "unknown device command: " << mode << "\n";
+    return 2;
+}
+
+}  // namespace logi::flow::cli

@@ -23,6 +23,9 @@ struct HidRawDeviceInfo {
     std::uint16_t vendorId = 0;
     std::uint16_t productId = 0;
     bool isLogitech = false;
+    bool hasInputKeys = false;
+    bool hasRelativeAxes = false;
+    bool hasAbsoluteAxes = false;
 };
 struct HidppFeatureProbe {
     bool supported = false;
@@ -51,6 +54,8 @@ struct HidppSwitchTarget {
 extern const std::string kNoHidChangeHostTargetsMessage;
 
 std::vector<HidRawDeviceInfo> enumerateHidrawDevices();
+[[nodiscard]] bool looksLikeKeyboardDevice(const HidRawDeviceInfo& device);
+[[nodiscard]] bool looksLikePointerDevice(const HidRawDeviceInfo& device);
 std::vector<HidppSwitchTarget> discoverHidppSwitchTargets(int timeoutMs, std::ostream* err = nullptr,
                                                           const std::string& onlyPath = {});
 int commandHidList(const Args& args, std::ostream& out, std::ostream& err);

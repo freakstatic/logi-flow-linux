@@ -38,10 +38,8 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
           << " peerAddress=" << (peerState.valid ? peerState.peerAddress : "")
           << " peerChannel=" << (statusPeerChannelKnown ? std::to_string(statusPeerChannel) : "unknown")
           << " enabled=" << (peerState.enabled ? "true" : "false")
-          << " flowChannel=" << (localChannel.has_value() ? std::to_string(localChannel.value()) : "auto")
-          << (localChannel.has_value()
-                  ? " flowSlot=" + std::to_string(flowSlotFromLocalChannel(std::uint32_t(localChannel.value())))
-                  : "")
+          << " flowChannel=" << localChannel
+          << " flowSlot=" << flowSlotFromLocalChannel(std::uint32_t(localChannel))
           << " sessionFrames=" << sessionFrames
           << " sessionKeyId=" << bytesToHex(logi::flow::cli::left(sessionKeyId, 8));
         if (peerFlow.seen)
@@ -224,11 +222,31 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
         return Bytes("defer:disable\n");
     if (tokens[0] == "enable")
         return Bytes("defer:enable\n");
+    if (tokens[0] == "device") {
+        if (!handleDeviceSettings)
+            return Bytes("error device settings updates are unavailable\n");
+        DeviceCommandResult result = handleDeviceSettings(tokens);
+        if (!logi::flow::cli::startsWith(result.reply, "ok"))
+            return result.reply;
+        if (result.refreshSessions && isConnected && peerChannelKnown)
+            return Bytes("defer:refresh-devices\n");
+        return result.reply;
+    }
+    if (tokens[0] == "reload-devices" || tokens[0] == "refresh-devices") {
+        if (!reloadDeviceSettings)
+            return Bytes("error device settings reload is unavailable\n");
+        Bytes reloadReply = reloadDeviceSettings();
+        if (!logi::flow::cli::startsWith(reloadReply, "ok"))
+            return reloadReply;
+        if (isConnected && peerChannelKnown)
+            return Bytes("defer:refresh-devices\n");
+        return reloadReply;
+    }
     if (tokens[0] == "clipboard" || tokens[0] == "clip")
         return Bytes("defer:clipboard\n");
     if (tokens[0] == "switch")
         return sendSwitch();
-    return "error unknown command; use status, advertise, scan, switch, clipboard, unpair, disable, or enable\n";
+    return "error unknown command; use status, advertise, scan, switch, clipboard, unpair, disable, enable, or reload-devices\n";
 }
 
 }  // namespace logi::flow::cli

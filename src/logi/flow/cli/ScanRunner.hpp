@@ -6,7 +6,6 @@
 #include "logi/flow/cli/CliPeers.hpp"   // Peer
 
 #include <set>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -27,12 +26,11 @@ struct ScanRunner {
     const logi::flow::cli::Clock::time_point& daemonStart;
 
     // --- mutable session state ---
-    std::optional<int>& localChannel;
+    const int& localChannel;
 
     // --- immutable session config ---
     const std::string& broadcastAddress;
     const std::string& peerAddress;
-    const bool& autoFlowChannel;
 
     // Run a scan for `scanMs` milliseconds.  When `active` is true,
     // broadcasts 3 InitiateDiscovery packets first to seed the

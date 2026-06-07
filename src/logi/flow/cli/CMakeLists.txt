@@ -35,8 +35,6 @@ add_executable(logi-flow-cli
     ScanRunner.hpp
     PresenceBroadcaster.cpp
     PresenceBroadcaster.hpp
-    ChannelScan.cpp
-    ChannelScan.hpp
 
     # TCP handshake and HID switching.
     HIDHostSwitcher.cpp
@@ -62,10 +60,14 @@ add_executable(logi-flow-cli
     CliUsage.hpp
     CliPeers.cpp
     CliPeers.hpp
+    CliDevice.cpp
+    CliDevice.hpp
     CliControl.cpp
     CliControl.hpp
     CliServeConfig.cpp
     CliServeConfig.hpp
+    DaemonSettings.cpp
+    DaemonSettings.hpp
 )
 
 set_target_properties(logi-flow-cli PROPERTIES

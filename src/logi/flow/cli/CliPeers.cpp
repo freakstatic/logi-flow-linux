@@ -10,13 +10,8 @@
 
 namespace logi::flow::cli {
 
-using logi::flow::lib::decryptAesGcm;
-using logi::flow::lib::extractDiscoveryFlowChannel;
-using logi::flow::lib::extractPeerHostName;
 using logi::flow::lib::makeDiscoveryFrame;
-using logi::flow::lib::parseFarsPacket;
-using logi::flow::lib::parseMarconiFrame;
-using logi::flow::lib::plaintextPacketOffset;
+using logi::flow::lib::parseDiscoveryDatagram;
 
 // Local alias — kept so the body of scanPeers() reads as if it still
 // owned a single-port private constant.  The canonical value lives
@@ -50,26 +45,15 @@ std::vector<Peer> scanPeers(const std::string& bindAddress, const std::string& b
             continue;
         UdpDatagram datagram;
         while (recvUdpDatagram(fd.get(), &datagram)) {
-            Frame frame;
-            if (!parseMarconiFrame(datagram.data, &frame, nullptr))
-                continue;
-            Bytes plaintext;
-            if (!decryptAesGcm(frame, bootstrapKey, &plaintext, nullptr))
-                continue;
-            std::string klass;
-            Bytes payload;
-            const auto offset = plaintextPacketOffset(plaintext);
-            const Bytes body =
-                offset.has_value() ? plaintext.substr(static_cast<std::size_t>(offset.value())) : plaintext;
-            (void)parseFarsPacket(body, &klass, &payload);
-            if (klass.empty())
+            const auto observation = parseDiscoveryDatagram(datagram.data, bootstrapKeyId, bootstrapKey);
+            if (!observation)
                 continue;
             Peer peer{datagram.senderAddress,
                       datagram.senderPort,
-                      extractPeerHostName(plaintext),
-                      extractDiscoveryFlowChannel(payload),
-                      klass,
-                      bytesToHex(frame.keyId),
+                      observation->hostName,
+                      observation->flowChannel,
+                      observation->packetClass,
+                      bytesToHex(observation->keyId),
                       int(datagram.data.size())};
             std::string id = peer.address + "|" + peer.hostName + "|" + peer.packetClass;
             if (!seen.insert(id).second)

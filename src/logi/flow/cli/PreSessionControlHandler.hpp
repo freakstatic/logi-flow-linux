@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <functional>
 #include <iosfwd>
-#include <optional>
 #include <string>
 
 namespace logi::flow::cli {
@@ -38,7 +37,9 @@ struct PreSessionControlHandler {
     ControlDispatcher& dispatcher;
 
     // --- crypto + config ---
-    std::optional<int>& localChannel;
+    const int& localChannel;
+    const std::uint32_t& localKeyboardChannel;
+    const Bytes& keyboardLinkTail;
     const std::string& localHostName;
     const Bytes& bootstrapKeyId;
     const Bytes& bootstrapKey;

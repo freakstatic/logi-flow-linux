@@ -235,6 +235,32 @@ std::optional<std::uint32_t> extractDiscoveryFlowChannel(const Bytes& payload) {
     return readU32BeAt(payload, 8);
 }
 
+std::optional<DiscoveryObservation> parseDiscoveryDatagram(const Bytes& datagram, const Bytes& bootstrapKeyId,
+                                                           const Bytes& bootstrapKey) {
+    Frame frame;
+    if (!parseMarconiFrame(datagram, &frame, nullptr) || frame.keyId != bootstrapKeyId)
+        return std::nullopt;
+
+    Bytes plaintext;
+    if (!decryptAesGcm(frame, bootstrapKey, &plaintext, nullptr))
+        return std::nullopt;
+
+    const auto offset = plaintextPacketOffset(plaintext);
+    const Bytes body = offset.has_value() ? plaintext.substr(static_cast<std::size_t>(offset.value())) : plaintext;
+
+    std::string packetClass;
+    Bytes payload;
+    if (!parseFarsPacket(body, &packetClass, &payload) || packetClass.empty())
+        return std::nullopt;
+
+    return DiscoveryObservation{
+        .keyId = std::move(frame.keyId),
+        .packetClass = std::move(packetClass),
+        .hostName = extractPeerHostName(plaintext),
+        .flowChannel = extractDiscoveryFlowChannel(payload),
+    };
+}
+
 // nextFlowChannel() and flowSlotFromLocalChannel() are header-only constexpr.
 
 Bytes buildDiscoveryBody(std::uint32_t channel, std::uint8_t presenceFlag) {

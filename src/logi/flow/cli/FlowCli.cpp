@@ -1,9 +1,9 @@
 #include "logi/flow/cli/FlowCli.hpp"
 
 #include "logi/flow/cli/AdvertisingState.hpp"
-#include "logi/flow/cli/ChannelScan.hpp"
 #include "logi/flow/cli/CliCommon.hpp"
 #include "logi/flow/cli/CliControl.hpp"
+#include "logi/flow/cli/CliDevice.hpp"
 #include "logi/flow/cli/CliPeers.hpp"
 #include "logi/flow/cli/CliServeConfig.hpp"
 #include "logi/flow/cli/CliUsage.hpp"
@@ -117,9 +117,9 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
     bool savedPeerPresenceEnabled = cfg.savedPeerPresenceEnabled;
     bool savedPeerReconnectEnabled = cfg.savedPeerReconnectEnabled;
     const std::string& localHostName = cfg.localHostName;
-    const bool autoFlowChannel = cfg.autoFlowChannel;
-    std::optional<int> localChannel = cfg.localChannel;
-    const bool flowChannelFromHid = cfg.flowChannelFromHid;
+    int localChannel = cfg.localChannel;
+    Bytes configuredKeyboardLinkTail;
+    std::uint32_t configuredLocalKeyboardChannel = lib::unsetSettingsKeyboardChannel();
     const int controlPort = cfg.controlPort;
     const std::string& controlBindAddress = cfg.controlBindAddress;
     const Bytes bootstrapKey = hexToBytes(cfg.bootstrapKeyHex);
@@ -127,7 +127,6 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
 
     // Daemon-local timeouts (ms).  Named so the magic numbers don't
     // float around the function.
-    constexpr std::int64_t kStartupChannelScanMs = 10000;         // auto-flow listen window
     constexpr std::int64_t kHidSwitchDedupeMs = 10000;            // suppress duplicate HID ChangeHost
     constexpr std::int64_t kPairAfterRemoveTimeoutMs = 30000;     // post-remove guard window
     constexpr std::int64_t kInitialSavedPeerBackdateMs = -30000;  // boot offset for lastSavedPeer
@@ -148,6 +147,28 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         if (ok)
             (void)savePeerState(lastPeerFile, state);
         return ok;
+    };
+    auto applyDaemonDeviceSettings = [&](const DaemonSettings& settings, bool verbose) -> Bytes {
+        if (settings.keyboardDevice.has_value()) {
+            const auto& keyboardDevice = settings.keyboardDevice.value();
+            const std::string keyboardIdentity = !keyboardDevice.uniq.empty() ? keyboardDevice.uniq : keyboardDevice.path;
+            configuredLocalKeyboardChannel = lib::defaultSettingsKeyboardChannel(std::uint32_t(localChannel));
+            configuredKeyboardLinkTail = lib::makeKeyboardLinkTail(keyboardIdentity, "keyboard", 84);
+            if (verbose)
+                out << "reloaded keyboard device " << keyboardDevice.path << "\n";
+            return Bytes("ok keyboard-link enabled\n");
+        }
+
+        configuredLocalKeyboardChannel = lib::unsetSettingsKeyboardChannel();
+        configuredKeyboardLinkTail.clear();
+        if (verbose)
+            out << "reloaded keyboard settings: no keyboard configured\n";
+        return Bytes("ok keyboard-link disabled\n");
+    };
+    applyDaemonDeviceSettings(cfg.daemonSettings, false);
+    auto reloadRuntimeDeviceSettings = [&]() -> Bytes {
+        cfg.daemonSettings = loadDaemonSettings(defaultDaemonSettingsFilePath());
+        return applyDaemonDeviceSettings(cfg.daemonSettings, true);
     };
 
     PeerFlowState peerFlow;
@@ -176,27 +197,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
     bool queuedSavedPeerOutbound = false;
     bool postRemovePairingSessionActive = false;
     std::int64_t lastSavedPeerOutboundMs = kInitialSavedPeerBackdateMs;
-    // Channel-occupancy set populated by the runtime's drainDiscovery
-    // loop as beacons/pings/discoveries arrive.  Independent from the
-    // startup scan in ChannelScan.cpp (which produces its own local
-    // set inside scanForFreeChannel and discards it on return).
-    std::set<std::uint32_t> occupiedChannels;
-    if (autoFlowChannel && !flowChannelFromHid && !localChannel.has_value()) {
-        const auto scan = scanForFreeChannel(udpFd.get(), udpPeerFd.get(), bootstrapKey, kStartupChannelScanMs, out);
-        if (scan.localChannel.has_value())
-            localChannel = scan.localChannel.value();
-        if (!localChannel.has_value())
-            localChannel = 2;
-        out << "\nauto-flow: selected localChannel=" << localChannel.value()
-            << " flowSlot=" << flowSlotFromLocalChannel(std::uint32_t(localChannel.value())) << "\n";
-        out.flush();
-    } else if (autoFlowChannel && !flowChannelFromHid && localChannel.has_value()) {
-        out << "auto-flow: using saved localChannel=" << localChannel.value()
-            << " flowSlot=" << flowSlotFromLocalChannel(std::uint32_t(localChannel.value()))
-            << "; skipping startup scan\n";
-        out.flush();
-    }
-    auto localFlowSlot = [&]() { return flowSlotFromLocalChannel(std::uint32_t(localChannel.value())); };
+    auto localFlowSlot = [&]() { return flowSlotFromLocalChannel(std::uint32_t(localChannel)); };
     // UDP packet sender for discovery, beacon, ping, and presence frames.
     UdpSender udp{.localChannel = localChannel,
                   .bootstrapKeyId = bootstrapKeyId,
@@ -254,11 +255,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .udp = udp,
         .outQueue = outQueue,
         .daemonStart = daemonStart,
-        .localChannel = localChannel,
-        .occupiedChannels = occupiedChannels,
         .pendingOutboundPeer = pendingOutboundPeer,
-        .autoFlowChannel = autoFlowChannel,
-        .flowChannelFromHid = flowChannelFromHid,
         .peerAddress = peerAddress,
         .advertisePeerAddress = advertisePeerAddress,
         .reconnectEnabled = reconnectEnabled,
@@ -285,8 +282,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                           .daemonStart = daemonStart,
                           .localChannel = localChannel,
                           .broadcastAddress = broadcastAddress,
-                          .peerAddress = peerAddress,
-                          .autoFlowChannel = autoFlowChannel};
+                          .peerAddress = peerAddress};
 
     // Control-plane command dispatcher.
     ControlDispatcher dispatcher{
@@ -310,7 +306,10 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .pendingOutboundPeer = pendingOutboundPeer,
         .queuedSavedPeerOutbound = queuedSavedPeerOutbound,
         .out = out,
-        .scanFromDaemon = [&](int scanMs, bool active) { return scanRunner.scan(scanMs, active); }};
+        .scanFromDaemon = [&](int scanMs, bool active) { return scanRunner.scan(scanMs, active); },
+        .reloadDeviceSettings = reloadRuntimeDeviceSettings,
+        .handleDeviceSettings =
+            [&](const Args& tokens) { return handleDeviceSettingsCommand(tokens, reloadRuntimeDeviceSettings, out, err); }};
 
     OutboundSessionState outboundSession;
 
@@ -331,6 +330,8 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .peerState = peerState,
         .dispatcher = dispatcher,
         .localChannel = localChannel,
+        .localKeyboardChannel = configuredLocalKeyboardChannel,
+        .keyboardLinkTail = configuredKeyboardLinkTail,
         .localHostName = localHostName,
         .bootstrapKeyId = bootstrapKeyId,
         .bootstrapKey = bootstrapKey,
@@ -350,6 +351,8 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .peerFlow = peerFlow,
         .hidSwitcher = hidSwitcher,
         .localChannel = localChannel,
+        .localKeyboardChannel = configuredLocalKeyboardChannel,
+        .keyboardLinkTail = configuredKeyboardLinkTail,
         .reconnectEnabled = reconnectEnabled,
         .savedPeerPresenceEnabled = savedPeerPresenceEnabled,
         .savedPeerReconnectEnabled = savedPeerReconnectEnabled,
@@ -501,6 +504,8 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
             .peerState = peerState,
             .lastSettingsCounter = lastSettingsCounter,
             .localChannel = localChannel,
+            .localKeyboardChannel = configuredLocalKeyboardChannel,
+            .keyboardLinkTail = configuredKeyboardLinkTail,
             .localHostName = localHostName,
             .bootstrapKeyId = bootstrapKeyId,
             .bootstrapKey = bootstrapKey,
@@ -609,11 +614,11 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                     out << "peer DeviceConnect host=" << peerHostName << " channel=" << peerChannel
                                         << "\n";
                                     PersistedPeerState updated;
-                                    updated.valid = !peerIp.empty() && localChannel.has_value();
+                                    updated.valid = !peerIp.empty();
                                     updated.peerAddress = peerIp;
                                     updated.peerHostName = peerHostName;
                                     updated.localHostName = localHostName;
-                                    updated.localChannel = std::uint32_t(localChannel.value());
+                                    updated.localChannel = std::uint32_t(localChannel);
                                     updated.peerChannel = peerChannel;
                                     updated.settingsCounter = peerState.settingsCounter;
                                     updated.enabled = peerState.enabled;
@@ -651,8 +656,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                 const Bytes inKbdLinkTail = extractDeviceDataSettingsTail(payload, bootstrapKeyId);
                                 std::uint32_t peerChannelForSettings = peerChannel;
                                 std::uint32_t peerKbdChannelForSettings = peerChannel;
-                                std::uint32_t localKbdChannelForSettings =
-                                    lib::defaultSettingsKeyboardChannel(std::uint32_t(localChannel.value()));
+                                std::uint32_t localKbdChannelForSettings = configuredLocalKeyboardChannel;
                                 for (const auto& row : settingsRows) {
                                     out << "peer Settings row host=" << row.hostName
                                         << (row.isCompact ? "(compact) " : "") << " channel=" << row.channel
@@ -661,7 +665,8 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                     if (!row.isCompact && row.hostName == peerHostName && row.channel == peerChannel) {
                                         peerChannelForSettings = row.channel;
                                         peerKbdChannelForSettings = row.keyboardChannel;
-                                    } else if (!row.isCompact && row.hostName == localHostName) {
+                                    } else if (!configuredKeyboardLinkTail.empty() && !row.isCompact &&
+                                               row.hostName == localHostName) {
                                         localKbdChannelForSettings = row.keyboardChannel;
                                     }
                                 }
@@ -670,11 +675,13 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                         << inKbdLinkTail.size() << "\n";
                                 if (!sentSettings) {
                                     std::uint32_t responseCounter = lastSettingsCounter + 1;
+                                    const Bytes& keyboardLinkTail =
+                                        !configuredKeyboardLinkTail.empty() ? configuredKeyboardLinkTail : inKbdLinkTail;
                                     Bytes frame = makeSettingsDeviceDataFrameFromTemplateRows(
-                                        settingsRows, localHostName, std::uint32_t(localChannel.value()),
+                                        settingsRows, localHostName, std::uint32_t(localChannel),
                                         localKbdChannelForSettings, peerHostName, peerChannelForSettings,
                                         peerKbdChannelForSettings, responseCounter, peerState.enabled, true,
-                                        bootstrapKeyId, bootstrapKey, inKbdLinkTail, sessionKeyId, sessionKey,
+                                        bootstrapKeyId, bootstrapKey, keyboardLinkTail, sessionKeyId, sessionKey,
                                         &error);
                                     if (frame.empty() || writeAll(sock, frame) <= 0) {
                                         err << "failed to send DeviceData(SettingsPacket): " << error << "\n";
@@ -683,7 +690,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                     }
                                     sentSettings = true;
                                     out << "building peer Settings row host=" << localHostName
-                                        << " channel=" << std::uint32_t(localChannel.value())
+                                        << " channel=" << std::uint32_t(localChannel)
                                         << " keyboardChannel=" << localKbdChannelForSettings
                                         << " peerHost=" << peerHostName << " peerChannel=" << peerChannelForSettings
                                         << " peerKeyboardChannel=" << peerKbdChannelForSettings << "\n";
@@ -802,10 +809,6 @@ int runCli(int argc, char** argv) {
             return 2;
         }
 
-        if (flowChannelValue(daemonArgs).empty()) {
-            daemonArgs.emplace_back("--auto-flow-channel");
-        }
-
         if (!hasArg(daemonArgs, "--forever")) {
             daemonArgs.emplace_back("--forever");
         }
@@ -824,6 +827,10 @@ int runCli(int argc, char** argv) {
 
     if (command == "control") {
         return commandControl(rest, std::cout, std::cerr);
+    }
+
+    if (command == "device") {
+        return commandDevice(rest, std::cout, std::cerr);
     }
 
     if (command == "hid-list") {

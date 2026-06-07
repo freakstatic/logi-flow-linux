@@ -14,7 +14,6 @@
 #include <cstdint>
 #include <functional>
 #include <iosfwd>
-#include <optional>
 #include <string>
 
 namespace logi::flow::cli {
@@ -35,7 +34,9 @@ struct OutboundHandshakeContext {
     HIDHostSwitcher& hidSwitcher;
 
     // --- mutable command state ---
-    std::optional<int>& localChannel;
+    const int& localChannel;
+    const std::uint32_t& localKeyboardChannel;
+    const Bytes& keyboardLinkTail;
     bool& reconnectEnabled;
     bool& savedPeerPresenceEnabled;
     bool& savedPeerReconnectEnabled;

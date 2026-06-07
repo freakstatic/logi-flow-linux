@@ -2,6 +2,7 @@
 #pragma once
 
 #include "logi/flow/cli/AdvertisingState.hpp"
+#include "logi/flow/cli/CliDevice.hpp"
 #include "logi/flow/cli/CliTypes.hpp"
 #include "logi/flow/cli/CliPeers.hpp"   // Peer
 #include "logi/flow/cli/PeerFlowState.hpp"
@@ -11,7 +12,6 @@
 #include <cstdint>
 #include <functional>
 #include <iosfwd>
-#include <optional>
 #include <string>
 
 namespace logi::flow::cli {
@@ -29,7 +29,7 @@ struct ControlDispatcher {
     PeerFlowState& peerFlow;
     UdpSender& udp;
     const logi::flow::cli::Clock::time_point& daemonStart;
-    std::optional<int>& localChannel;
+    const int& localChannel;
     const std::string& removeGuardFile;
     const std::string& stateFile;
     const std::string& lastPeerFile;
@@ -47,6 +47,8 @@ struct ControlDispatcher {
 
     // Callback for the "scan" sub-command.
     std::function<std::vector<logi::flow::cli::Peer>(int, bool)> scanFromDaemon;
+    std::function<Bytes()> reloadDeviceSettings;
+    std::function<DeviceCommandResult(const Args&)> handleDeviceSettings;
 
     // Main entry point.  The per-session args
     // (isConnected, peerHostName, peerChannelKnown, peerChannel,
@@ -60,6 +62,7 @@ struct ControlDispatcher {
     //   "defer:disable\n"    -> caller sends a Settings disable frame
     //   "defer:enable\n"     -> caller sends a Settings enable frame
     //   "defer:clipboard\n"  -> caller sends a clipboard frame
+    //   "defer:refresh-devices\n" -> caller reloads device settings and sends a Settings frame
     // The actual "send switch" work is delegated to `sendSwitch`.
     Bytes handleServerControl(const logi::flow::cli::Args& tokens, bool isConnected, const std::string& peerHostName,
                               bool peerChannelKnown, std::uint32_t peerChannel, int sessionFrames,

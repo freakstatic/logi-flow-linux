@@ -74,19 +74,36 @@ void SessionControlHandler::process() {
                 } else if (logi::flow::cli::startsWith(replyStr, "defer:disable") ||
                            logi::flow::cli::startsWith(replyStr, "defer:enable")) {
                     const bool enable = logi::flow::cli::startsWith(replyStr, "defer:enable");
-                    if (!connected || !peerChannelKnown || !localChannel.has_value())
+                    if (!connected || !peerChannelKnown)
                         reply = Bytes("error no active Flow session with known peer\n");
                     else {
                         const auto responseCounter = std::uint32_t(lastSettingsCounter + 1);
                         std::string msg;
                         reply = logi::flow::cli::sendPeerSettingsControlFrame(
-                            sock, sessionKeyId, sessionKey, localHostName, std::uint32_t(localChannel.value()), peerHostName,
-                            peerChannel, responseCounter, enable, true, bootstrapKeyId, bootstrapKey, &msg);
+                            sock, sessionKeyId, sessionKey, localHostName, std::uint32_t(localChannel),
+                            localKeyboardChannel, peerHostName, peerChannel, peerChannel, responseCounter, enable, true,
+                            bootstrapKeyId, bootstrapKey, keyboardLinkTail, &msg);
                         if (logi::flow::cli::startsWith(reply, "ok")) {
                             peerState.enabled = enable;
                             saveKnownPeerState(peerState);
                             lastSettingsCounter = responseCounter;
                             out << "control " << (enable ? "enable" : "disable") << ": " << msg << "\n";
+                        }
+                    }
+                } else if (logi::flow::cli::startsWith(replyStr, "defer:refresh-devices")) {
+                    if (!connected || !peerChannelKnown)
+                        reply = Bytes("error no active Flow session with known peer\n");
+                    else {
+                        const auto responseCounter = std::uint32_t(lastSettingsCounter + 1);
+                        std::string msg;
+                        reply = logi::flow::cli::sendPeerSettingsControlFrame(
+                            sock, sessionKeyId, sessionKey, localHostName, std::uint32_t(localChannel),
+                            localKeyboardChannel, peerHostName, peerChannel, peerChannel, responseCounter,
+                            peerState.enabled, true, bootstrapKeyId, bootstrapKey, keyboardLinkTail, &msg);
+                        if (logi::flow::cli::startsWith(reply, "ok")) {
+                            lastSettingsCounter = responseCounter;
+                            out << "control refresh-devices: " << msg << "\n";
+                            reply = Bytes("ok devices reloaded and SettingsPacket sent\n");
                         }
                     }
                 } else if (logi::flow::cli::startsWith(replyStr, "defer:clipboard")) {

@@ -63,6 +63,13 @@ struct GlobalDataPayload {
     FarsPacket inner;
 };
 
+struct DiscoveryObservation {
+    Bytes keyId;
+    std::string packetClass;
+    std::string hostName;
+    std::optional<std::uint32_t> flowChannel;
+};
+
 struct FlowChannelId {
     std::uint32_t raw = 0;
 
@@ -188,12 +195,19 @@ void appendU32Be(Bytes* out, std::uint32_t value);
 [[nodiscard]] std::string extractPeerHostName(const Bytes& plaintext);
 
 [[nodiscard]] std::optional<std::uint32_t> extractDiscoveryFlowChannel(const Bytes& payload);
+[[nodiscard]] std::optional<DiscoveryObservation> parseDiscoveryDatagram(const Bytes& datagram,
+                                                                         const Bytes& bootstrapKeyId,
+                                                                         const Bytes& bootstrapKey);
 [[nodiscard]] constexpr std::uint32_t nextFlowChannel(std::uint32_t senderChannel) noexcept {
     return (senderChannel >= 1 && senderChannel <= 3) ? (senderChannel == 3 ? 1u : senderChannel + 1) : 1u;
 }
 
 [[nodiscard]] constexpr std::uint32_t flowSlotFromLocalChannel(std::uint32_t localChannel) noexcept {
     return localChannel;
+}
+
+[[nodiscard]] constexpr std::uint32_t unsetSettingsKeyboardChannel() noexcept {
+    return 0xffffffffu;
 }
 
 [[nodiscard]] constexpr std::uint32_t defaultSettingsKeyboardChannel(std::uint32_t localChannel) noexcept {

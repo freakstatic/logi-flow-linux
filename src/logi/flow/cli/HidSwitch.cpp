@@ -64,6 +64,16 @@ std::optional<std::uint16_t> parseHexU16(std::string_view value) {
     return static_cast<std::uint16_t>(parsed);
 }
 
+bool capabilityBitmapNonZero(std::string_view value) {
+    for (unsigned char ch : value) {
+        if (std::isspace(ch))
+            continue;
+        if (std::isxdigit(ch) && ch != '0')
+            return true;
+    }
+    return false;
+}
+
 std::vector<HidRawDeviceInfo> enumerateHidrawDevices() {
     std::vector<HidRawDeviceInfo> devices;
     const std::filesystem::path base("/sys/class/hidraw");
@@ -106,11 +116,49 @@ std::vector<HidRawDeviceInfo> enumerateHidrawDevices() {
             if (info.driver.empty())
                 info.driver = ueventValue(uevent, "DRIVER");
         }
+        const auto inputDir = sysfsDir / "input";
+        if (std::filesystem::exists(inputDir)) {
+            for (const auto& inputEntry : std::filesystem::directory_iterator(inputDir)) {
+                if (!inputEntry.is_directory())
+                    continue;
+                const std::string inputName = inputEntry.path().filename().string();
+                if (!startsWith(inputName, "input"))
+                    continue;
+                info.hasInputKeys = info.hasInputKeys ||
+                                    capabilityBitmapNonZero(readSmallFileTrimmed(
+                                        (inputEntry.path() / "capabilities/key").string()));
+                info.hasRelativeAxes = info.hasRelativeAxes ||
+                                       capabilityBitmapNonZero(readSmallFileTrimmed(
+                                           (inputEntry.path() / "capabilities/rel").string()));
+                info.hasAbsoluteAxes = info.hasAbsoluteAxes ||
+                                       capabilityBitmapNonZero(readSmallFileTrimmed(
+                                           (inputEntry.path() / "capabilities/abs").string()));
+            }
+        }
         info.isLogitech = info.vendorId == kHidppVendorLogitech;
         devices.push_back(std::move(info));
     }
     std::sort(devices.begin(), devices.end(), [](const auto& a, const auto& b) { return a.path < b.path; });
     return devices;
+}
+
+bool looksLikePointerDevice(const HidRawDeviceInfo& device) {
+    if (containsCi(device.hidName, "Receiver"))
+        return false;
+    if (device.hasRelativeAxes || device.hasAbsoluteAxes)
+        return true;
+    return containsCi(device.hidName, "Mouse") || containsCi(device.hidName, "Master") ||
+           containsCi(device.hidName, "Trackball") || containsCi(device.hidName, "Touchpad");
+}
+
+bool looksLikeKeyboardDevice(const HidRawDeviceInfo& device) {
+    if (containsCi(device.hidName, "Receiver"))
+        return false;
+    if (containsCi(device.hidName, "Keyboard") || containsCi(device.hidName, "Keys"))
+        return true;
+    if (looksLikePointerDevice(device))
+        return false;
+    return device.hasInputKeys;
 }
 
 UniqueFd openHidraw(const std::string& path, std::ostream* err = nullptr) {

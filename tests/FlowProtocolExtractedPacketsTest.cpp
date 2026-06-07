@@ -261,6 +261,26 @@ void testPlaceholderSettingsPacketParsesCompactAndFullRows() {
             "placeholder SettingsPacket reply peer keyboard mismatch");
 }
 
+void testDiscoveryDatagramParsesObservation() {
+    bool ok = false;
+    std::string error;
+    const Bytes bootstrapKeyId = flow::hexToBytes(flow::kBootstrapKeyIdHex, &ok, &error);
+    require(ok && !bootstrapKeyId.empty(), "bootstrap key id decode failed: " + error);
+    const Bytes bootstrapKey = flow::hexToBytes(flow::kBootstrapKeyHex, &ok, &error);
+    require(ok && !bootstrapKey.empty(), "bootstrap key decode failed: " + error);
+
+    const Bytes beacon = flow::makeBeaconFrame("desktop-pc", 2, bootstrapKeyId, bootstrapKey, &error);
+    require(!beacon.empty(), "BeaconPacket frame build failed: " + error);
+
+    const auto observation = flow::parseDiscoveryDatagram(beacon, bootstrapKeyId, bootstrapKey);
+    require(observation.has_value(), "BeaconPacket observation parse failed");
+    require(observation->packetClass == "BeaconPacket", "BeaconPacket observation class mismatch");
+    require(observation->hostName == "desktop-pc", "BeaconPacket observation host mismatch");
+    require(observation->flowChannel == std::optional<std::uint32_t>(2),
+            "BeaconPacket observation flow channel mismatch");
+    require(observation->keyId == bootstrapKeyId, "BeaconPacket observation key id mismatch");
+}
+
 void testTemplateReplyPreservesChannelZeroTopology() {
     bool ok = false;
     const Bytes placeholderPayload = flow::hexToBytes(
@@ -287,6 +307,39 @@ void testTemplateReplyPreservesChannelZeroTopology() {
     require(replyRows[2].channel == 2 && replyRows[2].hostName == "dinm1H85271XBC" &&
                 replyRows[2].keyboardChannel == 0xffffffffu,
             "channel-zero template peer row mismatch");
+}
+
+void testTemplateReplyPreservesNoKeyboardPlaceholder() {
+    bool ok = false;
+    const Bytes placeholderPayload = flow::hexToBytes(
+        "0006b0234c477493000000020000003e15686f72697a6f6e74616c"
+        "010001010000ffffffffffffffff00000000ffffffff"
+        "156465736b746f702d706301"
+        "00000001ffffffff0101"
+        "00000002ffffffff1d64696e6d3148383532373158424301",
+        &ok);
+    require(ok, "no-keyboard template payload decode failed");
+    const auto rows = flow::parseSettingsRows(placeholderPayload);
+
+    const Bytes body = flow::makeSettingsBodyFromTemplateRows(rows, "desktop-pc", 0, flow::unsetSettingsKeyboardChannel(),
+                                                              "dinm1H85271XBC", 2, 0xffffffffu, 15858, true, true);
+    auto packet = flow::parseFarsPacketResult(body);
+    require(static_cast<bool>(packet), "no-keyboard template SettingsPacket body did not parse");
+
+    const std::string payloadHex = flow::bytesToHex(packet.value().payload);
+    require(payloadHex.find("010001010000ffffffffffffffff00000000ffffffff") != std::string::npos,
+            "no-keyboard template state blob did not preserve placeholder keyboard state");
+
+    const auto replyRows = flow::parseSettingsRows(packet.value().payload);
+    require(replyRows.size() == 3, "no-keyboard template reply rows count mismatch");
+    require(replyRows[0].isCompact && replyRows[0].hostName == "desktop-pc",
+            "no-keyboard template compact local row mismatch");
+    require(replyRows[1].channel == 1 && replyRows[1].hostName.empty() &&
+                replyRows[1].keyboardChannel == 0xffffffffu,
+            "no-keyboard template gap row mismatch");
+    require(replyRows[2].channel == 2 && replyRows[2].hostName == "dinm1H85271XBC" &&
+                replyRows[2].keyboardChannel == 0xffffffffu,
+            "no-keyboard template peer row mismatch");
 }
 
 void testTemplateReplyPreservesChannelOneTopology() {
@@ -386,7 +439,9 @@ int main() {
     testSettingsPacketPreservesExplicitKeyboardChannels();
     testSettingsPacketDefaultsLocalKeyboardChannelForPeerZero();
     testPlaceholderSettingsPacketParsesCompactAndFullRows();
+    testDiscoveryDatagramParsesObservation();
     testTemplateReplyPreservesChannelZeroTopology();
+    testTemplateReplyPreservesNoKeyboardPlaceholder();
     testTemplateReplyPreservesChannelOneTopology();
     testSettledChannelZeroPairingFixture();
     testTemplateReplyPreservesChannelTwoTopology();

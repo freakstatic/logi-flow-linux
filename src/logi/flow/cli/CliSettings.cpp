@@ -10,16 +10,19 @@ using logi::flow::lib::makeSettingsDeviceDataFrame;
 
 Bytes sendPeerSettingsControlFrame(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
                                    const std::string& localHostName, std::uint32_t localChannel,
-                                   const std::string& peerHostName, std::uint32_t peerChannel,
+                                   std::uint32_t localKeyboardChannel, const std::string& peerHostName,
+                                   std::uint32_t peerChannel, std::uint32_t peerKeyboardChannel,
                                    std::uint32_t settingsCounter, bool peerEnabled, bool localEnabled,
-                                   const Bytes& bootstrapKeyId, const Bytes& bootstrapKey, std::string* message) {
+                                   const Bytes& bootstrapKeyId, const Bytes& bootstrapKey, const Bytes& keyboardLinkTail,
+                                   std::string* message) {
     if (sock < 0 || sessionKeyId.empty() || sessionKey.empty())
         return Bytes("error no active Flow session\n");
 
     std::string error;
-    const Bytes frame = makeSettingsDeviceDataFrame(localHostName, localChannel, peerHostName, peerChannel,
-                                                    settingsCounter, peerEnabled, localEnabled, bootstrapKeyId,
-                                                    bootstrapKey, sessionKeyId, sessionKey, &error);
+    const Bytes frame = makeSettingsDeviceDataFrame(
+        localHostName, localChannel, localKeyboardChannel, peerHostName, peerChannel, peerKeyboardChannel,
+        settingsCounter, peerEnabled, localEnabled, bootstrapKeyId, bootstrapKey, keyboardLinkTail, sessionKeyId,
+        sessionKey, &error);
     if (frame.empty())
         return Bytes("error SettingsPacket build/encrypt failed: " + error + "\n");
     if (writeAll(sock, frame) <= 0)

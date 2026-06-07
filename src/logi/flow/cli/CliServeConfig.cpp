@@ -60,6 +60,7 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
         cfg.stateFile = defaultPeerStateFilePath();
     cfg.removeGuardFile = cfg.stateFile + ".remove-pending";
     cfg.lastPeerFile = cfg.stateFile + ".last";
+    cfg.daemonSettings = loadDaemonSettings(defaultDaemonSettingsFilePath());
 
     // The daemon should start from a clean pairing state on every run.
     // Remove the persisted paired-peer file before any fallback logic can
@@ -70,6 +71,10 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
     }
 
     cfg.flowDevicePath = argValue(args, "--flow-device");
+    if (cfg.flowDevicePath.empty()) {
+        if (const auto savedDevice = resolveConfiguredFlowDevice(cfg.daemonSettings))
+            cfg.flowDevicePath = savedDevice->path;
+    }
     if (!cfg.flowDevicePath.empty()) {
         if (!looksLikeHidrawPath(cfg.flowDevicePath)) {
             err << "invalid --flow-device; use /dev/hidrawN\n";
@@ -77,6 +82,8 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
         }
         setenv("LOGI_FLOW_DEVICE", cfg.flowDevicePath.c_str(), 1);
     }
+    if (const auto savedKeyboard = resolveConfiguredKeyboardDevice(cfg.daemonSettings))
+        cfg.keyboardDevicePath = savedKeyboard->path;
 
     cfg.manualAdvertise = hasArg(args, "--manual-advertise");
     cfg.noReconnect = hasArg(args, "--no-reconnect");
@@ -92,31 +99,38 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
     if (cfg.localHostName.empty())
         cfg.localHostName = systemHostName();
 
-    // Flow channel: explicit N beats auto, auto-channel-from-HID beats saved state.
+    if (hasArg(args, "--auto-flow-channel")) {
+        err << "--auto-flow-channel was removed; omit --flow-channel and pass --flow-device to read Easy-Switch\n";
+        return std::nullopt;
+    }
+
+    // Flow channel: explicit N beats device inference. Omitting --flow-channel
+    // means "read it from the Flow device"; we do not guess from LAN traffic.
     const std::string flowChannelArg = flowChannelValue(args);
-    cfg.autoFlowChannel = hasArg(args, "--auto-flow-channel") || flowChannelArg.empty() || flowChannelArg == "auto";
-    if (!cfg.autoFlowChannel) {
+    if (!flowChannelArg.empty()) {
+        if (flowChannelArg == "auto") {
+            err << "--flow-channel=auto was removed; omit --flow-channel and pass --flow-device\n";
+            return std::nullopt;
+        }
         auto v = parseInt(flowChannelArg);
         if (!v || *v < 0 || *v > 255) {
-            err << "invalid --flow-channel; use N or auto\n";
+            err << "invalid --flow-channel; use 0..255\n";
             return std::nullopt;
         }
         cfg.localChannel = *v;
     } else {
-        if (!cfg.flowDevicePath.empty()) {
-            std::string hidMessage;
-            // inferFlowChannelFromHidDevice writes a one-line diagnostic
-            // to err on failure; we just pass it through.
-            if (auto inferred = inferFlowChannelFromHidDevice(cfg.flowDevicePath, 1000, &err, &hidMessage)) {
-                cfg.localChannel = *inferred;
-                cfg.flowChannelFromHid = true;
-                out << "auto-flow: selected " << hidMessage << "\n";
-            } else {
-                err << "auto-flow: " << hidMessage << "; falling back to saved state/LAN scan\n";
-            }
+        if (cfg.flowDevicePath.empty()) {
+            err << "missing Flow channel; pass --flow-channel N, --flow-device /dev/hidrawN, or configure one with `logi-flow-cli device add --kind mouse ...`\n";
+            return std::nullopt;
         }
-        if (!cfg.localChannel.has_value() && cfg.peerState.valid)
-            cfg.localChannel = int(cfg.peerState.localChannel);
+        std::string hidMessage;
+        if (auto inferred = inferFlowChannelFromHidDevice(cfg.flowDevicePath, 1000, &err, &hidMessage)) {
+            cfg.localChannel = *inferred;
+            out << "selected " << hidMessage << "\n";
+        } else {
+            err << "failed to infer Flow channel from Easy-Switch: " << hidMessage << "\n";
+            return std::nullopt;
+        }
     }
 
     // Control socket: 0 disables; --control-port is required to enable.
@@ -148,14 +162,12 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
 std::string formatServeConfigBanner(const ServeConfig& cfg) {
     std::ostringstream out;
     out << (cfg.manualAdvertise ? "listening as " : "advertising/listening as ") << cfg.localHostName << " flowChannel="
-        << (cfg.autoFlowChannel ? (cfg.localChannel.has_value() ? std::to_string(cfg.localChannel.value()) : "auto")
-                                : std::to_string(cfg.localChannel.value()));
-    if (cfg.localChannel.has_value())
-        out << " flowSlot=" << flowSlotFromLocalChannel(std::uint32_t(cfg.localChannel.value()));
+        << cfg.localChannel << " flowSlot=" << flowSlotFromLocalChannel(std::uint32_t(cfg.localChannel));
     out << " tcp=" << cfg.bindAddress << ":" << kFlowTunnelPort << " broadcast=" << cfg.broadcastAddress
         << (cfg.runForever ? " forever" : "")
         << (cfg.controlPort > 0 ? " control=" + cfg.controlBindAddress + ":" + std::to_string(cfg.controlPort) : "")
         << (cfg.flowDevicePath.empty() ? "" : " flowDevice=" + cfg.flowDevicePath)
+        << (cfg.keyboardDevicePath.empty() ? "" : " keyboardDevice=" + cfg.keyboardDevicePath)
         << (cfg.manualAdvertise ? " manual-advertise" : "")
         << (cfg.reconnectEnabled ? " reconnect=" + cfg.peerState.peerHostName + "@" + cfg.peerState.peerAddress : "")
         << (std::filesystem::exists(cfg.removeGuardFile) ? " remove-pending" : "") << "\n";

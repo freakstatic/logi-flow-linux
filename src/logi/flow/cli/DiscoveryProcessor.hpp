@@ -10,8 +10,6 @@
 #include <cstdint>
 #include <functional>
 #include <iosfwd>
-#include <optional>
-#include <set>
 #include <string>
 
 namespace logi::flow::cli {
@@ -37,13 +35,9 @@ struct DiscoveryProcessor {
     const logi::flow::cli::Clock::time_point& daemonStart;
 
     // --- mutable session state ---
-    std::optional<int>& localChannel;
-    std::set<std::uint32_t>& occupiedChannels;
     std::string& pendingOutboundPeer;
 
     // --- immutable session config ---
-    const bool& autoFlowChannel;
-    const bool& flowChannelFromHid;
     const std::string& peerAddress;
     const std::string& advertisePeerAddress;
     const bool& reconnectEnabled;

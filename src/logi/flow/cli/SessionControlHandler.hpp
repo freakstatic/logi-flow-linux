@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <functional>
 #include <iosfwd>
-#include <optional>
 #include <string>
 
 namespace logi::flow::cli {
@@ -36,7 +35,9 @@ struct SessionControlHandler {
     std::uint32_t& lastSettingsCounter;
 
     // --- crypto + config ---
-    std::optional<int>& localChannel;
+    const int& localChannel;
+    const std::uint32_t& localKeyboardChannel;
+    const Bytes& keyboardLinkTail;
     const std::string& localHostName;
     const Bytes& bootstrapKeyId;
     const Bytes& bootstrapKey;

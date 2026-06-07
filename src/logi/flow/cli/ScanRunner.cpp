@@ -7,14 +7,8 @@
 
 namespace logi::flow::cli {
 
-using logi::flow::lib::decryptAesGcm;
-using logi::flow::lib::extractDiscoveryFlowChannel;
-using logi::flow::lib::extractPeerHostName;
 using logi::flow::lib::makeDiscoveryFrame;
-using logi::flow::lib::nextFlowChannel;
-using logi::flow::lib::parseFarsPacket;
-using logi::flow::lib::parseMarconiFrame;
-using logi::flow::lib::plaintextPacketOffset;
+using logi::flow::lib::parseDiscoveryDatagram;
 
 namespace {
 // Daemon-local timeouts (ms) used only by ScanRunner.
@@ -27,8 +21,8 @@ std::vector<logi::flow::cli::Peer> ScanRunner::scan(int scanMs, bool active) {
     std::vector<logi::flow::cli::Peer> peers;
     std::set<std::string> seen;
     if (active) {
-        const Bytes frame = makeDiscoveryFrame(
-            localChannel.has_value() ? std::uint32_t(localChannel.value()) : 1u, bootstrapKeyId, bootstrapKey, &error);
+        const Bytes frame =
+            makeDiscoveryFrame(std::uint32_t(localChannel), bootstrapKeyId, bootstrapKey, &error);
         if (!frame.empty())
             for (int i = 0; i < 3; ++i) {
                 (void)logi::flow::cli::writeUdpDatagram(frame, broadcastAddress, kDiscoveryPort);
@@ -46,30 +40,17 @@ std::vector<logi::flow::cli::Peer> ScanRunner::scan(int scanMs, bool active) {
         while (udpFd >= 0 && logi::flow::cli::recvUdpDatagram(udpFd, &dg)) {
             if (dg.senderAddress.empty() || localIps.contains(dg.senderAddress))
                 continue;
-            Frame frame;
-            if (!parseMarconiFrame(dg.data, &frame, nullptr))
+            const auto observation = parseDiscoveryDatagram(dg.data, bootstrapKeyId, bootstrapKey);
+            if (!observation)
                 continue;
-            Bytes plaintext;
-            if (!decryptAesGcm(frame, bootstrapKey, &plaintext, nullptr))
+            if (observation->packetClass == "InitiateDiscoveryPacket" && adState.advertisingActive(daemonStart))
                 continue;
-            std::string klass;
-            Bytes payload;
-            const auto offset = plaintextPacketOffset(plaintext);
-            Bytes body = offset.has_value() ? plaintext.substr(static_cast<std::size_t>(offset.value())) : plaintext;
-            if (!parseFarsPacket(body, &klass, &payload) || klass.empty())
-                continue;
-            if (klass == "InitiateDiscoveryPacket" && adState.advertisingActive(daemonStart)) {
-                if (autoFlowChannel && !localChannel.has_value())
-                    if (auto ch = extractDiscoveryFlowChannel(payload))
-                        localChannel = int(nextFlowChannel(*ch));
-                continue;
-            }
             logi::flow::cli::Peer peer{.address = dg.senderAddress,
                                        .port = dg.senderPort,
-                                       .hostName = extractPeerHostName(plaintext),
-                                       .flowChannel = extractDiscoveryFlowChannel(payload),
-                                       .packetClass = klass,
-                                       .keyId = bytesToHex(frame.keyId),
+                                       .hostName = observation->hostName,
+                                       .flowChannel = observation->flowChannel,
+                                       .packetClass = observation->packetClass,
+                                       .keyId = bytesToHex(observation->keyId),
                                        .packetSize = int(dg.data.size())};
             std::string id = peer.address + "|" + peer.hostName + "|" + peer.packetClass;
             if (seen.insert(id).second)

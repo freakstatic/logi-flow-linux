@@ -23,11 +23,11 @@
 #pragma once
 
 #include "logi/flow/cli/CliTypes.hpp"
+#include "logi/flow/cli/DaemonSettings.hpp"
 #include "logi/flow/cli/PeerState.hpp"
 
 #include <cstdint>
 #include <iosfwd>
-#include <optional>
 #include <string>
 
 namespace logi::flow::cli {
@@ -64,8 +64,14 @@ struct ServeConfig {
     std::string removeGuardFile;  // = stateFile + ".remove-pending"
     std::string lastPeerFile;     // = stateFile + ".last"
 
-    // Flow device (only set when --flow-device was given)
+    // Saved daemon config and resolved devices.
+    DaemonSettings daemonSettings;
+
+    // Flow device (explicit or loaded from daemon settings)
     std::string flowDevicePath;
+
+    // Optional keyboard device used to enable keyboard-link metadata.
+    std::string keyboardDevicePath;
 
     // Peers / persistence
     PersistedPeerState peerState;  // loaded from stateFile at construction
@@ -76,10 +82,8 @@ struct ServeConfig {
     bool savedPeerReconnectEnabled = false;  // derived
 
     // Local identity
-    std::string localHostName;        // --local-hostname, peerState fallback, system fallback
-    std::optional<int> localChannel;  // 0..255 once explicit/inferred/resolved
-    bool autoFlowChannel = true;      // derived from --auto-flow-channel / --flow-channel
-    bool flowChannelFromHid = false;  // set true after inferFlowChannelFromHidDevice succeeds
+    std::string localHostName;  // --local-hostname, peerState fallback, system fallback
+    int localChannel = 0;       // 0..255, always explicit or HID-inferred before startup
 
     // Control socket
     int controlPort = 0;  // 0 => control socket disabled
@@ -96,15 +100,16 @@ struct ServeConfig {
 /// after writing a one-line user-facing error to `err`; the exit code is
 /// already 2 in that case (validation errors are usage errors).
 ///
-/// `out` is used for the rare positive diagnostic (e.g. "auto-flow: selected
-/// /dev/hidraw3 channel 1") so the user sees the same banner whether the
-/// parse lives in this file or inline in commandServePeer.
+/// `out` is used for the positive diagnostic when the channel is resolved
+/// from the Flow device, so the user sees the same banner whether the parse
+/// lives in this file or inline in commandServePeer.
 ///
 /// Recognised options: --help/-h (early-exit handled by the caller),
 /// --bind, --peer, --broadcast, --timeout-ms, --forever, --state-file,
-/// --flow-device, --local-hostname, --flow-channel N|auto,
-/// --auto-flow-channel, --control-port, --control-bind, --manual-advertise,
-/// --no-reconnect.  Anything else is left for the runtime.
+/// --flow-device, --local-hostname, --flow-channel N,
+/// --control-port, --control-bind, --manual-advertise, --no-reconnect.
+/// Omitting --flow-channel means "read it from --flow-device".
+/// Anything else is left for the runtime.
 [[nodiscard]] std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out, std::ostream& err);
 
 /// Render a one-line status banner for the serve-peer startup line,

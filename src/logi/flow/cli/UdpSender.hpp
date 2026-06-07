@@ -6,7 +6,6 @@
 #include "logi/flow/lib/FlowProtocol.hpp"
 
 #include <cstdint>
-#include <optional>
 #include <string>
 
 namespace logi::flow::cli {
@@ -16,19 +15,18 @@ namespace logi::flow::cli {
 // name without knowing which plaintext builder, random pad length, or
 // port to use.
 //
-// Senders silently drop errors and return when localChannel is empty
-// (no flow channel selected yet).  All references point
-// at long-lived daemon state.
+// All references point at long-lived daemon state. The channel is resolved
+// before daemon startup, so the sender always has a concrete Flow slot.
 struct UdpSender {
-    std::optional<int>& localChannel;
+    const int& localChannel;
     const Bytes& bootstrapKeyId;
     const Bytes& bootstrapKey;
     std::string& error;
     const std::string& localHostName;
     const std::string& broadcastAddress;
 
-    // Ship a completed Marconi frame via writeUdpDatagram.  No-op if
-    // localChannel is empty or the frame build failed upstream.
+    // Ship a completed Marconi frame via writeUdpDatagram. No-op if the frame
+    // build failed upstream.
     void sendUdpPayload(const std::string& address, std::uint16_t port, const Bytes& frame);
 
     // Send an InitiateDiscovery-shaped packet.  presenceFlag selects
