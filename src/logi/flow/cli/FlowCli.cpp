@@ -664,7 +664,10 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                         << "\n";
                                     if (!row.isCompact && row.hostName == peerHostName && row.channel == peerChannel) {
                                         peerChannelForSettings = row.channel;
-                                        peerKbdChannelForSettings = row.keyboardChannel;
+                                        peerKbdChannelForSettings =
+                                            row.keyboardChannel == lib::unsetSettingsKeyboardChannel()
+                                                ? row.channel
+                                                : row.keyboardChannel;
                                     } else if (!configuredKeyboardLinkTail.empty() && !row.isCompact &&
                                                row.hostName == localHostName) {
                                         localKbdChannelForSettings = row.keyboardChannel;

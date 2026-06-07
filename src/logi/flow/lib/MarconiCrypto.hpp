@@ -8,8 +8,8 @@
 namespace logi::flow::lib {
 
 using Bytes = std::string;
-// AES-GCM standard nonce length (12 bytes / 96 bits) used by
-// buildMarconiFrame / randomBytes(12, ...).
+// AES-GCM standard nonce length (12 bytes / 96 bits) used by parsed
+// Marconi frames produced by the current Logitech/thekogans stack.
 inline constexpr int kAesGcmNonceBytes = 12;
 
 struct Frame {
@@ -45,7 +45,7 @@ struct PcapPacket {
 [[nodiscard]] std::optional<int> plaintextPacketOffset(const Bytes& plaintext) noexcept;
 [[nodiscard]] std::string packetClassName(const Bytes& plaintext);
 
-[[nodiscard]] Bytes buildMarconiFrame(const Bytes& keyId, const Bytes& key, const Bytes& plaintext, const Bytes& nonce,
+[[nodiscard]] Bytes buildMarconiFrame(const Bytes& keyId, const Bytes& key, const Bytes& plaintext,
                                       std::string* error = nullptr);
 
 struct X25519KeyPair {

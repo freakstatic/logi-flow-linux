@@ -50,7 +50,6 @@ void setFlowProtocolError(std::string* error, std::string message);
 [[nodiscard]] Bytes readHidUniqFromSysfs();
 [[nodiscard]] Bytes deviceIdentity();
 [[nodiscard]] Bytes makeFarsPacket(std::string_view packetClass, std::uint16_t version, const Bytes& payload);
-[[nodiscard]] bool readLengthPrefixedString(const Bytes& data, int offset, std::string* value);
 [[nodiscard]] bool replacePacketHostAndResize(Bytes* body, const std::string& hostName, std::string* error = nullptr);
 
 }  // namespace logi::flow::lib

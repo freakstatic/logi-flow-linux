@@ -175,8 +175,6 @@ struct FormatDataPayload {
 // outparam".  Callers that need both the value and the length should check
 // the return explicitly.
 std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength = nullptr);
-void appendSizeT(Bytes* out, std::uint64_t value);
-void appendU32Be(Bytes* out, std::uint32_t value);
 [[nodiscard]] std::uint32_t readU32BeAt(const Bytes& data, int offset) noexcept;
 
 [[nodiscard]] Bytes wrapPlaintext(const Bytes& body, int randomLength, std::string* error = nullptr);
@@ -231,8 +229,6 @@ void appendU32Be(Bytes* out, std::uint32_t value);
 [[nodiscard]] Bytes makePingFrame(const std::string& hostName, std::uint32_t channel, const Bytes& bootstrapKeyId,
                                   const Bytes& bootstrapKey, std::string* error = nullptr,
                                   std::uint8_t presenceFlag = 0, int randomLength = kPingPad);
-
-void appendF32Be(Bytes* out, float value);
 
 // --- Clipboard protocol ---
 

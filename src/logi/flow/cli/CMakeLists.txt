@@ -71,7 +71,7 @@ add_executable(logi-flow-cli
 )
 
 set_target_properties(logi-flow-cli PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY "${LOGI_BIN_DIR}"
 )
 
 target_link_libraries(logi-flow-cli

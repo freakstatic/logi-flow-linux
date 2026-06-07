@@ -7,7 +7,6 @@ add_library(logi-flow-protocol STATIC
     FlowProtocolHandshake.cpp
     FlowProtocol.hpp
     FlowProtocolInternal.hpp
-    PacketReader.hpp
     PlaintextPacket.cpp
     PlaintextPacket.hpp
     MarconiCrypto.cpp
@@ -16,10 +15,14 @@ add_library(logi-flow-protocol STATIC
 
 target_include_directories(logi-flow-protocol PUBLIC
     ${PROJECT_SOURCE_DIR}/src
+    ${PROJECT_SOURCE_DIR}/third_party/thekogans/packet/include
 )
 
 target_link_libraries(logi-flow-protocol PUBLIC
     OpenSSL::Crypto
+    thekogans::util
+    thekogans::stream
+    thekogans::crypto
 )
 
 target_compile_features(logi-flow-protocol PUBLIC cxx_std_20)

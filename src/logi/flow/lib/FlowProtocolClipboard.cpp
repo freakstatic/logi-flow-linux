@@ -1,8 +1,16 @@
 #include "logi/flow/lib/FlowProtocolInternal.hpp"
 
-#include "logi/flow/lib/PacketReader.hpp"
+#include "thekogans/util/Buffer.h"
 
 namespace logi::flow::lib {
+namespace tutil = thekogans::util;
+namespace {
+
+Bytes bytesFromBuffer(const tutil::Buffer& buffer) {
+    return Bytes(reinterpret_cast<const char*>(buffer.GetReadPtr()), buffer.GetDataAvailableForReading());
+}
+
+}
 
 ClipboardPacketKind classifyClipboardPacket(const std::string& farsClass) {
     if (farsClass == "ClipboardUpdatePacket")
@@ -43,31 +51,25 @@ bool parseClipboardUpdatePayload(const Bytes& payload, std::uint32_t* sequenceId
 }
 
 core::Result<ClipboardUpdatePayload> parseClipboardUpdatePayloadResult(const Bytes& payload) {
-    PacketReader reader(payload);
-
-    auto sequenceId = reader.readU32Be();
-    if (!sequenceId)
-        return core::Error(core::ErrorCode::Protocol, "ClipboardUpdate sequence id missing");
-
-    auto formatCount = reader.readEncodedSize();
-    if (!formatCount)
-        return core::Error(core::ErrorCode::Protocol, "ClipboardUpdate format count invalid");
-
-    ClipboardUpdatePayload parsed;
-    parsed.sequenceId = sequenceId.value();
-    parsed.formats.reserve(static_cast<std::size_t>(formatCount.value().value));
-
-    for (std::uint64_t i = 0; i < formatCount.value().value; ++i) {
-        auto nameLength = reader.readEncodedSize();
-        if (!nameLength)
-            return core::Error(core::ErrorCode::Protocol, "ClipboardUpdate format name length invalid");
-        auto name = reader.readBytes(static_cast<std::size_t>(nameLength.value().value));
-        if (!name)
-            return core::Error(core::ErrorCode::Protocol, "ClipboardUpdate format name truncated");
-        parsed.formats.emplace_back(name.value());
+    try {
+        tutil::TenantReadBuffer reader(tutil::NetworkEndian, payload.data(), payload.size());
+        ClipboardUpdatePayload parsed;
+        tutil::ui32 sequenceId = 0;
+        tutil::SizeT formatCount = 0;
+        reader >> sequenceId >> formatCount;
+        parsed.sequenceId = sequenceId;
+        parsed.formats.reserve(static_cast<std::size_t>(formatCount));
+        for (std::size_t i = 0; i < static_cast<std::size_t>(formatCount); ++i) {
+            std::string name;
+            reader >> name;
+            parsed.formats.push_back(std::move(name));
+        }
+        return parsed;
+    } catch (const std::exception& ex) {
+        return core::Error(core::ErrorCode::Protocol, ex.what());
+    } catch (...) {
+        return core::Error(core::ErrorCode::Protocol, "failed to parse ClipboardUpdate payload");
     }
-
-    return parsed;
 }
 
 bool parseFormatDataPayload(const Bytes& payload, std::uint32_t* sequenceId, std::string* formatName, Bytes* data) {
@@ -85,56 +87,55 @@ bool parseFormatDataPayload(const Bytes& payload, std::uint32_t* sequenceId, std
 }
 
 core::Result<FormatDataPayload> parseFormatDataPayloadResult(const Bytes& payload) {
-    PacketReader reader(payload);
-
-    auto sequenceId = reader.readU32Be();
-    if (!sequenceId)
-        return core::Error(core::ErrorCode::Protocol, "FormatData sequence id missing");
-
-    auto nameLength = reader.readEncodedSize();
-    if (!nameLength)
-        return core::Error(core::ErrorCode::Protocol, "FormatData format name length invalid");
-    auto name = reader.readBytes(static_cast<std::size_t>(nameLength.value().value));
-    if (!name)
-        return core::Error(core::ErrorCode::Protocol, "FormatData format name truncated");
-
-    auto dataLength = reader.readEncodedSize();
-    if (!dataLength)
-        return core::Error(core::ErrorCode::Protocol, "FormatData data length invalid");
-    auto data = reader.readBytes(static_cast<std::size_t>(dataLength.value().value));
-    if (!data)
-        return core::Error(core::ErrorCode::Protocol, "FormatData data truncated");
-
-    return FormatDataPayload{sequenceId.value(), std::string(name.value()), Bytes(data.value())};
+    try {
+        tutil::TenantReadBuffer reader(tutil::NetworkEndian, payload.data(), payload.size());
+        tutil::ui32 sequenceId = 0;
+        std::string formatName;
+        tutil::SizeT dataLength = 0;
+        reader >> sequenceId >> formatName >> dataLength;
+        if (dataLength > reader.GetDataAvailableForReading())
+            return core::Error(core::ErrorCode::Protocol, "FormatData data truncated");
+        const auto* dataPtr = reinterpret_cast<const char*>(reader.GetReadPtr());
+        return FormatDataPayload{
+            sequenceId,
+            std::move(formatName),
+            Bytes(dataPtr, static_cast<std::size_t>(dataLength)),
+        };
+    } catch (const std::exception& ex) {
+        return core::Error(core::ErrorCode::Protocol, ex.what());
+    } catch (...) {
+        return core::Error(core::ErrorCode::Protocol, "failed to parse FormatData payload");
+    }
 }
 
 Bytes makeClipboardUpdateBody(std::uint32_t sequenceId, const std::vector<std::string>& formatNames) {
-    Bytes payload;
-    appendU32Be(&payload, sequenceId);
-    appendSizeT(&payload, formatNames.size());
-    for (const auto& name : formatNames) {
-        appendSizeT(&payload, name.size());
-        payload.append(name);
-    }
-    return makeFarsPacket("ClipboardUpdatePacket", 1, payload);
+    tutil::NetworkBuffer payload(
+        sizeof(tutil::ui32) + tutil::SizeT(formatNames.size()).Size() +
+        [&]() {
+            std::size_t total = 0;
+            for (const auto& name : formatNames)
+                total += tutil::Serializer::Size(name);
+            return total;
+        }());
+    payload << static_cast<tutil::ui32>(sequenceId) << tutil::SizeT(formatNames.size());
+    for (const auto& name : formatNames)
+        payload << name;
+    return makeFarsPacket("ClipboardUpdatePacket", 1, bytesFromBuffer(payload));
 }
 
 Bytes makeFormatDataBody(std::uint32_t sequenceId, const std::string& formatName, const Bytes& data) {
-    Bytes payload;
-    appendU32Be(&payload, sequenceId);
-    appendSizeT(&payload, formatName.size());
-    payload.append(formatName);
-    appendSizeT(&payload, data.size());
-    payload.append(data);
-    return makeFarsPacket("FormatDataPacket", 1, payload);
+    tutil::NetworkBuffer payload(sizeof(tutil::ui32) + tutil::Serializer::Size(formatName) +
+                                 tutil::SizeT(data.size()).Size() + data.size());
+    payload << static_cast<tutil::ui32>(sequenceId) << formatName << tutil::SizeT(data.size());
+    if (!data.empty())
+        payload.Write(data.data(), data.size());
+    return makeFarsPacket("FormatDataPacket", 1, bytesFromBuffer(payload));
 }
 
 Bytes makeGetFormatDataBody(std::uint32_t sequenceId, const std::string& formatName) {
-    Bytes payload;
-    appendU32Be(&payload, sequenceId);
-    appendSizeT(&payload, formatName.size());
-    payload.append(formatName);
-    return makeFarsPacket("GetFormatDataPacket", 1, payload);
+    tutil::NetworkBuffer payload(sizeof(tutil::ui32) + tutil::Serializer::Size(formatName));
+    payload << static_cast<tutil::ui32>(sequenceId) << formatName;
+    return makeFarsPacket("GetFormatDataPacket", 1, bytesFromBuffer(payload));
 }
 
 static Bytes makeGlobalClipboardPlaintext(const std::string& hostName, const Bytes& innerBody, int padLength,
@@ -149,7 +150,7 @@ Bytes makeClipboardUpdateFrame(const std::string& hostName, std::uint32_t sequen
                                                          kClipboardGlobalPad, error);
     if (plaintext.empty())
         return {};
-    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, randomBytes(kAesGcmNonceBytes, error), error);
+    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
 }
 
 Bytes makeFormatDataFrame(const std::string& hostName, std::uint32_t sequenceId, const std::string& formatName,
@@ -158,7 +159,7 @@ Bytes makeFormatDataFrame(const std::string& hostName, std::uint32_t sequenceId,
                                                          kClipboardGlobalPad, error);
     if (plaintext.empty())
         return {};
-    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, randomBytes(kAesGcmNonceBytes, error), error);
+    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
 }
 
 }  // namespace logi::flow::lib
