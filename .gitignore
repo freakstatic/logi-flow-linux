@@ -15,8 +15,8 @@ compile_commands.json
 *.a
 *.so
 *.so.*
+logi-flow-ui
 logi-flow-cli
-logi-options-linux
 dist/
 
 # Local caches and editor state
