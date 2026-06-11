@@ -31,6 +31,11 @@ struct ExpectedSettingsRow {
     std::uint8_t enabled = 0;
 };
 
+struct ScopedConfiguredDeviceIdentity {
+    explicit ScopedConfiguredDeviceIdentity(const Bytes& identity) { flow::setConfiguredDeviceIdentity(identity); }
+    ~ScopedConfiguredDeviceIdentity() { flow::clearConfiguredDeviceIdentity(); }
+};
+
 std::string readFileText(const std::filesystem::path& path) {
     std::ifstream in(path);
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
@@ -165,6 +170,28 @@ void testClipboardPayloadRoundTrips() {
     require(formatSequence == 43, "FormatDataPacket sequence mismatch");
     require(formatName == "text/plain", "FormatDataPacket format mismatch");
     require(parsedData == formatData, "FormatDataPacket data mismatch");
+}
+
+void testDeviceIdentityFromUniqAndOverride() {
+    bool ok = false;
+    const Bytes expectedIdentity = flow::hexToBytes("0006b02355667788", &ok);
+    require(ok, "expected identity decode failed");
+    const Bytes defaultIdentity = flow::hexToBytes("0006b0234c477493", &ok);
+    require(ok, "default identity decode failed");
+
+    const Bytes derivedIdentity = flow::makeDeviceIdentityFromUniq("11-22-33-44-55-66-77-88");
+    require(derivedIdentity == expectedIdentity, "derived device identity mismatch");
+
+    {
+        ScopedConfiguredDeviceIdentity configuredIdentity(expectedIdentity);
+        const Bytes body = flow::buildDiscoveryBody(2);
+        auto packet = flow::parseFarsPacketResult(body);
+        require(static_cast<bool>(packet), "identity override discovery body did not parse");
+        require(packet.value().payload.substr(0, expectedIdentity.size()) == expectedIdentity,
+                "identity override did not affect discovery payload prefix");
+    }
+
+    flow::setConfiguredDeviceIdentity(defaultIdentity);
 }
 
 void testDeviceDataInnerFrameRoundTrip() {
@@ -489,7 +516,12 @@ void testTemplateReplyPreservesChannelTwoTopology() {
 
 int main() {
     namespace fs = std::filesystem;
+    bool defaultIdentityOk = false;
+    const Bytes defaultIdentity = flow::hexToBytes("0006b0234c477493", &defaultIdentityOk);
+    require(defaultIdentityOk, "default identity decode failed");
+    ScopedConfiguredDeviceIdentity configuredIdentity(defaultIdentity);
 
+    testDeviceIdentityFromUniqAndOverride();
     testClipboardPayloadRoundTrips();
     testDeviceDataInnerFrameRoundTrip();
     testSettingsPacketPreservesExplicitKeyboardChannels();

@@ -69,6 +69,7 @@ struct ServeConfig {
 
     // Flow device (explicit or loaded from daemon settings)
     std::string flowDevicePath;
+    std::string flowDeviceUniq;
 
     // Optional keyboard device used to enable keyboard-link metadata.
     std::string keyboardDevicePath;

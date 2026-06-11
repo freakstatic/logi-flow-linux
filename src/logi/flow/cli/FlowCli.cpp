@@ -54,6 +54,7 @@ using logi::flow::lib::makeGlobalSetOwnerFrame;
 using logi::flow::lib::makeHeartbeatEchoFrame;
 using logi::flow::lib::makeHeartbeatFrame;
 using logi::flow::lib::makeInitiateFlowDeviceDataFrame;
+using logi::flow::lib::makeDeviceIdentityFromUniq;
 using logi::flow::lib::makePeerServerHelloMaterial;
 using logi::flow::lib::makeServerConnectDeviceDataFrame;
 using logi::flow::lib::makeServerHelloFrame;
@@ -65,6 +66,8 @@ using logi::flow::lib::parseMarconiFrame;
 using logi::flow::lib::parsePlaintextFarsPacket;
 using logi::flow::lib::parseSettingsRows;
 using logi::flow::lib::readU32BeAt;
+using logi::flow::lib::setConfiguredDeviceIdentity;
+using logi::flow::lib::clearConfiguredDeviceIdentity;
 using logi::flow::lib::settingsCounterFromPayload;
 using logi::flow::lib::takeOneFrame;
 
@@ -92,6 +95,15 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
     if (!cfgOpt)
         return 2;
     ServeConfig cfg = std::move(*cfgOpt);
+    if (!cfg.flowDeviceUniq.empty()) {
+        const Bytes configuredIdentity = makeDeviceIdentityFromUniq(cfg.flowDeviceUniq);
+        if (!configuredIdentity.empty())
+            setConfiguredDeviceIdentity(configuredIdentity);
+        else
+            clearConfiguredDeviceIdentity();
+    } else {
+        clearConfiguredDeviceIdentity();
+    }
 
     // Aliases — the rest of this function uses the original short names
     // so we don't churn every reference below.  These are the only

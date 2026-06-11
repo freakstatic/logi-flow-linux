@@ -19,6 +19,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <span>
 #include <sstream>
 #include <string_view>
@@ -36,32 +37,45 @@ Bytes bytesFromBuffer(const tutil::Buffer& buffer) {
     return Bytes(reinterpret_cast<const char*>(buffer.GetReadPtr()), buffer.GetDataAvailableForReading());
 }
 
-Bytes makeSettingsPayloadPrefix(std::uint32_t localChannel, std::uint32_t settingsCounter) {
-    static const std::string kLayout = "horizontal";
-    tutil::NetworkBuffer payload(deviceIdentity().size() + sizeof(tutil::ui32) + sizeof(tutil::ui32) +
-                                 tutil::Serializer::Size(kLayout));
-    payload.Write(deviceIdentity().data(), deviceIdentity().size());
-    payload << static_cast<tutil::ui32>(flowSlotFromLocalChannel(localChannel))
-            << static_cast<tutil::ui32>(settingsCounter) << kLayout;
-    return bytesFromBuffer(payload);
+Bytes fallbackDeviceIdentity() {
+    bool ok = false;
+    return hexToBytes(std::string(kFallbackIdentityHex), &ok, nullptr);
+}
+
+std::mutex& deviceIdentityMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::optional<Bytes>& configuredDeviceIdentityStorage() {
+    static std::optional<Bytes> identity;
+    return identity;
+}
+
+template <typename T>
+std::optional<T> readNetworkValue(const Bytes& data, int offset) noexcept {
+    if (offset < 0 || offset + static_cast<int>(sizeof(T)) > static_cast<int>(data.size()))
+        return std::nullopt;
+    try {
+        tutil::TenantReadBuffer reader(
+            tutil::NetworkEndian,
+            const_cast<char*>(data.data() + static_cast<std::size_t>(offset)),
+            sizeof(T));
+        T value{};
+        reader >> value;
+        return value;
+    } catch (...) {
+        return std::nullopt;
+    }
 }
 
 }  // namespace
 
 Bytes encodeSizeT(std::uint64_t value) {
-    int bytes = 1;
-    std::uint64_t tmp = value | 1;
-    while (tmp >>= 7)
-        ++bytes;
-
-    Bytes out;
-    out.reserve(static_cast<std::size_t>(bytes));
-    std::uint64_t encoded = ((value << 1) | 1) << (bytes - 1);
-    for (int i = 0; i < bytes; ++i) {
-        out.push_back(static_cast<char>(encoded & 0xff));
-        encoded >>= 8;
-    }
-    return out;
+    tutil::SizeT size(value);
+    tutil::NetworkBuffer buffer(size.Size());
+    buffer << size;
+    return bytesFromBuffer(buffer);
 }
 
 std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength) {
@@ -71,46 +85,30 @@ std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength
         return 0;
     }
 
-    std::uint16_t value = std::uint16_t(byteAt(data, offset)) | 0x100;
-    int trailing = 0;
-    while ((value & 1) == 0) {
-        ++trailing;
-        value >>= 1;
-    }
-    const int length = trailing + 1;
-    if (offset + length > static_cast<int>(data.size())) {
+    const std::size_t length = tutil::SizeT::Size(byteAt(data, offset));
+    if (offset + static_cast<int>(length) > static_cast<int>(data.size())) {
         if (encodedLength)
             *encodedLength = 0;
         return 0;
     }
-
-    std::uint64_t encoded = 0;
-    for (int i = 0; i < length; ++i)
-        encoded |= std::uint64_t(byteAt(data, offset + i)) << (i * 8);
-    if (encodedLength)
-        *encodedLength = length;
-    return encoded >> length;
-}
-
-void appendSizeT(Bytes* out, std::uint64_t value) {
-    if (out)
-        out->append(encodeSizeT(value));
-}
-
-void appendU32Be(Bytes* out, std::uint32_t value) {
-    if (!out)
-        return;
-    out->push_back(static_cast<char>((value >> 24) & 0xff));
-    out->push_back(static_cast<char>((value >> 16) & 0xff));
-    out->push_back(static_cast<char>((value >> 8) & 0xff));
-    out->push_back(static_cast<char>(value & 0xff));
+    try {
+        tutil::TenantReadBuffer buffer(tutil::NetworkEndian,
+                                       const_cast<char*>(data.data() + static_cast<std::size_t>(offset)),
+                                       length);
+        tutil::SizeT size;
+        buffer >> size;
+        if (encodedLength)
+            *encodedLength = static_cast<int>(length);
+        return size.value;
+    } catch (...) {
+        if (encodedLength)
+            *encodedLength = 0;
+        return 0;
+    }
 }
 
 std::uint32_t readU32BeAt(const Bytes& data, int offset) noexcept {
-    if (offset < 0 || offset + 4 > static_cast<int>(data.size()))
-        return 0;
-    return (std::uint32_t(byteAt(data, offset)) << 24) | (std::uint32_t(byteAt(data, offset + 1)) << 16) |
-           (std::uint32_t(byteAt(data, offset + 2)) << 8) | std::uint32_t(byteAt(data, offset + 3));
+    return readNetworkValue<tutil::ui32>(data, offset).value_or(0);
 }
 
 Bytes wrapPlaintextWithFlags(const Bytes& body, int randomLength, std::uint8_t flags, std::string* error) {
@@ -285,7 +283,10 @@ std::string extractPeerHostName(const Bytes& plaintext) {
 std::optional<std::uint32_t> extractDiscoveryFlowChannel(const Bytes& payload) {
     if (payload.size() < 12)
         return std::nullopt;
-    return readU32BeAt(payload, 8);
+    const auto identity = deviceIdentity();
+    if (payload.size() < identity.size() + sizeof(tutil::ui32))
+        return std::nullopt;
+    return readNetworkValue<tutil::ui32>(payload, static_cast<int>(identity.size()));
 }
 
 std::optional<DiscoveryObservation> parseDiscoveryDatagram(const Bytes& datagram, const Bytes& bootstrapKeyId,
@@ -374,127 +375,44 @@ void setFlowProtocolError(std::string* error, std::string message) {
         *error = std::move(message);
 }
 
-std::optional<std::uint16_t> parseHexU16(std::string_view value) {
-    std::uint32_t parsed = 0;
-    const auto* first = value.data();
-    const auto* last = value.data() + value.size();
-    const auto result = std::from_chars(first, last, parsed, 16);
-    if (result.ec != std::errc{} || result.ptr != last || parsed > 0xffffu)
-        return std::nullopt;
-    return static_cast<std::uint16_t>(parsed);
+Bytes makeDeviceIdentityFromUniq(std::string_view uniq) {
+    std::string hex;
+    hex.reserve(uniq.size());
+    for (char c : uniq) {
+        if (c == '-' || c == ':' || std::isspace(static_cast<unsigned char>(c)))
+            continue;
+        hex.push_back(c);
+    }
+
+    bool ok = false;
+    const Bytes uniqBytes = hexToBytes(hex, &ok, nullptr);
+    if (!ok || uniqBytes.size() < 4)
+        return {};
+
+    Bytes identity = fallbackDeviceIdentity().substr(0, 4);
+    identity.append(uniqBytes.substr(uniqBytes.size() - 4));
+    return identity;
+}
+
+void setConfiguredDeviceIdentity(Bytes identity) {
+    std::lock_guard lock(deviceIdentityMutex());
+    configuredDeviceIdentityStorage() = std::move(identity);
+}
+
+void clearConfiguredDeviceIdentity() {
+    std::lock_guard lock(deviceIdentityMutex());
+    configuredDeviceIdentityStorage().reset();
 }
 
 // --- deviceIdentity() is in the logi::flow::lib namespace (not anonymous) so that
 //     all functions in this TU, including those in the anonymous namespace
-//     above, can call it. The implementation reads from sysfs at first call
-//     and caches the result.
-
-Bytes readHidUniqFromSysfs() {
-    // Scan /sys/class/hidraw for Logitech devices with HID_UNIQ.
-    // Prefer mouse/master nodes over keyboard nodes: in the Windows captures,
-    // the Flow identity suffix matches MX Master 3 UNIQ (4c-47-74-93), not MX Keys.
-    struct Candidate {
-        int priority = 0;
-        Bytes uniq;
-    };
-    std::optional<Candidate> best;
-
-    for (int i = 0; i < 32; ++i) {
-        std::string sysfsPath = "/sys/class/hidraw/hidraw" + std::to_string(i) + "/device/uevent";
-        std::ifstream uf(sysfsPath);
-        if (!uf)
-            continue;
-        std::ostringstream ss;
-        ss << uf.rdbuf();
-        std::string uevent = ss.str();
-
-        bool isLogitech = false;
-        std::string uniq;
-        std::string name;
-        std::string line;
-        std::istringstream iss(uevent);
-        while (std::getline(iss, line)) {
-            if (line.rfind("HID_ID=", 0) == 0) {
-                std::string hidId = line.substr(7);
-                std::vector<std::string> parts;
-                std::stringstream hs(hidId);
-                for (std::string p; std::getline(hs, p, ':');)
-                    parts.push_back(p);
-                if (parts.size() >= 2) {
-                    isLogitech = parseHexU16(parts[1]) == kLogitechVendorId;
-                }
-            } else if (line.rfind("HID_NAME=", 0) == 0) {
-                name = lowerAscii(line.substr(9));
-            } else if (line.rfind("HID_UNIQ=", 0) == 0) {
-                uniq = line.substr(9);
-                while (!uniq.empty() && std::isspace(static_cast<unsigned char>(uniq.back())))
-                    uniq.pop_back();
-            }
-        }
-        if (!isLogitech || uniq.empty())
-            continue;
-
-        std::string hex = uniq;
-        hex.erase(std::remove(hex.begin(), hex.end(), '-'), hex.end());
-        hex.erase(std::remove(hex.begin(), hex.end(), ':'), hex.end());
-        if (hex.empty())
-            continue;
-
-        bool ok = false;
-        Bytes result = hexToBytes(hex, &ok, nullptr);
-        if (!ok || result.empty())
-            continue;
-
-        int priority = 10;
-        if (name.find("mouse") != std::string::npos || name.find("master") != std::string::npos)
-            priority = 100;
-        else if (name.find("keyboard") != std::string::npos || name.find("keys") != std::string::npos)
-            priority = 50;
-
-        if (!best || priority > best->priority)
-            best = Candidate{priority, result};
-    }
-
-    return best ? best->uniq : Bytes{};
-}
+//     above, can call it.
 
 Bytes deviceIdentity() {
-    // Build 8-byte device identity from the first Logitech HID device found on sysfs.
-    // Identity format: 8 bytes = [4-byte prefix] + [4-byte UNIQ suffix].
-    // The 4-byte UNIQ suffix comes from the HID_UNIQ sysfs attribute.
-    // The 4-byte prefix is derived from HID++ DeviceInfo serial (queried by
-    // FlowCli at runtime) or falls back to the capture-derived constant.
-    // Since we cannot query HID++ here (that requires an open hidraw fd and
-    // protocol logic in FlowCli), we use a deterministic prefix: first 4 bytes
-    // of the fallback identity.
-    static Bytes cached;
-    static bool initialized = false;
-    if (initialized)
-        return cached;
-    initialized = true;
-
-    Bytes uniq = readHidUniqFromSysfs();
-    if (uniq.size() >= 4) {
-        // Use the first 4 bytes of the fallback identity as prefix (this will
-        // be replaced at runtime by the HID++ DeviceInfo serial once the Flow
-        // daemon starts and queries the device). Append the last 4 bytes of
-        // the actual HID UNIQ as the suffix.
-        bool ok = false;
-        Bytes fallback = hexToBytes(std::string(kFallbackIdentityHex), &ok, nullptr);
-        Bytes identity;
-        if (ok && fallback.size() >= 4)
-            identity.append(fallback.substr(0, 4));
-        else
-            appendU32Be(&identity, 0x0006b023u);
-        identity.append(uniq.substr(uniq.size() - 4));
-        cached = identity;
-        return cached;
-    }
-
-    // No Logitech device found with UNIQ — use hardcoded fallback
-    bool ok = false;
-    cached = hexToBytes(std::string(kFallbackIdentityHex), &ok, nullptr);
-    return cached;
+    std::lock_guard lock(deviceIdentityMutex());
+    if (configuredDeviceIdentityStorage().has_value())
+        return configuredDeviceIdentityStorage().value();
+    return fallbackDeviceIdentity();
 }
 
 Bytes makeFarsPacket(std::string_view packetClass, std::uint16_t version, const Bytes& payload) {
@@ -505,10 +423,6 @@ Bytes makeFarsPacket(std::string_view packetClass, std::uint16_t version, const 
     if (!payload.empty())
         buffer.Write(payload.data(), payload.size());
     return Bytes(reinterpret_cast<const char*>(buffer.GetReadPtr()), buffer.GetDataAvailableForReading());
-}
-
-void appendF32Be(Bytes* out, float value) {
-    appendU32Be(out, std::bit_cast<std::uint32_t>(value));
 }
 
 bool replacePacketHostAndResize(Bytes* body, const std::string& hostName, std::string* error) {
@@ -621,460 +535,15 @@ std::optional<DeviceConnectInfo> parseDeviceConnectPayload(const Bytes& payload)
     }
 }
 
-Bytes makeSettingsBody(const std::string& localHostName, std::uint32_t localChannel, const std::string& peerHostName,
-                       std::uint32_t peerChannel, std::uint32_t settingsCounter, bool peerEnabled, bool localEnabled,
-                       std::uint32_t localKeyboardChannel, std::uint32_t peerKeyboardChannel) {
-    logi::log::info(
-        "flowproto SettingsPacket localHost=%s localChannel=%u localKeyboardChannel=%u "
-        "peerHost=%s peerChannel=%u peerKeyboardChannel=%u counter=%u localEnabled=%u peerEnabled=%u",
-        localHostName.c_str(), static_cast<unsigned>(localChannel), static_cast<unsigned>(localKeyboardChannel),
-        peerHostName.c_str(), static_cast<unsigned>(peerChannel), static_cast<unsigned>(peerKeyboardChannel),
-        static_cast<unsigned>(settingsCounter), localEnabled ? 1u : 0u, peerEnabled ? 1u : 0u);
-    // Settled 2026-06-06 captures use a 22-byte state blob followed by a
-    // heterogeneous row list:
-    //   - compact local host row for channel 0 topologies
-    //   - full rows: channel(u32be), keyboardChannel(u32be), host(len-prefixed), enabled(u8)
-    // Settings rows use the same Flow channel values as DeviceConnect,
-    // discovery, and SetCurrentHost.
-
-    const bool includePeerRow = !peerHostName.empty();
-    Bytes payload = makeSettingsPayloadPrefix(localChannel, settingsCounter);
-    const bool keyboardChannelsUnknown = localKeyboardChannel == kUnsetChannel && peerKeyboardChannel == kUnsetChannel;
-    const bool keyboardLinkEnabled = localKeyboardChannel != 0 && localKeyboardChannel != kUnsetChannel;
-    if (keyboardChannelsUnknown) {
-        payload.append(hexToBytes("010001010000ffffffffffffffff00000000ffffffff"));
-    } else {
-        payload.append(hexToBytes(keyboardLinkEnabled ? "0100010100010006b35b42c457360000000000000000"
-                                                      : "0100010100000006b35b42c457360000000000000000"));
-    }
-
-    auto appendFullSettingsRow = [&](const std::string& hostName, bool enabled, std::uint32_t channel,
-                                     std::uint32_t keyboardChannel) {
-        const std::uint32_t rowChannel = flowSlotFromLocalChannel(channel);
-        if (keyboardChannel == 0)
-            keyboardChannel = rowChannel;
-        appendU32Be(&payload, rowChannel);
-        appendU32Be(&payload, keyboardChannel);
-        appendSizeT(&payload, hostName.size());
-        payload.append(hostName);
-        payload.push_back(enabled ? 1 : 0);
-    };
-
-    if (localChannel == 0) {
-        appendSizeT(&payload, localHostName.size());
-        payload.append(localHostName);
-        payload.push_back(localEnabled ? 1 : 0);
-
-        if (includePeerRow) {
-            for (std::uint32_t gapChannel = 1; gapChannel < peerChannel; ++gapChannel) {
-                appendFullSettingsRow("", true, gapChannel, kUnsetChannel);
-            }
-            appendFullSettingsRow(peerHostName, peerEnabled, peerChannel, peerKeyboardChannel);
-        }
-    } else {
-        appendFullSettingsRow(localHostName, localEnabled, localChannel, localKeyboardChannel);
-
-        // Peer host row (only when we have valid peer info)
-        if (includePeerRow)
-            appendFullSettingsRow(peerHostName, peerEnabled, peerChannel, peerKeyboardChannel);
-    }
-
-    return makeFarsPacket("SettingsPacket", 1, payload);
-}
-
-Bytes makeSettingsBody(const std::string& localHostName, std::uint32_t localChannel, const std::string& peerHostName,
-                       std::uint32_t peerChannel, std::uint32_t settingsCounter, bool peerEnabled, bool localEnabled,
-                       std::uint32_t peerKeyboardChannel) {
-    return makeSettingsBody(localHostName, localChannel, peerHostName, peerChannel, settingsCounter, peerEnabled,
-                            localEnabled, defaultSettingsKeyboardChannel(localChannel), peerKeyboardChannel);
-}
-
-Bytes makeSettingsBodyFromTemplateRows(const std::vector<SettingsRow>& templateRows, const std::string& localHostName,
-                                       std::uint32_t localChannel, std::uint32_t localKeyboardChannel,
-                                       const std::string& peerHostName, std::uint32_t peerChannel,
-                                       std::uint32_t peerKeyboardChannel, std::uint32_t settingsCounter,
-                                       bool peerEnabled, bool localEnabled) {
-    logi::log::info(
-        "flowproto SettingsPacket localHost=%s localChannel=%u localKeyboardChannel=%u "
-        "peerHost=%s peerChannel=%u peerKeyboardChannel=%u counter=%u localEnabled=%u peerEnabled=%u",
-        localHostName.c_str(), static_cast<unsigned>(localChannel), static_cast<unsigned>(localKeyboardChannel),
-        peerHostName.c_str(), static_cast<unsigned>(peerChannel), static_cast<unsigned>(peerKeyboardChannel),
-        static_cast<unsigned>(settingsCounter), localEnabled ? 1u : 0u, peerEnabled ? 1u : 0u);
-
-    const bool includePeerRow = !peerHostName.empty();
-    Bytes payload = makeSettingsPayloadPrefix(localChannel, settingsCounter);
-    const bool keyboardChannelsUnknown = localKeyboardChannel == kUnsetChannel && peerKeyboardChannel == kUnsetChannel;
-    const bool keyboardLinkEnabled = localKeyboardChannel != 0 && localKeyboardChannel != kUnsetChannel;
-    if (keyboardChannelsUnknown) {
-        payload.append(hexToBytes("010001010000ffffffffffffffff00000000ffffffff"));
-    } else {
-        payload.append(hexToBytes(keyboardLinkEnabled ? "0100010100010006b35b42c457360000000000000000"
-                                                      : "0100010100000006b35b42c457360000000000000000"));
-    }
-
-    auto appendCompactSettingsRow = [&](const std::string& hostName, bool enabled) {
-        appendSizeT(&payload, hostName.size());
-        payload.append(hostName);
-        payload.push_back(enabled ? 1 : 0);
-    };
-
-    auto appendFullSettingsRow = [&](const std::string& hostName, bool enabled, std::uint32_t channel,
-                                     std::uint32_t keyboardChannel) {
-        const std::uint32_t rowChannel = flowSlotFromLocalChannel(channel);
-        if (keyboardChannel == 0)
-            keyboardChannel = rowChannel;
-        appendU32Be(&payload, rowChannel);
-        appendU32Be(&payload, keyboardChannel);
-        appendSizeT(&payload, hostName.size());
-        payload.append(hostName);
-        payload.push_back(enabled ? 1 : 0);
-    };
-
-    bool wroteLocalCompactRow = false;
-    bool wroteLocalFullRow = false;
-    bool wrotePeerRow = false;
-    for (const auto& row : templateRows) {
-        if (row.isCompact) {
-            if (row.hostName == localHostName) {
-                appendCompactSettingsRow(localHostName, localEnabled);
-                wroteLocalCompactRow = true;
-            } else if (row.hostName == peerHostName) {
-                appendCompactSettingsRow(peerHostName, peerEnabled);
-            } else {
-                appendCompactSettingsRow(row.hostName, row.enabled != 0);
-            }
-            continue;
-        }
-
-        if (row.channel == localChannel || (!row.hostName.empty() && row.hostName == localHostName)) {
-            appendFullSettingsRow(localHostName, localEnabled, localChannel, localKeyboardChannel);
-            wroteLocalFullRow = true;
-            continue;
-        }
-        if (row.channel == peerChannel || (!row.hostName.empty() && row.hostName == peerHostName)) {
-            appendFullSettingsRow(peerHostName, peerEnabled, peerChannel, peerKeyboardChannel);
-            wrotePeerRow = true;
-            continue;
-        }
-
-        appendFullSettingsRow(row.hostName, row.enabled != 0, row.channel, row.keyboardChannel);
-    }
-
-    if (!wroteLocalCompactRow && !wroteLocalFullRow) {
-        if (localChannel == 0)
-            appendCompactSettingsRow(localHostName, localEnabled);
-        else
-            appendFullSettingsRow(localHostName, localEnabled, localChannel, localKeyboardChannel);
-    }
-    if (includePeerRow && !wrotePeerRow)
-        appendFullSettingsRow(peerHostName, peerEnabled, peerChannel, peerKeyboardChannel);
-
-    return makeFarsPacket("SettingsPacket", 1, payload);
-}
-
-std::uint32_t settingsCounterFromPayload(const Bytes& payload, std::uint32_t fallback) {
-    const auto identity = deviceIdentity();
-    if (payload.size() < identity.size() + sizeof(tutil::ui32) * 2)
-        return fallback;
-    try {
-        tutil::TenantReadBuffer reader(tutil::NetworkEndian, payload.data() + identity.size(),
-                                       payload.size() - identity.size());
-        tutil::ui32 channel = 0;
-        tutil::ui32 settingsCounter = 0;
-        reader >> channel >> settingsCounter;
-        return settingsCounter;
-    } catch (...) {
-        return fallback;
-    }
-}
-
-std::vector<SettingsRow> parseSettingsRows(const Bytes& payload) {
-    std::vector<SettingsRow> rows;
-    const auto identity = deviceIdentity();
-    if (payload.size() < identity.size() + 8 || payload.substr(0, identity.size()) != identity)
-        return rows;
-
-    int rowsBaseOffset = 0;
-    try {
-        tutil::TenantReadBuffer reader(tutil::NetworkEndian, payload.data() + identity.size(),
-                                       payload.size() - identity.size());
-        tutil::ui32 channel = 0;
-        tutil::ui32 settingsCounter = 0;
-        std::string layout;
-        reader >> channel >> settingsCounter >> layout;
-        rowsBaseOffset = static_cast<int>(identity.size() + reader.GetDataConsumed());
-    } catch (...) {
-        return rows;
-    }
-
-    auto hostLooksReasonable = [&](int hostOffset, std::uint64_t hostLengthValue) {
-        if (hostOffset < 0 || hostLengthValue == 0 || hostLengthValue > 64)
-            return false;
-        const auto offset = static_cast<std::size_t>(hostOffset);
-        if (offset > payload.size() || hostLengthValue > payload.size() - offset)
-            return false;
-
-        const auto hostLength = static_cast<std::size_t>(hostLengthValue);
-        for (std::size_t i = 0; i < hostLength; ++i) {
-            const unsigned char c = byteAt(payload, offset + i);
-            if (!(std::isalnum(c) || c == '-' || c == '_' || c == '.'))
-                return false;
-        }
-        return true;
-    };
-
-    auto tryParseFullRow = [&](int rowOffset, SettingsRow* row, int* nextCursor) {
-        if (!row || !nextCursor || rowOffset + 9 > static_cast<int>(payload.size()))
-            return false;
-        const std::uint32_t channel = readU32BeAt(payload, rowOffset);
-        const std::uint32_t keyboardChannel = readU32BeAt(payload, rowOffset + 4);
-        const bool validChannel = channel <= 8 || channel == kUnsetChannel;
-        const bool validKeyboardChannel = keyboardChannel <= 8 || keyboardChannel == kUnsetChannel;
-        if (!validChannel || !validKeyboardChannel)
-            return false;
-
-        int hostLengthBytes = 0;
-        const auto hostLengthValue = readEncodedSizeT(payload, rowOffset + 8, &hostLengthBytes);
-        const int hostOffset = rowOffset + 8 + hostLengthBytes;
-        if (hostLengthBytes <= 0)
-            return false;
-        const bool emptyHost = hostLengthValue == 0;
-        if (!emptyHost && !hostLooksReasonable(hostOffset, hostLengthValue))
-            return false;
-
-        const int enabledOffset = hostOffset + static_cast<int>(hostLengthValue);
-        if (enabledOffset >= static_cast<int>(payload.size()))
-            return false;
-        const std::uint8_t enabled = static_cast<std::uint8_t>(payload[enabledOffset]);
-        if (enabled > 1)
-            return false;
-        if (emptyHost) {
-            row->channel = channel;
-            row->keyboardChannel = keyboardChannel;
-            row->hostName.clear();
-            row->enabled = enabled;
-            *nextCursor = enabledOffset + 1;
-            return true;
-        }
-
-        row->channel = channel;
-        row->keyboardChannel = keyboardChannel;
-        row->hostName.assign(payload.data() + hostOffset, payload.data() + hostOffset + hostLengthValue);
-        row->enabled = enabled;
-        *nextCursor = enabledOffset + 1;
-        return true;
-    };
-
-    auto tryParseCompactZeroRow = [&](int rowOffset, SettingsRow* row, int* nextCursor) {
-        if (!row || !nextCursor || rowOffset >= static_cast<int>(payload.size()))
-            return false;
-        int hostLengthBytes = 0;
-        const auto hostLengthValue = readEncodedSizeT(payload, rowOffset, &hostLengthBytes);
-        const int hostOffset = rowOffset + hostLengthBytes;
-        if (hostLengthBytes <= 0 || !hostLooksReasonable(hostOffset, hostLengthValue))
-            return false;
-
-        const int enabledOffset = hostOffset + static_cast<int>(hostLengthValue);
-        if (enabledOffset >= static_cast<int>(payload.size()))
-            return false;
-        const std::uint8_t enabled = static_cast<std::uint8_t>(payload[enabledOffset]);
-        if (enabled > 1)
-            return false;
-
-        row->channel = 0;
-        row->keyboardChannel = 0;
-        row->hostName.assign(payload.data() + hostOffset, payload.data() + hostOffset + hostLengthValue);
-        row->enabled = enabled;
-        row->isCompact = true;
-        *nextCursor = enabledOffset + 1;
-        return true;
-    };
-
-    auto tryParseCompactPeerRow = [&](int rowOffset, SettingsRow* row, int* nextCursor) {
-        if (!row || !nextCursor || rowOffset + 5 > static_cast<int>(payload.size()))
-            return false;
-        const std::uint32_t channel = readU32BeAt(payload, rowOffset);
-        const bool validChannel = channel <= 8 || channel == kUnsetChannel;
-        if (!validChannel)
-            return false;
-
-        int hostLengthBytes = 0;
-        const auto hostLengthValue = readEncodedSizeT(payload, rowOffset + 4, &hostLengthBytes);
-        const int hostOffset = rowOffset + 4 + hostLengthBytes;
-        if (hostLengthBytes <= 0 || !hostLooksReasonable(hostOffset, hostLengthValue))
-            return false;
-
-        const int enabledOffset = hostOffset + static_cast<int>(hostLengthValue);
-        if (enabledOffset >= static_cast<int>(payload.size()))
-            return false;
-        const std::uint8_t enabled = static_cast<std::uint8_t>(payload[enabledOffset]);
-        if (enabled > 1)
-            return false;
-
-        row->channel = channel;
-        row->keyboardChannel = channel;
-        row->hostName.assign(payload.data() + hostOffset, payload.data() + hostOffset + hostLengthValue);
-        row->enabled = enabled;
-        row->isCompact = true;
-        *nextCursor = enabledOffset + 1;
-        return true;
-    };
-
-    auto parseRowsAtOffset = [&](int startOffset, std::vector<SettingsRow>* parsedRows) {
-        if (!parsedRows || startOffset < 0 || startOffset >= static_cast<int>(payload.size()))
-            return false;
-        std::vector<SettingsRow> candidateRows;
-        int cursor = startOffset;
-        while (cursor < static_cast<int>(payload.size())) {
-            SettingsRow row;
-            int nextCursor = cursor;
-            if (tryParseFullRow(cursor, &row, &nextCursor) || tryParseCompactZeroRow(cursor, &row, &nextCursor) ||
-                tryParseCompactPeerRow(cursor, &row, &nextCursor)) {
-                if (!row.hostName.empty() || !row.isCompact)
-                    candidateRows.push_back(row);
-                cursor = nextCursor;
-                continue;
-            }
-            if (cursor + 2 <= static_cast<int>(payload.size()) &&
-                payload.substr(static_cast<std::size_t>(cursor), 2) == hexToBytes("0101")) {
-                cursor += 2;
-                continue;
-            }
-            break;
-        }
-        if (candidateRows.empty() || cursor != static_cast<int>(payload.size()))
-            return false;
-        *parsedRows = std::move(candidateRows);
-        return true;
-    };
-
-    constexpr int kPreferredCompactSettingsStateBlobLength = 22;
-    constexpr int kMinCompactSettingsStateBlobLength = 20;
-    constexpr int kMaxCompactSettingsStateBlobLength = 28;
-    std::vector<SettingsRow> bestRows;
-    if (parseRowsAtOffset(rowsBaseOffset + kPreferredCompactSettingsStateBlobLength, &bestRows))
-        rows = bestRows;
-
-    for (int blobLength = kMinCompactSettingsStateBlobLength; blobLength <= kMaxCompactSettingsStateBlobLength;
-         ++blobLength) {
-        if (blobLength == kPreferredCompactSettingsStateBlobLength)
-            continue;
-        std::vector<SettingsRow> candidateRows;
-        if (!parseRowsAtOffset(rowsBaseOffset + blobLength, &candidateRows))
-            continue;
-        if (candidateRows.size() > rows.size())
-            rows = std::move(candidateRows);
-    }
-
-    return rows;
-}
-
-SettingsReplyPlan analyzeSettingsReplyPlan(const std::vector<SettingsRow>& rows, const std::string& localHostName,
-                                           std::uint32_t localChannel, const std::string& peerHostName,
-                                           std::uint32_t peerChannel) {
-    SettingsReplyPlan plan;
-    plan.localChannel = FlowChannelId(localChannel);
-    plan.localKeyboardChannel = KeyboardChannelId(defaultSettingsKeyboardChannel(localChannel));
-    plan.peerChannel = FlowChannelId(peerChannel);
-    plan.peerKeyboardChannel = KeyboardChannelId(peerChannel);
-
-    if (rows.empty()) {
-        plan.action = SettingsReplyPlan::Action::Defer;
-        return plan;
-    }
-
-    const bool removeFromFlow = std::all_of(rows.begin(), rows.end(), [](const SettingsRow& row) {
-        return row.hostName.find("--remove-from-flow") != std::string::npos;
-    });
-    if (removeFromFlow) {
-        plan.action = SettingsReplyPlan::Action::RemoveFromFlow;
-        return plan;
-    }
-
-    bool sawCompactLocalRow = false;
-    bool sawPlaceholderLocalLinkRow = false;
-    bool sawPlaceholderPeerRow = false;
-    bool sawPeerRow = false;
-    std::uint32_t peerKeyboardChannelFromRows = peerChannel;
-    for (const auto& row : rows) {
-        if (row.isCompact && row.hostName == localHostName) {
-            sawCompactLocalRow = true;
-            continue;
-        }
-        if (!row.isCompact && row.hostName.empty() &&
-            row.channel == defaultSettingsKeyboardChannel(localChannel) && row.keyboardChannel == kUnsetChannel) {
-            sawPlaceholderLocalLinkRow = true;
-            continue;
-        }
-        if (!row.isCompact && row.hostName == peerHostName && row.channel == peerChannel) {
-            sawPeerRow = true;
-            if (row.keyboardChannel == kUnsetChannel)
-                sawPlaceholderPeerRow = true;
-            else
-                peerKeyboardChannelFromRows = row.keyboardChannel;
-        }
-    }
-    if (sawCompactLocalRow && sawPlaceholderLocalLinkRow && sawPeerRow) {
-        plan.action = SettingsReplyPlan::Action::Reply;
-        plan.peerRowConfirmed = true;
-        plan.peerKeyboardChannel = KeyboardChannelId(sawPlaceholderPeerRow ? peerChannel : peerKeyboardChannelFromRows);
-        return plan;
-    }
-
-    int localRowCount = 0;
-    for (const auto& row : rows) {
-        if (row.hostName.empty() || row.hostName.find("--remove") != std::string::npos) {
-            plan.action = SettingsReplyPlan::Action::Defer;
-            return plan;
-        }
-        if (!row.isCompact && row.hostName == localHostName)
-            ++localRowCount;
-        const bool localKeyboardPlaceholder =
-            row.hostName == localHostName && row.channel != kUnsetChannel && row.keyboardChannel == kUnsetChannel;
-        if (localKeyboardPlaceholder) {
-            plan.action = SettingsReplyPlan::Action::Defer;
-            return plan;
-        }
-        if (row.hostName == localHostName)
-            continue;
-
-        const bool peerKeyboardPlaceholder =
-            row.hostName == peerHostName && row.channel != kUnsetChannel && row.keyboardChannel == kUnsetChannel;
-        if (row.channel == kUnsetChannel || (row.keyboardChannel == kUnsetChannel && !peerKeyboardPlaceholder)) {
-            plan.action = SettingsReplyPlan::Action::Defer;
-            return plan;
-        }
-    }
-    plan.duplicateLocalRows = localRowCount > 1;
-
-    for (const auto& row : rows) {
-        if (!row.isCompact && row.hostName == peerHostName && row.channel != kUnsetChannel) {
-            // Prefer the DeviceConnect channel when the peer sends stale
-            // duplicate rows.
-            if (row.channel == peerChannel) {
-                plan.peerChannel = FlowChannelId(row.channel);
-                plan.peerKeyboardChannel =
-                    KeyboardChannelId(row.keyboardChannel == kUnsetChannel ? row.channel : row.keyboardChannel);
-            }
-            plan.peerRowConfirmed = true;
-        }
-    }
-
-    plan.action = SettingsReplyPlan::Action::Reply;
-    return plan;
-}
-
 Bytes buildHeartbeatBody(std::uint8_t counter) {
     return makeFarsPacket("HeartbeatPacket", 1, Bytes(1, static_cast<char>(counter)));
 }
 
 Bytes makeInitiateFlowBody(std::uint32_t direction, float normalizedPosition) {
     normalizedPosition = std::clamp(normalizedPosition, 0.0f, 1.0f);
-
-    Bytes payload;
-    appendU32Be(&payload, direction);
-    appendF32Be(&payload, normalizedPosition);
-    return makeFarsPacket("InitiateFlowPacket", 1, payload);
+    tutil::NetworkBuffer payload(sizeof(tutil::ui32) + sizeof(float));
+    payload << static_cast<tutil::ui32>(direction) << std::bit_cast<tutil::ui32>(normalizedPosition);
+    return makeFarsPacket("InitiateFlowPacket", 1, bytesFromBuffer(payload));
 }
 
 Bytes makeSetCurrentHostBody(std::uint32_t channel) {

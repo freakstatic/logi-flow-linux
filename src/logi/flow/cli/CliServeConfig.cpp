@@ -19,6 +19,14 @@ bool looksLikeHidrawPath(const std::string& path) {
     return path.rfind("/dev/hidraw", 0) == 0;
 }
 
+std::string hidrawUniqForPath(const std::string& path) {
+    for (const auto& device : enumerateHidrawDevices()) {
+        if (device.path == path)
+            return device.uniq;
+    }
+    return {};
+}
+
 }  // namespace
 
 std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out, std::ostream& err) {
@@ -72,14 +80,18 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
 
     cfg.flowDevicePath = argValue(args, "--flow-device");
     if (cfg.flowDevicePath.empty()) {
-        if (const auto savedDevice = resolveConfiguredFlowDevice(cfg.daemonSettings))
+        if (const auto savedDevice = resolveConfiguredFlowDevice(cfg.daemonSettings); savedDevice.has_value()) {
             cfg.flowDevicePath = savedDevice->path;
+            cfg.flowDeviceUniq = savedDevice->uniq;
+        }
     }
     if (!cfg.flowDevicePath.empty()) {
         if (!looksLikeHidrawPath(cfg.flowDevicePath)) {
             err << "invalid --flow-device; use /dev/hidrawN\n";
             return std::nullopt;
         }
+        if (cfg.flowDeviceUniq.empty())
+            cfg.flowDeviceUniq = hidrawUniqForPath(cfg.flowDevicePath);
         setenv("LOGI_FLOW_DEVICE", cfg.flowDevicePath.c_str(), 1);
     }
     if (const auto savedKeyboard = resolveConfiguredKeyboardDevice(cfg.daemonSettings))

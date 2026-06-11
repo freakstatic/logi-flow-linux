@@ -17,7 +17,6 @@ inline constexpr std::string_view kDefaultAllocator = "DefaultAllocator";
 inline constexpr std::size_t kX25519KeySize = 32;
 inline constexpr int kDeviceDataTailLength = 84;
 inline constexpr std::uint32_t kUnsetChannel = 0xffffffffu;
-inline constexpr std::uint16_t kLogitechVendorId = 0x046d;
 
 inline unsigned char byteAt(std::string_view data, std::size_t offset) {
     return static_cast<unsigned char>(data[offset]);
@@ -46,8 +45,6 @@ inline bool endsWithAscii(std::string_view s, std::string_view p) {
 }
 
 void setFlowProtocolError(std::string* error, std::string message);
-[[nodiscard]] std::optional<std::uint16_t> parseHexU16(std::string_view value);
-[[nodiscard]] Bytes readHidUniqFromSysfs();
 [[nodiscard]] Bytes deviceIdentity();
 [[nodiscard]] Bytes makeFarsPacket(std::string_view packetClass, std::uint16_t version, const Bytes& payload);
 [[nodiscard]] bool replacePacketHostAndResize(Bytes* body, const std::string& hostName, std::string* error = nullptr);

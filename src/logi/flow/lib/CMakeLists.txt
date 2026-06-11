@@ -2,6 +2,7 @@ find_package(OpenSSL REQUIRED)
 
 add_library(logi-flow-protocol STATIC
     FlowProtocol.cpp
+    FlowProtocolSettings.cpp
     FlowProtocolClipboard.cpp
     FlowProtocolDeviceData.cpp
     FlowProtocolHandshake.cpp

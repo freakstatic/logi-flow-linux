@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace logi::flow::lib {
@@ -170,6 +171,9 @@ struct FormatDataPayload {
 };
 
 [[nodiscard]] Bytes encodeSizeT(std::uint64_t value);
+[[nodiscard]] Bytes makeDeviceIdentityFromUniq(std::string_view uniq);
+void setConfiguredDeviceIdentity(Bytes identity);
+void clearConfiguredDeviceIdentity();
 // Note: readEncodedSizeT is intentionally *not* `[[nodiscard]]` because its
 // dominant call pattern is "I only want the encoded length written to the
 // outparam".  Callers that need both the value and the length should check
