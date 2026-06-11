@@ -72,6 +72,22 @@ core::Result<ClipboardUpdatePayload> parseClipboardUpdatePayloadResult(const Byt
     }
 }
 
+bool parseGetFormatDataPayload(const Bytes& payload, std::uint32_t* sequenceId, std::string* formatName) {
+    try {
+        tutil::TenantReadBuffer reader(tutil::NetworkEndian, payload.data(), payload.size());
+        tutil::ui32 parsedSequenceId = 0;
+        std::string parsedFormatName;
+        reader >> parsedSequenceId >> parsedFormatName;
+        if (sequenceId)
+            *sequenceId = parsedSequenceId;
+        if (formatName)
+            *formatName = std::move(parsedFormatName);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 bool parseFormatDataPayload(const Bytes& payload, std::uint32_t* sequenceId, std::string* formatName, Bytes* data) {
     auto result = parseFormatDataPayloadResult(payload);
     if (!result)
@@ -147,6 +163,15 @@ Bytes makeClipboardUpdateFrame(const std::string& hostName, std::uint32_t sequen
                                const std::vector<std::string>& formatNames, const Bytes& sessionKeyId,
                                const Bytes& sessionKey, std::string* error) {
     const Bytes plaintext = makeGlobalClipboardPlaintext(hostName, makeClipboardUpdateBody(sequenceId, formatNames),
+                                                         kClipboardGlobalPad, error);
+    if (plaintext.empty())
+        return {};
+    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
+}
+
+Bytes makeGetFormatDataFrame(const std::string& hostName, std::uint32_t sequenceId, const std::string& formatName,
+                             const Bytes& sessionKeyId, const Bytes& sessionKey, std::string* error) {
+    const Bytes plaintext = makeGlobalClipboardPlaintext(hostName, makeGetFormatDataBody(sequenceId, formatName),
                                                          kClipboardGlobalPad, error);
     if (plaintext.empty())
         return {};

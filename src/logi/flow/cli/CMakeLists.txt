@@ -17,6 +17,9 @@ add_executable(logi-flow-cli
     PeerFlowState.hpp
 
     # Control socket dispatch and control-session handlers.
+    ClipboardSyncState.hpp
+    ClipboardSession.cpp
+    ClipboardSession.hpp
     ControlDispatcher.cpp
     ControlDispatcher.hpp
     PreSessionControlHandler.cpp

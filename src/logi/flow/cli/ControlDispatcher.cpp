@@ -41,7 +41,10 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
           << " flowChannel=" << localChannel
           << " flowSlot=" << flowSlotFromLocalChannel(std::uint32_t(localChannel))
           << " sessionFrames=" << sessionFrames
-          << " sessionKeyId=" << bytesToHex(logi::flow::cli::left(sessionKeyId, 8));
+          << " sessionKeyId=" << bytesToHex(logi::flow::cli::left(sessionKeyId, 8))
+          << " clipboardPending=" << (clipboardState.remotePending ? 1 : 0)
+          << " clipboardSeq=" << clipboardState.remoteSequenceId
+          << " clipboardFormat=" << (clipboardState.remotePending ? clipboardState.remoteFormat : "");
         if (peerFlow.seen)
             r << " peerFlow.seq=" << peerFlow.seq << " peerFlow.direction=" << peerFlow.direction
               << " peerFlow.position=" << logi::flow::cli::fmtFloat(peerFlow.position, 6);
@@ -241,8 +244,21 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
             return Bytes("defer:refresh-devices\n");
         return reloadReply;
     }
-    if (tokens[0] == "clipboard" || tokens[0] == "clip")
+    if (tokens[0] == "clipboard" || tokens[0] == "clip") {
+        if (std::find(tokens.begin() + 1, tokens.end(), "pull") != tokens.end()) {
+            std::ostringstream r;
+            r << "ok clipboard pending=" << (clipboardState.remotePending ? 1 : 0);
+            if (clipboardState.remotePending) {
+                r << " seq=" << clipboardState.remoteSequenceId
+                  << " format=" << clipboardState.remoteFormat
+                  << " hex=" << bytesToHex(clipboardState.remoteData);
+                clipboardState.clearRemotePending();
+            }
+            r << "\n";
+            return r.str();
+        }
         return Bytes("defer:clipboard\n");
+    }
     if (tokens[0] == "switch")
         return sendSwitch();
     return "error unknown command; use status, advertise, scan, switch, clipboard, unpair, disable, enable, or reload-devices\n";

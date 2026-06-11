@@ -2,6 +2,7 @@
 #pragma once
 
 #include "logi/flow/cli/AdvertisingState.hpp"
+#include "logi/flow/cli/ClipboardSyncState.hpp"
 #include "logi/flow/cli/CliTypes.hpp"
 #include "logi/flow/cli/DiscoveryProcessor.hpp"
 #include "logi/flow/cli/HIDHostSwitcher.hpp"
@@ -32,6 +33,7 @@ struct OutboundHandshakeContext {
     DiscoveryProcessor& discovery;
     PeerFlowState& peerFlow;
     HIDHostSwitcher& hidSwitcher;
+    ClipboardSyncState& clipboardState;
 
     // --- mutable command state ---
     const int& localChannel;

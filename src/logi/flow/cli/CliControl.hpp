@@ -37,4 +37,8 @@ int commandControl(const Args& args, std::ostream& out, std::ostream& err);
 /// `control advertise --pair`.
 int commandPair(const Args& args, std::ostream& out, std::ostream& err);
 
+/// Top-level `logi-flow-cli clipboard ...` command. Forwards clipboard
+/// operations to the daemon control socket.
+int commandClipboard(const Args& args, std::ostream& out, std::ostream& err);
+
 }  // namespace logi::flow::cli

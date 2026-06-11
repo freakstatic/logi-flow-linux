@@ -69,14 +69,7 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
     cfg.removeGuardFile = cfg.stateFile + ".remove-pending";
     cfg.lastPeerFile = cfg.stateFile + ".last";
     cfg.daemonSettings = loadDaemonSettings(defaultDaemonSettingsFilePath());
-
-    // The daemon should start from a clean pairing state on every run.
-    // Remove the persisted paired-peer file before any fallback logic can
-    // load values from it.
-    if (!removePeerStateFile(cfg.stateFile)) {
-        err << "failed to remove persisted peer state " << cfg.stateFile << "\n";
-        return std::nullopt;
-    }
+    cfg.peerState = loadPeerState(cfg.stateFile);
 
     cfg.flowDevicePath = argValue(args, "--flow-device");
     if (cfg.flowDevicePath.empty()) {

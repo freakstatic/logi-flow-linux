@@ -1,4 +1,5 @@
 #include "logi/flow/lib/FlowProtocol.hpp"
+#include "logi/flow/lib/PlaintextPacket.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -7,6 +8,7 @@
 #include <optional>
 #include <regex>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -170,6 +172,79 @@ void testClipboardPayloadRoundTrips() {
     require(formatSequence == 43, "FormatDataPacket sequence mismatch");
     require(formatName == "text/plain", "FormatDataPacket format mismatch");
     require(parsedData == formatData, "FormatDataPacket data mismatch");
+
+    const Bytes getFormatBody = flow::makeGetFormatDataBody(44, "text/plain");
+    auto getFormatPacket = flow::parseFarsPacketResult(getFormatBody);
+    require(static_cast<bool>(getFormatPacket), "GetFormatDataPacket body did not parse");
+    require(getFormatPacket.value().klass == "GetFormatDataPacket", "GetFormatDataPacket class mismatch");
+
+    std::uint32_t getFormatSequence = 0;
+    std::string getFormatName;
+    require(flow::parseGetFormatDataPayload(getFormatPacket.value().payload, &getFormatSequence, &getFormatName),
+            "GetFormatDataPacket payload did not parse");
+    require(getFormatSequence == 44, "GetFormatDataPacket sequence mismatch");
+    require(getFormatName == "text/plain", "GetFormatDataPacket format mismatch");
+
+    require(flow::classifyClipboardPacket("ClipboardUpdatePacket") == flow::ClipboardPacketKind::Update,
+            "ClipboardUpdatePacket classification mismatch");
+    require(flow::classifyClipboardPacket("GetFormatDataPacket") == flow::ClipboardPacketKind::GetFormatData,
+            "GetFormatDataPacket classification mismatch");
+    require(flow::classifyClipboardPacket("FormatDataPacket") == flow::ClipboardPacketKind::FormatData,
+            "FormatDataPacket classification mismatch");
+    require(flow::classifyClipboardPacket("SomethingElse") == flow::ClipboardPacketKind::Unknown,
+            "clipboard packet unknown classification mismatch");
+}
+
+void testClipboardFrameRoundTrips() {
+    bool ok = false;
+    std::string error;
+    const Bytes sessionKeyId = flow::hexToBytes(flow::kBootstrapKeyIdHex, &ok, &error);
+    require(ok && sessionKeyId.size() == 32, "clipboard frame key id decode failed: " + error);
+    const Bytes sessionKey = flow::hexToBytes(flow::kBootstrapKeyHex, &ok, &error);
+    require(ok && sessionKey.size() == 32, "clipboard frame key decode failed: " + error);
+
+    auto decryptClipboardFrame = [&](const Bytes& frameBytes) {
+        Frame frame;
+        require(flow::parseMarconiFrame(frameBytes, &frame, &error), "clipboard frame parse failed: " + error);
+        Bytes plaintext;
+        require(flow::decryptAesGcm(frame, sessionKey, &plaintext, &error), "clipboard frame decrypt failed: " + error);
+        auto packet = flow::parsePlaintextFarsPacket(plaintext);
+        require(packet.klass() == "GlobalDataPacket", "clipboard outer class mismatch");
+        std::string innerClass;
+        Bytes innerPayload;
+        std::string ownerHost;
+        require(flow::parseGlobalDataPayload(packet.payload(), &innerClass, &innerPayload, &ownerHost),
+                "clipboard global payload parse failed");
+        return std::tuple<std::string, Bytes, std::string>{innerClass, innerPayload, ownerHost};
+    };
+
+    const Bytes getFormatFrame =
+        flow::makeGetFormatDataFrame("desktop-pc", 9, "text/plain", sessionKeyId, sessionKey, &error);
+    require(!getFormatFrame.empty(), "GetFormatData frame build failed: " + error);
+    auto [getClass, getPayload, getOwner] = decryptClipboardFrame(getFormatFrame);
+    require(getClass == "GetFormatDataPacket", "GetFormatData frame inner class mismatch");
+    require(getOwner == "desktop-pc", "GetFormatData frame owner mismatch");
+    std::uint32_t getSequence = 0;
+    std::string getFormatName;
+    require(flow::parseGetFormatDataPayload(getPayload, &getSequence, &getFormatName),
+            "GetFormatData frame inner payload parse failed");
+    require(getSequence == 9, "GetFormatData frame sequence mismatch");
+    require(getFormatName == "text/plain", "GetFormatData frame format mismatch");
+
+    const Bytes formatFrame =
+        flow::makeFormatDataFrame("desktop-pc", 10, "text/plain", "clipboard data", sessionKeyId, sessionKey, &error);
+    require(!formatFrame.empty(), "FormatData frame build failed: " + error);
+    auto [formatClass, formatPayload, formatOwner] = decryptClipboardFrame(formatFrame);
+    require(formatClass == "FormatDataPacket", "FormatData frame inner class mismatch");
+    require(formatOwner == "desktop-pc", "FormatData frame owner mismatch");
+    std::uint32_t formatSequenceInFrame = 0;
+    std::string formatNameInFrame;
+    Bytes formatDataInFrame;
+    require(flow::parseFormatDataPayload(formatPayload, &formatSequenceInFrame, &formatNameInFrame, &formatDataInFrame),
+            "FormatData frame inner payload parse failed");
+    require(formatSequenceInFrame == 10, "FormatData frame sequence mismatch");
+    require(formatNameInFrame == "text/plain", "FormatData frame format mismatch");
+    require(formatDataInFrame == "clipboard data", "FormatData frame data mismatch");
 }
 
 void testDeviceIdentityFromUniqAndOverride() {
@@ -523,6 +598,7 @@ int main() {
 
     testDeviceIdentityFromUniqAndOverride();
     testClipboardPayloadRoundTrips();
+    testClipboardFrameRoundTrips();
     testDeviceDataInnerFrameRoundTrip();
     testSettingsPacketPreservesExplicitKeyboardChannels();
     testSettingsPacketDefaultsLocalKeyboardChannelForPeerZero();

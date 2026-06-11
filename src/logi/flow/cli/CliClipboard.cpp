@@ -8,12 +8,25 @@ namespace logi::flow::cli {
 
 using logi::flow::lib::makeClipboardUpdateFrame;
 using logi::flow::lib::makeFormatDataFrame;
+using logi::flow::lib::makeGetFormatDataFrame;
+
+std::optional<std::string> preferredClipboardFormat(const std::vector<std::string>& formats) {
+    for (const auto& format : formats) {
+        if (format == "text/plain")
+            return format;
+    }
+    for (const auto& format : formats) {
+        if (startsWith(format, "text/plain"))
+            return format;
+    }
+    if (!formats.empty())
+        return formats.front();
+    return std::nullopt;
+}
 
 Bytes sendClipboardControlFrames(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
-                                 const std::string& localHostName, const Args& tokens, std::string* message) {
-    if (sock < 0 || sessionKeyId.empty() || sessionKey.empty())
-        return Bytes("error no active Flow session\n");
-
+                                 const std::string& localHostName, ClipboardSyncState& clipboardState,
+                                 const Args& tokens, std::string* message) {
     std::string hex = tokenValue(tokens, "hex");
     if (hex.empty())
         hex = tokenValue(tokens, "data");
@@ -26,7 +39,7 @@ Bytes sendClipboardControlFrames(int sock, const Bytes& sessionKeyId, const Byte
     if (format.find(' ') != std::string::npos)
         return Bytes("error clipboard format must not contain spaces\n");
 
-    std::uint32_t sequenceId = 1;
+    std::uint32_t sequenceId = clipboardState.allocateLocalSequenceId();
     if (const std::string seqValue = tokenValue(tokens, "seq"); !seqValue.empty()) {
         auto parsed = parseInt(seqValue);
         if (!parsed || *parsed < 0)
@@ -35,6 +48,11 @@ Bytes sendClipboardControlFrames(int sock, const Bytes& sessionKeyId, const Byte
     }
 
     const Bytes data = hexToBytes(hex);
+    clipboardState.rememberLocal(sequenceId, format, data);
+
+    if (sock < 0 || sessionKeyId.empty() || sessionKey.empty())
+        return Bytes("error no active Flow session\n");
+
     std::string error;
     const Bytes updateFrame =
         makeClipboardUpdateFrame(localHostName, sequenceId, {format}, sessionKeyId, sessionKey, &error);
@@ -54,6 +72,46 @@ Bytes sendClipboardControlFrames(int sock, const Bytes& sessionKeyId, const Byte
         *message = "sent ClipboardUpdatePacket + FormatDataPacket seq=" + std::to_string(sequenceId) +
                    " format=" + format + " bytes=" + std::to_string(data.size());
     return Bytes("ok " + (message ? *message : std::string("clipboard sent")) + "\n");
+}
+
+Bytes sendClipboardGetFormatDataFrame(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
+                                      const std::string& localHostName, std::uint32_t sequenceId,
+                                      const std::string& formatName, std::string* message) {
+    if (sock < 0 || sessionKeyId.empty() || sessionKey.empty())
+        return Bytes("error no active Flow session\n");
+
+    std::string error;
+    const Bytes frame =
+        makeGetFormatDataFrame(localHostName, sequenceId, formatName, sessionKeyId, sessionKey, &error);
+    if (frame.empty())
+        return Bytes("error GetFormatData build/encrypt: " + error + "\n");
+    if (writeAll(sock, frame) <= 0)
+        return Bytes("error GetFormatData write failed\n");
+
+    if (message)
+        *message = "sent GetFormatDataPacket seq=" + std::to_string(sequenceId) + " format=" + formatName;
+    return Bytes("ok " + (message ? *message : std::string("clipboard request sent")) + "\n");
+}
+
+Bytes sendClipboardFormatDataReply(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
+                                   const std::string& localHostName, ClipboardSyncState& clipboardState,
+                                   std::uint32_t sequenceId, const std::string& formatName, std::string* message) {
+    if (sock < 0 || sessionKeyId.empty() || sessionKey.empty())
+        return Bytes("error no active Flow session\n");
+
+    const std::string replyFormat = !clipboardState.localFormat.empty() ? clipboardState.localFormat : formatName;
+    std::string error;
+    const Bytes frame = makeFormatDataFrame(localHostName, sequenceId, replyFormat, clipboardState.localData,
+                                            sessionKeyId, sessionKey, &error);
+    if (frame.empty())
+        return Bytes("error FormatData build/encrypt: " + error + "\n");
+    if (writeAll(sock, frame) <= 0)
+        return Bytes("error FormatData write failed\n");
+
+    if (message)
+        *message = "sent FormatDataPacket seq=" + std::to_string(sequenceId) + " format=" + replyFormat +
+                   " bytes=" + std::to_string(clipboardState.localData.size());
+    return Bytes("ok " + (message ? *message : std::string("clipboard response sent")) + "\n");
 }
 
 }  // namespace logi::flow::cli

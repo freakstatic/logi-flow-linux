@@ -1,6 +1,7 @@
 
 #pragma once
 
+#include "logi/flow/cli/ClipboardSyncState.hpp"
 #include "logi/flow/cli/ControlDispatcher.hpp"
 #include "logi/flow/cli/PeerState.hpp"  // PersistedPeerState
 
@@ -41,6 +42,7 @@ struct SessionControlHandler {
     const std::string& localHostName;
     const Bytes& bootstrapKeyId;
     const Bytes& bootstrapKey;
+    ClipboardSyncState& clipboardState;
 
     // --- dispatcher ---
     ControlDispatcher& dispatcher;

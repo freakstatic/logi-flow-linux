@@ -1,6 +1,9 @@
 #include "logi/flow/cli/FlowCli.hpp"
 
 #include "logi/flow/cli/AdvertisingState.hpp"
+#include "logi/flow/cli/ClipboardSyncState.hpp"
+#include "logi/flow/cli/CliClipboard.hpp"
+#include "logi/flow/cli/ClipboardSession.hpp"
 #include "logi/flow/cli/CliCommon.hpp"
 #include "logi/flow/cli/CliControl.hpp"
 #include "logi/flow/cli/CliDevice.hpp"
@@ -50,6 +53,7 @@ using logi::flow::lib::decryptAesGcm;
 using logi::flow::lib::decryptInnerDeviceData;
 using logi::flow::lib::extractDeviceDataSettingsTail;
 using logi::flow::lib::flowSlotFromLocalChannel;
+using logi::flow::lib::analyzeSettingsReplyPlan;
 using logi::flow::lib::makeGlobalSetOwnerFrame;
 using logi::flow::lib::makeHeartbeatEchoFrame;
 using logi::flow::lib::makeHeartbeatFrame;
@@ -185,6 +189,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
     };
 
     PeerFlowState peerFlow;
+    ClipboardSyncState clipboardState;
     std::string error;
     UniqueFd serverFd(createTcpServer(bindAddress, kFlowTunnelPort, err, "Flow TCP"));
     if (!serverFd)
@@ -305,6 +310,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .peerState = peerState,
         .adState = adState,
         .peerFlow = peerFlow,
+        .clipboardState = clipboardState,
         .udp = udp,
         .daemonStart = daemonStart,
         .localChannel = localChannel,
@@ -350,9 +356,15 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .localHostName = localHostName,
         .bootstrapKeyId = bootstrapKeyId,
         .bootstrapKey = bootstrapKey,
+        .initiateFlowRetryMs = kInitiateFlowRetryMs,
+        .clipboardState = clipboardState,
         .out = out,
         .err = err,
-        .saveKnownPeerState = [&](const logi::flow::cli::PersistedPeerState& s) { return saveKnownPeerState(s); }};
+        .saveKnownPeerState = [&](const logi::flow::cli::PersistedPeerState& s) { return saveKnownPeerState(s); },
+        .optimisticSwitchToPeerSlot = [&]() {
+            if (outboundSession.peerChannelKnown)
+                hidSwitcher.switchLocalHidToFlowChannel(outboundSession.peerChannel, "outbound local optimistic", true);
+        }};
 
     OutboundHandshakeContext outboundHandshakeContext{
         .udpFd = udpFd.get(),
@@ -365,6 +377,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .discovery = discovery,
         .peerFlow = peerFlow,
         .hidSwitcher = hidSwitcher,
+        .clipboardState = clipboardState,
         .localChannel = localChannel,
         .localKeyboardChannel = configuredLocalKeyboardChannel,
         .keyboardLinkTail = configuredKeyboardLinkTail,
@@ -565,6 +578,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
             .localHostName = localHostName,
             .bootstrapKeyId = bootstrapKeyId,
             .bootstrapKey = bootstrapKey,
+            .clipboardState = clipboardState,
             .dispatcher = dispatcher,
             .out = out,
             .saveKnownPeerState = [&](const logi::flow::cli::PersistedPeerState& s) { return saveKnownPeerState(s); },
@@ -720,11 +734,38 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                 // This double-handshake is crash-prone on Windows Logi Options+.
                             } else if (innerClass == "SettingsPacket") {
                                 lastSettingsCounter = settingsCounterFromPayload(innerPayload, lastSettingsCounter);
+                                const auto settingsRows = parseSettingsRows(innerPayload);
+                                if (const auto settingsPlan = analyzeSettingsReplyPlan(
+                                        settingsRows, localHostName, std::uint32_t(localChannel), peerHostName,
+                                        peerChannel);
+                                    settingsPlan.action == lib::SettingsReplyPlan::Action::RemoveFromFlow) {
+                                    PersistedPeerState resetState;
+                                    resetState.enabled = true;
+                                    resetState.localHostName = localHostName;
+                                    resetState.localChannel = std::uint32_t(localChannel);
+                                    peerState = resetState;
+                                    reconnectEnabled = false;
+                                    savedPeerPresenceEnabled = false;
+                                    savedPeerReconnectEnabled = false;
+                                    adState.pairAdvertise = false;
+                                    adState.untilMs = 0;
+                                    advertisePeerAddress.clear();
+                                    pendingOutboundPeer.clear();
+                                    queuedSavedPeerOutbound = false;
+                                    adState.startRemovePendingGuard(
+                                        elapsedMs(daemonStart) + kPairAfterRemoveTimeoutMs, removeGuardFile, err);
+                                    if (!removePeerStateFile(stateFile))
+                                        err << "failed to remove peer state " << stateFile << "\n";
+                                    if (!removePeerStateFile(lastPeerFile))
+                                        err << "failed to remove last-peer state " << lastPeerFile << "\n";
+                                    out << "peer requested remove-from-flow over active session; cleared persisted "
+                                           "reconnect state\n";
+                                    continue;
+                                }
                                 peerState.settingsCounter = lastSettingsCounter;
                                 if (peerState.valid)
                                     saveKnownPeerState(peerState);
                                 out << "peer Settings counter=" << lastSettingsCounter << "\n";
-                                const auto settingsRows = parseSettingsRows(innerPayload);
                                 const Bytes inKbdLinkTail = extractDeviceDataSettingsTail(payload, bootstrapKeyId);
                                 std::uint32_t peerChannelForSettings = peerChannel;
                                 std::uint32_t peerKbdChannelForSettings = peerChannel;
@@ -828,6 +869,18 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                             break;
                         }
                         out << "echoed HeartbeatPacket\n";
+                    } else if (klass == "GlobalDataPacket") {
+                        std::string globalInnerClass;
+                        Bytes globalInnerPayload;
+                        std::string globalOwnerHost;
+                        if (!parseGlobalDataPayload(payload, &globalInnerClass, &globalInnerPayload, &globalOwnerHost)) {
+                            err << "failed to parse GlobalDataPacket\n";
+                            continue;
+                        }
+                        out << "peer GlobalData owner=" << globalOwnerHost << " inner=" << globalInnerClass << "\n";
+                        (void)handleClipboardGlobalDataPacket(sock, sessionKeyId, sessionKey, localHostName,
+                                                              clipboardState, globalInnerClass, globalInnerPayload, out,
+                                                              err, "peer");
                     } else
                         out << "session " << klass << " bytes=" << payload.size() << "\n";
                     continue;
@@ -905,6 +958,10 @@ int runCli(int argc, char** argv) {
 
     if (command == "control") {
         return commandControl(rest, std::cout, std::cerr);
+    }
+
+    if (command == "clipboard") {
+        return commandClipboard(rest, std::cout, std::cerr);
     }
 
     if (command == "device") {

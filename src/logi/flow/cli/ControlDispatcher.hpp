@@ -2,6 +2,7 @@
 #pragma once
 
 #include "logi/flow/cli/AdvertisingState.hpp"
+#include "logi/flow/cli/ClipboardSyncState.hpp"
 #include "logi/flow/cli/CliDevice.hpp"
 #include "logi/flow/cli/CliTypes.hpp"
 #include "logi/flow/cli/CliPeers.hpp"   // Peer
@@ -27,6 +28,7 @@ struct ControlDispatcher {
     logi::flow::cli::PersistedPeerState& peerState;
     AdvertisingState& adState;
     PeerFlowState& peerFlow;
+    ClipboardSyncState& clipboardState;
     UdpSender& udp;
     const logi::flow::cli::Clock::time_point& daemonStart;
     const int& localChannel;

@@ -491,8 +491,18 @@ SettingsReplyPlan analyzeSettingsReplyPlan(const std::vector<SettingsRow>& rows,
         return plan;
     }
 
-    const bool removeFromFlow = std::all_of(rows.begin(), rows.end(), isRemoveFromFlowRow);
-    if (removeFromFlow) {
+    bool sawRemoveFromFlowRow = false;
+    bool sawNonRemoveSemanticRow = false;
+    for (const auto& row : rows) {
+        if (isRemoveFromFlowRow(row)) {
+            sawRemoveFromFlowRow = true;
+            continue;
+        }
+        if (isCompactLocalSettingsRow(row, localHostName) || isPlaceholderLocalLinkRow(row, localChannel))
+            continue;
+        sawNonRemoveSemanticRow = true;
+    }
+    if (sawRemoveFromFlowRow && !sawNonRemoveSemanticRow) {
         plan.action = SettingsReplyPlan::Action::RemoveFromFlow;
         return plan;
     }

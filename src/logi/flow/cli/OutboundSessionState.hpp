@@ -1,7 +1,7 @@
 
 #pragma once
 
-#include "logi/flow/lib/MarconiCrypto.hpp"
+#include "logi/flow/cli/CliTypes.hpp"
 
 #include <optional>
 #include <cstdint>
@@ -19,6 +19,8 @@ struct OutboundSessionState {
         float position = 0.55f;
         int count = 1;
         bool adaptiveRetry = false;
+        bool suppressOptimisticSwitch = false;
+        std::optional<logi::flow::cli::Clock::time_point> notBefore;
     };
 
     bool active = false;

@@ -9,9 +9,25 @@
 #include <array>
 #include <cerrno>
 #include <cstring>
+#include <iostream>
 #include <sstream>
+#include <unistd.h>
 
 namespace logi::flow::cli {
+
+namespace {
+
+std::string stdinToHex() {
+    std::ostringstream buffer;
+    buffer << std::cin.rdbuf();
+    return bytesToHex(buffer.str());
+}
+
+bool stdinHasPipeData() {
+    return !isatty(STDIN_FILENO);
+}
+
+}  // namespace
 
 bool queryControlStatus(const std::string& host, int port, Bytes* reply) {
     std::ostringstream ignored;
@@ -64,9 +80,15 @@ int commandControl(const Args& args, std::ostream& out, std::ostream& err) {
         return 2;
     }
     std::string mode;
+    std::size_t modeIndex = args.size();
     for (const auto& arg : args)
         if (!startsWith(arg, "--") && arg != host && arg != portValue) {
             mode = arg;
+            break;
+        }
+    for (std::size_t i = 0; i < args.size(); ++i)
+        if (!startsWith(args[i], "--") && args[i] != host && args[i] != portValue) {
+            modeIndex = i;
             break;
         }
     if (mode.empty())
@@ -196,25 +218,57 @@ int commandControl(const Args& args, std::ostream& out, std::ostream& err) {
     } else if (mode == "unpair") {
         request = "unpair\n";
     } else if (mode == "clipboard" || mode == "clip") {
-        std::string hex = argValue(args, "--hex");
-        if (hex.empty())
-            hex = argValue(args, "--data");
-        std::string format = argValue(args, "--format");
-        std::string seq = argValue(args, "--seq");
-        if (hex.empty()) {
-            err << "clipboard requires --hex <utf8-hex>\n";
-            return 2;
+        if (hasArg(args, "--pull")) {
+            request = "clipboard pull\n";
+        } else {
+            std::string hex = argValue(args, "--hex");
+            if (hex.empty())
+                hex = argValue(args, "--data");
+            const bool useStdin = hasArg(args, "--stdin");
+
+            std::string positionalText;
+            if (modeIndex < args.size()) {
+                for (std::size_t i = modeIndex + 1; i < args.size(); ++i) {
+                    if (startsWith(args[i], "--"))
+                        continue;
+                    if (!positionalText.empty())
+                        positionalText += " ";
+                    positionalText += args[i];
+                }
+            }
+
+            int inputModes = 0;
+            inputModes += !hex.empty() ? 1 : 0;
+            inputModes += !positionalText.empty() ? 1 : 0;
+            inputModes += useStdin ? 1 : 0;
+            if (inputModes > 1) {
+                err << "clipboard accepts only one input source: positional text, --hex/--data, or --stdin\n";
+                return 2;
+            }
+
+            if (!positionalText.empty()) {
+                hex = bytesToHex(positionalText);
+            } else if (useStdin || (inputModes == 0 && stdinHasPipeData())) {
+                hex = stdinToHex();
+            }
+
+            std::string format = argValue(args, "--format");
+            std::string seq = argValue(args, "--seq");
+            if (hex.empty()) {
+                err << "clipboard requires text, --hex <utf8-hex>, or piped stdin\n";
+                return 2;
+            }
+            if (!isHexString(hex)) {
+                err << "invalid --hex; use even-length hex\n";
+                return 2;
+            }
+            request = "clipboard hex=" + hex;
+            if (!format.empty())
+                request += " format=" + format;
+            if (!seq.empty())
+                request += " seq=" + seq;
+            request += "\n";
         }
-        if (!isHexString(hex)) {
-            err << "invalid --hex; use even-length hex\n";
-            return 2;
-        }
-        request = "clipboard hex=" + hex;
-        if (!format.empty())
-            request += " format=" + format;
-        if (!seq.empty())
-            request += " seq=" + seq;
-        request += "\n";
     } else if (mode == "disable") {
         request = "disable\n";
     } else if (mode == "enable") {
@@ -248,6 +302,12 @@ int commandControl(const Args& args, std::ostream& out, std::ostream& err) {
     if (advertiseBlockMs > 0)
         return waitForAdvertiseCompletion(host, port, advertiseBlockMs, out);
     return 0;
+}
+
+int commandClipboard(const Args& args, std::ostream& out, std::ostream& err) {
+    Args controlArgs = args;
+    controlArgs.insert(controlArgs.begin(), "clipboard");
+    return commandControl(controlArgs, out, err);
 }
 
 int commandPair(const Args& args, std::ostream& out, std::ostream& err) {

@@ -1,6 +1,8 @@
 
 #include "logi/flow/cli/OutboundHandshakeRunner.hpp"
 
+#include "logi/flow/cli/CliClipboard.hpp"
+#include "logi/flow/cli/ClipboardSession.hpp"
 #include "logi/flow/cli/CliCommon.hpp"
 #include "logi/flow/cli/CliServeConfig.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
@@ -74,6 +76,7 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
     auto& discovery = ctx.discovery;
     auto& peerFlow = ctx.peerFlow;
     auto& hidSwitcher = ctx.hidSwitcher;
+    auto& clipboardState = ctx.clipboardState;
     const int localChannel = ctx.localChannel;
     const std::uint32_t localKeyboardChannel = ctx.localKeyboardChannel;
     const Bytes& configuredKeyboardLinkTail = ctx.keyboardLinkTail;
@@ -171,11 +174,12 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
         }
         return true;
     };
-
     auto flushPendingSwitchIfReady = [&]() {
         if (!outboundSession.switchReady || !outboundSession.pendingSwitchRequest.has_value())
             return;
         const auto request = outboundSession.pendingSwitchRequest.value();
+        if (request.notBefore.has_value() && Clock::now() < request.notBefore.value())
+            return;
         pendingOutboundSwitchRetry.reset();
         pendingOutboundInitiateFlow = false;
         bool optimisticSwitchQueued = false;
@@ -183,7 +187,7 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
             const char* errorPrefix = (i == 0) ? "queued outbound InitiateFlow" : "queued outbound InitiateFlow retry";
             if (!sendOutboundInitiateFlowFrame(request.direction, request.position, errorPrefix))
                 return;
-            if (!optimisticSwitchQueued && outboundSession.peerChannelKnown) {
+            if (!request.suppressOptimisticSwitch && !optimisticSwitchQueued && outboundSession.peerChannelKnown) {
                 hidSwitcher.switchLocalHidToFlowChannel(outboundSession.peerChannel, "outbound local optimistic", true);
                 optimisticSwitchQueued = true;
             }
@@ -580,6 +584,7 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                         } else if (innerClass == "SetCurrentHostPacket") {
                             pendingOutboundInitiateFlow = false;
                             pendingOutboundSwitchRetry.reset();
+                            outboundSession.pendingSwitchRequest.reset();
                             if (innerPayload.size() >= 4) {
                                 peerFlow.ackTarget = readU32BeAt(innerPayload, 0);
                                 peerFlow.ackSeen = true;
@@ -622,6 +627,11 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                                 out << "outbound session reached ready state; returning to main loop\n";
                                 outReturnToMainLoop = true;
                             }
+                        } else {
+                            (void)handleClipboardGlobalDataPacket(outSockFd, outboundSession.sessionKeyId,
+                                                                  outboundSession.sessionKey, localHostName,
+                                                                  clipboardState, globalInnerClass, globalInnerPayload,
+                                                                  out, err, "outbound");
                         }
                     } else {
                         out << "outbound GlobalData parse failed\n";
@@ -670,6 +680,12 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
     outboundSession.lastPaired = outPairingSettingsComplete && !outSawRemoveFromFlow;
     if (outPairingAfterRemove)
         postRemovePairingSessionActive = false;
+    if (outSavedReconnect && !outSawRemoveFromFlow) {
+        reconnectEnabled = !noReconnect;
+        savedPeerPresenceEnabled = true;
+        savedPeerReconnectEnabled = !noReconnect;
+        out << "outbound saved-peer reconnect finished; restored discovery-triggered reconnect\n";
+    }
     outboundSession.clear();
     return outFrames;
 }

@@ -3,6 +3,8 @@
 #include "logi/flow/ui/EdgeDetector.hpp"
 #include "logi/flow/ui/StatusLine.hpp"
 
+#include <QByteArray>
+#include <QClipboard>
 #include <QCursor>
 #include <QDateTime>
 #include <QGroupBox>
@@ -33,6 +35,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     m_edgeDetector = new EdgeDetector(this);
     connect(m_edgeDetector, &EdgeDetector::edgeTriggered, this, &MainWindow::onEdgeTriggered);
     connect(m_edgeDetector, &EdgeDetector::errorOccurred, this, &MainWindow::onEdgeDetectorError);
+    connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, &MainWindow::onClipboardChanged);
 
     // Start edge detection immediately (independent of daemon connection)
     if (m_edgeDetector->start()) {
@@ -171,6 +174,8 @@ void MainWindow::sendControlCommand(const QString& command) {
 #else
     connect(sock, &QAbstractSocket::errorOccurred, this, [this, sock](QAbstractSocket::SocketError) {
 #endif
+                if (sock->property("command").toString().trimmed().startsWith("clipboard pull"))
+                    m_clipboardPullInFlight = false;
                 m_daemonConnected = false;
                 if (sock->property("command").toString().trimmed().startsWith("status")) {
                     m_statusPollInFlight = false;
@@ -186,6 +191,8 @@ void MainWindow::sendControlCommand(const QString& command) {
         const QString cmd = sock->property("command").toString();
         if (cmd.trimmed().startsWith("status"))
             m_statusPollInFlight = false;
+        if (cmd.trimmed().startsWith("clipboard pull"))
+            m_clipboardPullInFlight = false;
         if (!cmd.trimmed().startsWith("status")) {
             m_logView->append(QString("[%1] Daemon command timed out: %2")
                                   .arg(QDateTime::currentDateTime().toString("HH:mm:ss"))
@@ -201,6 +208,30 @@ void MainWindow::handleControlResponse(const QString& command, const QString& re
     const bool isStatus = command.trimmed().startsWith("status");
     if (isStatus)
         m_statusPollInFlight = false;
+    if (command.trimmed().startsWith("clipboard pull")) {
+        m_clipboardPullInFlight = false;
+        if (response.startsWith("ok ")) {
+            const auto map = parseStatusLine(response);
+            if (map.value("pending", "0") == "1") {
+                bool seqOk = false;
+                const quint64 sequenceId = map.value("seq", "0").toULongLong(&seqOk);
+                const QString formatName = map.value("format");
+                const QByteArray data = QByteArray::fromHex(map.value("hex").toUtf8());
+                if (seqOk && formatName.startsWith("text/plain")) {
+                    m_applyingRemoteClipboard = true;
+                    QGuiApplication::clipboard()->setText(QString::fromUtf8(data));
+                    m_applyingRemoteClipboard = false;
+                    m_lastRemoteClipboardSeq = sequenceId;
+                    m_lastSentClipboardHex = QString::fromUtf8(data.toHex());
+                    m_logView->append(QString("[%1] Applied remote clipboard seq=%2 bytes=%3")
+                                          .arg(QDateTime::currentDateTime().toString("HH:mm:ss"))
+                                          .arg(sequenceId)
+                                          .arg(data.size()));
+                    return;
+                }
+            }
+        }
+    }
 
     if (isStatus && (response.startsWith("ok ") || response == "ok")) {
         m_statusResponse = response;
@@ -225,6 +256,25 @@ void MainWindow::handleControlResponse(const QString& command, const QString& re
         m_waitingForSwitchAck = false;
 
     m_logView->append(QString("[%1] Daemon: %2").arg(QDateTime::currentDateTime().toString("HH:mm:ss")).arg(response));
+}
+
+void MainWindow::onClipboardChanged() {
+    if (m_applyingRemoteClipboard || !m_daemonConnected || !m_flowConnected)
+        return;
+
+    const QByteArray text = QGuiApplication::clipboard()->text().toUtf8();
+    if (text.isEmpty())
+        return;
+
+    const QString hex = QString::fromUtf8(text.toHex());
+    if (hex == m_lastSentClipboardHex)
+        return;
+
+    m_lastSentClipboardHex = hex;
+    sendControlCommand(QString("clipboard format=text/plain hex=%1\n").arg(hex));
+    m_logView->append(QString("[%1] Sent local clipboard bytes=%2")
+                          .arg(QDateTime::currentDateTime().toString("HH:mm:ss"))
+                          .arg(text.size()));
 }
 
 void MainWindow::onPollStatus() {
@@ -457,6 +507,7 @@ void MainWindow::updateStatusDisplay() {
 
     // Advertising
     m_advertising = map.value("advertising", "0") == "1";
+    m_clipboardPending = map.value("clipboardPending", "0") == "1";
     m_advertiseRemainingMs = map.value("advertiseRemainingMs", "0").toInt();
     m_advertisingLabel->setText(m_advertising ? tr("Advertising: ✓ (%1s left)").arg(m_advertiseRemainingMs / 1000)
                                               : tr("Advertising: ✗"));
@@ -500,6 +551,14 @@ void MainWindow::updateStatusDisplay() {
             m_logView->append(QString("[%1] Flow switch acknowledged by peer")
                                   .arg(QDateTime::currentDateTime().toString("HH:mm:ss")));
         }
+    }
+
+    bool clipboardSeqOk = false;
+    const quint64 clipboardSeq = map.value("clipboardSeq", "0").toULongLong(&clipboardSeqOk);
+    if (m_clipboardPending && clipboardSeqOk && clipboardSeq > 0 && clipboardSeq != m_lastRemoteClipboardSeq &&
+        !m_clipboardPullInFlight) {
+        m_clipboardPullInFlight = true;
+        sendControlCommand("clipboard pull\n");
     }
 }
 

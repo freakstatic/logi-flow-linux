@@ -112,7 +112,7 @@ void SessionControlHandler::process() {
                 } else if (logi::flow::cli::startsWith(replyStr, "defer:clipboard")) {
                     std::string msg;
                     reply = logi::flow::cli::sendClipboardControlFrames(sock, sessionKeyId, sessionKey, localHostName,
-                                                                        tokens, &msg);
+                                                                        clipboardState, tokens, &msg);
                     if (logi::flow::cli::startsWith(reply, "ok"))
                         out << "control " << msg << "\n";
                 }

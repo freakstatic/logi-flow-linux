@@ -16,6 +16,7 @@
 namespace logi::flow::cli {
 
 using logi::flow::lib::flowSlotFromLocalChannel;
+using logi::flow::lib::makeInitiateFlowDeviceDataFrame;
 
 namespace {
 // Daemon-local timeout (ms) used only by PreSessionControlHandler.
@@ -70,14 +71,41 @@ void PreSessionControlHandler::process() {
                 request.position = float(posParsed.value());
                 request.count = count;
                 request.adaptiveRetry = adaptiveRetry;
-                outPendingSwitchRequest = request;
-                std::string msg = "queued InitiateFlowPacket direction=" + std::to_string(direction) +
+                std::string error2;
+                const int sendCount = adaptiveRetry ? 1 : count;
+                bool optimisticSwitchQueued = false;
+                for (int i = 0; i < sendCount; ++i) {
+                    Bytes frame = makeInitiateFlowDeviceDataFrame(
+                        flowSlotFromLocalChannel(std::uint32_t(localChannel)), direction, float(posParsed.value()),
+                        bootstrapKeyId, bootstrapKey, outSessionKeyId, outSessionKey, &error2);
+                    if (frame.empty())
+                        return Bytes("error InitiateFlow build/encrypt: " + error2 + "\n");
+                    if (logi::flow::cli::writeAll(outSessionSockFd, frame) <= 0)
+                        return Bytes("error InitiateFlow write failed\n");
+                    if (!optimisticSwitchQueued && optimisticSwitchToPeerSlot) {
+                        optimisticSwitchToPeerSlot();
+                        optimisticSwitchQueued = true;
+                    }
+                }
+                if (adaptiveRetry) {
+                    request.count = 1;
+                    request.adaptiveRetry = false;
+                    request.suppressOptimisticSwitch = true;
+                    request.notBefore = Clock::now() + std::chrono::milliseconds(initiateFlowRetryMs);
+                    outPendingSwitchRequest = request;
+                } else {
+                    outPendingSwitchRequest.reset();
+                }
+                std::string msg = "sent InitiateFlowPacket direction=" + std::to_string(direction) +
                                   " pos=" + logi::flow::cli::fmtFloat(posParsed.value()) + " count=" +
-                                  std::to_string(count) +
+                                  std::to_string(sendCount) +
+                                  (adaptiveRetry ? " adaptive-retry=1" : "") +
                                   " channel=" + std::to_string(flowSlotFromLocalChannel(std::uint32_t(localChannel)));
-                out << "control " << msg << "\n";
-                return Bytes("ok switch queued direction=" + std::to_string(direction) + " pos=" +
-                             logi::flow::cli::fmtFloat(posParsed.value()) + " count=" + std::to_string(count) + "\n");
+                out << "control " << msg
+                    << "; queued optimistic local HID switch; awaiting peer SetCurrentHost confirmation\n";
+                return Bytes("ok switch requested direction=" + std::to_string(direction) + " pos=" +
+                             logi::flow::cli::fmtFloat(posParsed.value()) + " count=" +
+                             std::to_string(sendCount) + (adaptiveRetry ? " adaptive-retry=1" : "") + "\n");
             });
         std::string replyStr(reply.begin(), reply.end());
         if (logi::flow::cli::startsWith(replyStr, "defer:unpair"))
@@ -127,7 +155,7 @@ void PreSessionControlHandler::process() {
         } else if (logi::flow::cli::startsWith(replyStr, "defer:clipboard")) {
             std::string msg;
             reply = logi::flow::cli::sendClipboardControlFrames(outSessionSockFd, outSessionKeyId, outSessionKey,
-                                                                localHostName, tokens, &msg);
+                                                                localHostName, clipboardState, tokens, &msg);
             if (logi::flow::cli::startsWith(reply, "ok"))
                 out << "control " << msg << "\n";
         }

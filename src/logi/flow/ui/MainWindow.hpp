@@ -37,6 +37,7 @@ private slots:
     void onPollStatus();
     void onEdgeTriggered(int direction, double pos);
     void onEdgeDetectorError(const QString& message);
+    void onClipboardChanged();
 
 private:
     void setupUi();
@@ -71,6 +72,7 @@ private:
     bool m_flowConnected = false;
     bool m_flowPaired = false;
     bool m_advertising = false;
+    bool m_clipboardPending = false;
     int m_advertiseRemainingMs = 0;
     QString m_peerHostName;
     QString m_peerAddress;
@@ -81,9 +83,13 @@ private:
     QString m_sessionKeyId;
     quint64 m_lastPeerFlowSeq = 0;
     quint64 m_lastLocalFlowAckSeq = 0;
+    quint64 m_lastRemoteClipboardSeq = 0;
     bool m_seenStatus = false;
     bool m_waitingForSwitchAck = false;
+    bool m_applyingRemoteClipboard = false;
+    bool m_clipboardPullInFlight = false;
     std::optional<int> m_peerPlacementDirection;
+    QString m_lastSentClipboardHex;
 
     // Edge detection
     EdgeDetector* m_edgeDetector = nullptr;

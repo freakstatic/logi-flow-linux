@@ -1,126 +1,155 @@
-# LogiOptionsLinux — C++ + Qt Logitech Device Manager for Linux
+# LogiOptionsLinux
 
-A Linux-native replacement for Logi Options+ Flow feature.
+Linux implementation work for Logitech Flow interoperability: protocol library, CLI daemon/runtime, and Qt UI.
 
-## Goals
+This repository is implementation-focused. Reverse-engineering methodology and protocol documentation live in [../ReverseEngineering](../ReverseEngineering/).
 
-1. Integration with the official Logi Options+.
-2. Support for host switch when reaching the end of the monitor edges.
-3. Support for keyboard link for Logitech Mx Keys.
-4. Support for clipboard transfer.
+## Status Checklist
 
-## Architecture
+### Flow protocol support
 
-```
-┌─────────────────────────────────────┐
-│           Qt5 UI Layer               │
-│  (MainWindow, TrayIcon, Settings)    │
-└──────────────┬──────────────────────┘
-               │ D-Bus / local IPC
-┌──────────────▼──────────────────────┐
-│          Core Daemon                 │
-│  ┌──────────┐ ┌────────┐ ┌────────┐  │
-│  │ HID++    │ │ Flow   │ │ Update │  │
-│  │ Protocol │ │ Engine │ │ Check  │  │
-│  └──────────┘ └────────┘ └────────┘  │
-│  ┌──────────┐                        │
-│  │ Device   │                        │
-│  │ Manager  │                        │
-│  └──────────┘                        │
-└─────────────────────────────────────┘
-        │               │
-   USB/BT/HID++     LAN Flow transport
-   (via hidraw)     (Marconi packets)
-```
+- [x] UDP discovery (`InitiateDiscoveryPacket`, `BeaconPacket`, `PingPacket`)
+- [x] TCP handshake (`ClientHelloPacket`, `ServerHelloPacket`, `PromoteConnectionPacket`)
+- [x] Session key derivation (X25519 + Logitech/thekogans KDF)
+- [x] `SettingsPacket` parsing/building
+- [x] `GlobalData(SetOwnerPacket)` ownership flow
+- [x] Heartbeat echo behavior
+- [x] Host switching (`InitiateFlowPacket`, `SetCurrentHostPacket`)
+- [x] Keyboard-link support
+- [x] Saved-peer reconnect flow
+- [x] Plain-text clipboard transfer
+- [ ] Rich clipboard formats (images / HTML / RTF / platform-specific formats)
+- [ ] File clipboard packets
+- [ ] Full `ErrorPacket` handling
 
-## Tech Stack
+### Linux implementation
 
-- **Language:** C++20
-- **UI:** Qt5 (Widgets + QSystemTrayIcon)
-- **Protobuf:** Protocol Buffers (from reverse-engineered .proto files)
-- **HID++:** Via Linux hidraw (leveraging Solaar's protocol knowledge)
-- **Build:** CMake
-- **Crypto:** current runtime uses OpenSSL libcrypto; upstream `thekogans`
-  sources are tracked as `Linux/third_party/thekogans/*` submodules for the
-  GPLv3 migration path
+- [x] Flow protocol library in `src/logi/flow/lib`
+- [x] CLI daemon/runtime in `src/logi/flow/cli`
+- [x] Qt UI in `src/logi/flow/ui`
+- [x] Device add/remove configuration for mouse and keyboard
+- [x] Local control socket API between UI and daemon
+- [x] Manual clipboard send/pull CLI commands
+- [x] Extracted-packet protocol test coverage
+- [ ] Packaging / install flow
+- [ ] Broader device-management features beyond Flow
 
-## Project Structure
+## Repository Layout
 
-```
+```text
 Linux/
+├── CMakeLists.txt
+├── README.md
+├── docs/
+│   ├── README.md
+│   └── THEKOGANS_MIGRATION.md
+├── proto/                 # reconstructed Logi Options+ protobufs
 ├── src/
-│   └── logi/flow/     — Flow lib, CLI daemon/runtime, and Qt UI
-├── docs/              — See ../ReverseEngineering/docs/ for all RE docs
-│   ├── (moved to ../ReverseEngineering/docs/)
-│   └── (moved to ../ReverseEngineering/docs/)
-├── proto/             — Reconstructed .proto files (72 files, 1162 messages)
-│   ├── logi/protocol/      — 63 protocol protos
-│   └── logi/common_protocol/ — 9 common protos
-└── tools/             — RE utilities, protos.bin (FileDescriptorSet)
+│   ├── core/
+│   └── logi/flow/
+│       ├── lib/           # protocol, crypto, packet parsing/building
+│       ├── cli/           # daemon, control API, HID switching, config
+│       └── ui/            # Qt UI
+├── tests/
+└── third_party/
+    └── thekogans/
 ```
 
-## Flow CLI
-
-The first Flow implementation target is a standalone CLI so protocol work is testable before it touches the GUI/daemon.
-
-Build:
+## Build
 
 ```bash
 cmake -S . -B cmake
-cmake --build cmake -j2
+cmake --build cmake
 ```
 
-Useful commands:
+Artifacts are written to `Linux/build/`.
+
+## Main Binaries
+
+- `build/logi-flow-cli` - CLI, daemon, pairing/control entry point
+- `build/logi-flow-ui` - Qt UI
+- `build/flow-protocol-tests` - protocol regression tests
+
+## Supported Today
+
+- pairing with Logi Options+ peers
+- saved-peer reconnect
+- host switching
+- keyboard-link propagation
+- plain-text clipboard transfer
+- CLI-driven daemon control and manual clipboard send/pull
+
+## Known Limits
+
+- clipboard support is currently plain text only
+- image / rich clipboard formats are not implemented yet
+- file clipboard packets are not implemented yet
+- no packaging or install flow yet
+- device-role inference depends on the current HID detection heuristics
+
+## Common Commands
 
 ```bash
-# Actively scan for Flow peers via UDP 59870
-logi-flow-cli scan --timeout-ms 3000
+# Start the daemon
+./build/logi-flow-cli daemon
 
-# Scan and emit machine-readable peer candidates
-logi-flow-cli scan --json
+# Show configured devices
+./build/logi-flow-cli device show
 
-# Pair handshake: TCP 59869, bootstrap ClientHello, ServerHello parse,
-# session key derivation, then bootstrap PromoteConnection.
-logi-flow-cli pair --host 192.168.7.56
+# Add devices (role is inferred from the HID device)
+./build/logi-flow-cli device add --path /dev/hidraw10
+./build/logi-flow-cli device add --path /dev/hidraw11
 
-# Derive a Flow session AES key from captured FromSecretAndSalt inputs
-logi-flow-cli derive --secret HEX --salt HEX
+# Trigger pairing through the daemon control socket
+./build/logi-flow-cli pair --peer 192.168.7.56
 
-# Decrypt Marconi frames from a classic pcap using one or more AES keys
-logi-flow-cli decrypt-pcap --pcap flow.pcap --key BOOTSTRAP_HEX --key SESSION_HEX --out-dir decrypted
+# Inspect daemon status
+./build/logi-flow-cli control status
 
-# Build an encrypted Marconi frame from plaintext bytes
-logi-flow-cli encrypt-frame --key-id KEYID_HEX --key AES_KEY_HEX --plaintext-hex HEX --random-nonce
+# Manually send clipboard text through an active Flow session
+./build/logi-flow-cli clipboard "hello from linux"
+printf 'hello from pipe' | ./build/logi-flow-cli clipboard
+
+# Run tests
+ctest --test-dir cmake --output-on-failure
 ```
 
-Current verified behavior:
+## Architecture
 
-- `scan` broadcasts an encrypted `InitiateDiscoveryPacket` and decrypts bootstrap `BeaconPacket` replies.
-- `pair` sends bootstrap `ClientHelloPacket`, parses bootstrap `ServerHelloPacket`, derives the X25519/thekogans session AES key, and sends bootstrap `PromoteConnectionPacket`.
-- One live run against `192.168.7.56` reached `ServerHelloPacket` and derived a session key; a later run could not reconnect because the peer disappeared from scan / stopped answering TCP.
-- Fixture `captures/windows-192.168.7.172-v31/flow_v31.pcap` decrypts 93/93 frames with the bootstrap key plus the v31 session key.
+```text
+Qt UI  <---- local control TCP ---->  CLI daemon/runtime
+                                         |
+                                         +-- Flow protocol library
+                                         +-- HID++ host switching
+                                         +-- persisted peer/device settings
+                                         +-- UDP/TCP Flow transport
+```
 
-Migration note:
+The daemon owns Flow transport, pairing, reconnect, and device switching. The UI talks to it through the local control socket. Clipboard ownership stays in the UI; the daemon transports clipboard packets and caches pending data for the UI to apply.
 
-- Upstream `thekogans` sources used by Logi Options are tracked in the
-  `Linux/third_party/thekogans/` submodules.
-- See [docs/THEKOGANS_MIGRATION.md](/mnt/Data/Projects/LogiOptionsLinux/Linux/docs/THEKOGANS_MIGRATION.md).
+## Control Protocol
 
-## Status
+The daemon exposes a local TCP control socket, `127.0.0.1:59900` by default.
 
-- [x] Windows binary analysis
-- [x] Protocol namespace mapping (70+ .proto files identified)
-- [x] Flow protocol structure identified
-- [x] Cloud endpoints discovered
-- [x] Protobuf descriptors extracted from agent binary (72 files)
-- [x] .proto files reconstructed (1,162 messages, 259 enums)
-- [ ] Implement HID++ protocol layer
-- [x] Implement initial Flow CLI crypto/KDF/decrypt tooling
-- [ ] Implement Flow engine
-- [ ] Build Qt5 UI
+- command verbs: `status`, `advertise`, `scan`, `switch`, `clipboard`, `unpair`, `disable`, `enable`, `reload-devices`
+- clipboard-specific flow:
+  - `clipboard <text>` or `clipboard --hex ...` sends local clipboard data through the active Flow session
+  - `clipboard --pull` fetches pending remote clipboard data cached by the daemon
+- status output includes session state and clipboard metadata (`clipboardPending`, `clipboardSeq`, `clipboardFormat`)
 
-## References
+See [docs/control-protocol.md](docs/control-protocol.md) for the current control API.
 
-- [Solaar](https://github.com/pwr-Solaar/Solaar) — existing HID++ implementation
-- [Reverse Engineering Notes](../ReverseEngineering/GUIDE.md)
-- [Proto Extraction Notes](../ReverseEngineering/docs/proto-extraction.md)
+## Release Checklist
+
+- [ ] `cmake --build cmake`
+- [ ] `ctest --test-dir cmake --output-on-failure`
+- [ ] verify README command examples against the current CLI
+- [ ] verify `third_party/thekogans` submodules are initialized
+- [ ] confirm no private captures / dumps / machine-specific files are included
+- [ ] confirm docs still match the current daemon/UI behavior
+
+## Notes
+
+- The current runtime uses OpenSSL `libcrypto`.
+- Upstream `thekogans` sources used by Logi Options+ are tracked in `third_party/thekogans/` and documented in [docs/THEKOGANS_MIGRATION.md](docs/THEKOGANS_MIGRATION.md).
+- Reverse-engineering references are intentionally kept outside this README; see [../ReverseEngineering/README.md](../ReverseEngineering/README.md).

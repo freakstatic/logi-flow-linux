@@ -242,6 +242,8 @@ std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength
 [[nodiscard]] bool parseClipboardUpdatePayload(const Bytes& payload, std::uint32_t* sequenceId,
                                                std::vector<std::string>* formats);
 [[nodiscard]] core::Result<ClipboardUpdatePayload> parseClipboardUpdatePayloadResult(const Bytes& payload);
+[[nodiscard]] bool parseGetFormatDataPayload(const Bytes& payload, std::uint32_t* sequenceId,
+                                             std::string* formatName);
 [[nodiscard]] bool parseFormatDataPayload(const Bytes& payload, std::uint32_t* sequenceId, std::string* formatName,
                                           Bytes* data);
 [[nodiscard]] core::Result<FormatDataPayload> parseFormatDataPayloadResult(const Bytes& payload);
@@ -393,6 +395,9 @@ std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength
 [[nodiscard]] Bytes makeClipboardUpdateFrame(const std::string& hostName, std::uint32_t sequenceId,
                                              const std::vector<std::string>& formatNames, const Bytes& sessionKeyId,
                                              const Bytes& sessionKey, std::string* error = nullptr);
+[[nodiscard]] Bytes makeGetFormatDataFrame(const std::string& hostName, std::uint32_t sequenceId,
+                                           const std::string& formatName, const Bytes& sessionKeyId,
+                                           const Bytes& sessionKey, std::string* error = nullptr);
 [[nodiscard]] Bytes makeFormatDataFrame(const std::string& hostName, std::uint32_t sequenceId,
                                         const std::string& formatName, const Bytes& data, const Bytes& sessionKeyId,
                                         const Bytes& sessionKey, std::string* error = nullptr);

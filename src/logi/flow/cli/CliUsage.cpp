@@ -19,6 +19,8 @@ void usage(std::ostream& out) {
            "PORT] [--control-bind ADDR] [--state-file PATH] [--no-reconnect]\n"
         << "  logi-flow-cli daemon [--flow-channel N] [serve-peer options...]  # serve-peer --forever "
            "--control-port 59900\n"
+        << "  logi-flow-cli clipboard [TEXT|--hex HEX|--pull] [--host ADDR] [--port 59900] "
+           "[--format NAME] [--seq N]\n"
         << "  logi-flow-cli control [--host ADDR] [--port 59900] status|advertise "
            "[--pair|after-remove]|scan|switch|clipboard|unpair|disable|enable [--debug]\n"
         << "  logi-flow-cli device show|add|remove [--path /dev/hidrawN|--index N|--all]\n"

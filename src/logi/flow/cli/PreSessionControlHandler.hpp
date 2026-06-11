@@ -1,6 +1,7 @@
 
 #pragma once
 
+#include "logi/flow/cli/ClipboardSyncState.hpp"
 #include "logi/flow/cli/ControlDispatcher.hpp"
 #include "logi/flow/cli/OutboundSessionState.hpp"
 #include "logi/flow/cli/PeerState.hpp"  // PersistedPeerState
@@ -45,6 +46,8 @@ struct PreSessionControlHandler {
     const std::string& localHostName;
     const Bytes& bootstrapKeyId;
     const Bytes& bootstrapKey;
+    const std::int64_t& initiateFlowRetryMs;
+    ClipboardSyncState& clipboardState;
 
     // --- output streams ---
     std::ostream& out;
@@ -52,6 +55,7 @@ struct PreSessionControlHandler {
 
     // --- callback supplied by the daemon runtime ---
     std::function<bool(const logi::flow::cli::PersistedPeerState&)> saveKnownPeerState;
+    std::function<void()> optimisticSwitchToPeerSlot;
 
     // Main entry point.  Accepts ONE pending control client,
     // dispatches through ControlDispatcher, handles the
