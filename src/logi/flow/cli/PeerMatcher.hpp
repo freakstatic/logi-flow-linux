@@ -19,9 +19,9 @@ namespace logi::flow::cli {
 // references at the top of the function.
 struct PeerMatcher {
     const logi::flow::cli::PersistedPeerState& peerState;
-    bool reconnectEnabled;
-    bool savedPeerPresenceEnabled;
-    bool savedPeerReconnectEnabled;
+    const bool& reconnectEnabled;
+    const bool& savedPeerPresenceEnabled;
+    const bool& savedPeerReconnectEnabled;
 
     // True when `discoveredChannel` is the saved peer's flow
     // channel, with tolerance for the 0-based vs 1-based

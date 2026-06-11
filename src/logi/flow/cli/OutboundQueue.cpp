@@ -9,6 +9,8 @@ namespace logi::flow::cli {
 
 void OutboundQueue::queueSavedPeerOutbound(const std::string& address, const std::optional<std::uint32_t>& channel,
                                            const std::string& hostName, const char* source) {
+    if (outboundSessionActive)
+        return;
     if (queuedSavedPeerOutbound || !pendingOutboundPeer.empty())
         return;
     if (!matcher.reconnectLooksLikeSavedPeer(address, channel, hostName))

@@ -14,9 +14,11 @@ namespace logi::flow::cli {
 using logi::flow::lib::flowSlotFromLocalChannel;
 using logi::flow::lib::readU32BeAt;
 
-HIDHostSwitcher::HIDHostSwitcher(const logi::flow::cli::PersistedPeerState& peerState, std::ostream& out,
+HIDHostSwitcher::HIDHostSwitcher(const logi::flow::cli::PersistedPeerState& peerState,
+                                 const logi::flow::cli::DaemonSettings& daemonSettings, std::ostream& out,
                                  int perDeviceTimeoutMs, int dedupeMs)
     : peerState(peerState),
+      daemonSettings(daemonSettings),
       out(out),
       perDeviceTimeoutMs(perDeviceTimeoutMs),
       dedupeMs(dedupeMs),
@@ -44,12 +46,38 @@ void HIDHostSwitcher::switchLocalHidFromSetCurrentHost(const std::string& innerP
         return;
     }
     const std::uint32_t remoteFlowChannel = readU32BeAt(innerPayload, 0);
+    switchLocalHidToFlowChannel(remoteFlowChannel, prefix, switchToPeerSlot);
+}
+
+void HIDHostSwitcher::switchLocalHidToFlowChannel(std::uint32_t remoteFlowChannel, const char* prefix,
+                                                  bool switchToPeerSlot) {
+    queueAsyncHidSwitch(remoteFlowChannel, prefix, switchToPeerSlot);
+}
+
+void HIDHostSwitcher::resetDedupState() {
+    lastHidSwitchTarget.reset();
+    lastHidSwitchAt = logi::flow::cli::Clock::now() - std::chrono::milliseconds(dedupeMs);
+}
+
+std::vector<std::string> HIDHostSwitcher::preferredDevicePaths() const {
+    std::vector<std::string> paths;
+    if (daemonSettings.keyboardDevice.has_value() && !daemonSettings.keyboardDevice->path.empty())
+        paths.push_back(daemonSettings.keyboardDevice->path);
+    if (daemonSettings.flowDevice.has_value() && !daemonSettings.flowDevice->path.empty()) {
+        const std::string& flowPath = daemonSettings.flowDevice->path;
+        if (std::find(paths.begin(), paths.end(), flowPath) == paths.end())
+            paths.push_back(flowPath);
+    }
+    return paths;
+}
+
+void HIDHostSwitcher::queueAsyncHidSwitch(std::uint32_t remoteFlowChannel, const char* prefix, bool switchToPeerSlot) {
     const std::uint32_t hidHostIndex = hidHostIndexForSetCurrentHost(remoteFlowChannel, switchToPeerSlot);
     const std::uint32_t easySwitchChannel = hidHostIndex;
     const auto now = logi::flow::cli::Clock::now();
     if (lastHidSwitchTarget && *lastHidSwitchTarget == hidHostIndex &&
         logi::flow::cli::elapsedMs(lastHidSwitchAt) < dedupeMs) {
-        out << prefix << " SetCurrentHost targetFlowChannel=" << remoteFlowChannel
+        out << (prefix ? prefix : "peer") << " SetCurrentHost targetFlowChannel=" << remoteFlowChannel
             << " -> hidHostValue=" << hidHostIndex << " easySwitchChannel=" << easySwitchChannel
             << " skipped duplicate HID ChangeHost\n";
         return;
@@ -63,19 +91,23 @@ void HIDHostSwitcher::switchLocalHidFromSetCurrentHost(const std::string& innerP
     out.flush();
     const int timeoutMs = perDeviceTimeoutMs;
     auto logState = asyncLog;
-    std::thread([hidHostIndex, easySwitchChannel, remoteFlowChannel, prefixText, timeoutMs, logState]() {
-        std::vector<std::string> paths;
-        std::vector<std::string> receiverFallback;
-        for (const auto& device : logi::flow::cli::enumerateHidrawDevices()) {
-            if (!device.isLogitech)
-                continue;
-            if (logi::flow::cli::containsCi(device.hidName, "Receiver"))
-                receiverFallback.push_back(device.path);
-            else
-                paths.push_back(device.path);
+    const std::vector<std::string> configuredPaths = preferredDevicePaths();
+    std::thread([hidHostIndex, easySwitchChannel, remoteFlowChannel, prefixText, timeoutMs, logState,
+                 configuredPaths]() {
+        std::vector<std::string> paths = configuredPaths;
+        if (paths.empty()) {
+            std::vector<std::string> receiverFallback;
+            for (const auto& device : logi::flow::cli::enumerateHidrawDevices()) {
+                if (!device.isLogitech)
+                    continue;
+                if (logi::flow::cli::containsCi(device.hidName, "Receiver"))
+                    receiverFallback.push_back(device.path);
+                else
+                    paths.push_back(device.path);
+            }
+            if (paths.empty())
+                paths = receiverFallback;
         }
-        if (paths.empty())
-            paths = receiverFallback;
         if (paths.empty()) {
             std::lock_guard<std::mutex> lock(logState->mutex);
             logState->out << prefixText << " async HID ChangeHost targetFlowChannel=" << remoteFlowChannel

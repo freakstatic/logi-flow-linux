@@ -99,7 +99,7 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
 
     cfg.manualAdvertise = hasArg(args, "--manual-advertise");
     cfg.noReconnect = hasArg(args, "--no-reconnect");
-    cfg.reconnectEnabled = !cfg.manualAdvertise && !cfg.noReconnect && cfg.peerState.valid;
+    cfg.reconnectEnabled = !cfg.noReconnect && cfg.peerState.valid;
     cfg.savedPeerPresenceEnabled = cfg.reconnectEnabled;
     cfg.savedPeerReconnectEnabled = cfg.reconnectEnabled;
 

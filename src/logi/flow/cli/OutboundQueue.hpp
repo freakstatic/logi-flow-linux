@@ -25,6 +25,7 @@ struct OutboundQueue {
     AdvertisingState& adState;
     PeerMatcher& matcher;
     logi::flow::cli::PersistedPeerState& peerState;
+    const bool& outboundSessionActive;
     const std::string& peerAddress;  // CLI --peer
     const std::string& removeGuardFile;
     std::string& pendingOutboundPeer;       // output: address queued

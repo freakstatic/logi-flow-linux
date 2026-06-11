@@ -39,10 +39,11 @@ void SessionControlHandler::process() {
                     std::string hidIndexValue = logi::flow::cli::tokenValue(tokens, "hid-index");
                     std::string hidTimeoutValue = logi::flow::cli::tokenValue(tokens, "hid-timeout-ms");
                     std::uint32_t direction = 0;
+                    const bool adaptiveRetry = countValue.empty();
                     auto posParsed =
                         posValue.empty() ? std::optional<double>(0.55) : logi::flow::cli::parseDouble(posValue);
                     auto countParsed =
-                        countValue.empty() ? std::optional<int>(4) : logi::flow::cli::parseInt(countValue);
+                        countValue.empty() ? std::optional<int>(1) : logi::flow::cli::parseInt(countValue);
                     auto hidIndexParsed = logi::flow::cli::parseInt(hidIndexValue);
                     auto hidTimeoutParsed = hidTimeoutValue.empty() ? std::optional<int>(int(kFlowSocketReadMs))
                                                                     : logi::flow::cli::parseInt(hidTimeoutValue);
@@ -57,8 +58,10 @@ void SessionControlHandler::process() {
                     if (!hidTimeoutParsed || *hidTimeoutParsed <= 0)
                         return Bytes("error invalid hid-timeout-ms\n");
                     std::string message;
-                    bool sent = sendInitiateFlowCommand(direction, float(*posParsed), *countParsed, &message);
-                    out << "control " << message << "; waiting for peer SetCurrentHost\n";
+                    bool sent = sendInitiateFlowCommand(direction, float(*posParsed), *countParsed, adaptiveRetry,
+                                                        &message);
+                    out << "control " << message
+                        << "; queued optimistic local HID switch; awaiting peer SetCurrentHost confirmation\n";
                     if (!sent)
                         return Bytes("error " + message + "\n");
                     return Bytes("ok switch requested direction=" + std::to_string(direction) +

@@ -3,6 +3,7 @@
 
 #include "logi/flow/lib/MarconiCrypto.hpp"
 
+#include <optional>
 #include <cstdint>
 #include <string>
 
@@ -13,6 +14,13 @@ namespace logi::flow::cli {
 // commands can operate on a session initiated by the daemon before Windows
 // reconnects inbound.
 struct OutboundSessionState {
+    struct PendingSwitchRequest {
+        std::uint32_t direction = 0;
+        float position = 0.55f;
+        int count = 1;
+        bool adaptiveRetry = false;
+    };
+
     bool active = false;
     bool switchReady = false;
     bool lastReady = false;
@@ -27,6 +35,7 @@ struct OutboundSessionState {
     Bytes sessionKeyId;
     Bytes sessionKey;
     int sockFd = -1;
+    std::optional<PendingSwitchRequest> pendingSwitchRequest;
 
     void clear() {
         // Preserve lastReady/lastPaired; callers use those result flags after
@@ -41,6 +50,7 @@ struct OutboundSessionState {
         sessionKeyId.clear();
         sessionKey.clear();
         sockFd = -1;
+        pendingSwitchRequest.reset();
     }
 };
 

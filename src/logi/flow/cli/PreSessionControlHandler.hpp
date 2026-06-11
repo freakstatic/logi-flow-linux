@@ -2,6 +2,7 @@
 #pragma once
 
 #include "logi/flow/cli/ControlDispatcher.hpp"
+#include "logi/flow/cli/OutboundSessionState.hpp"
 #include "logi/flow/cli/PeerState.hpp"  // PersistedPeerState
 
 #include <cstdint>
@@ -31,6 +32,7 @@ struct PreSessionControlHandler {
     bool& outPeerChannelKnown;
     std::uint32_t& outPeerChannelSt;
     std::uint32_t& outLastSettingsCounterSt;
+    std::optional<logi::flow::cli::OutboundSessionState::PendingSwitchRequest>& outPendingSwitchRequest;
 
     // --- long-lived refs ---
     logi::flow::cli::PersistedPeerState& peerState;

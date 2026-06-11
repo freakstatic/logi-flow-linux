@@ -50,7 +50,7 @@ struct SessionControlHandler {
 
     // --- callbacks supplied by the daemon runtime ---
     std::function<bool(const logi::flow::cli::PersistedPeerState&)> saveKnownPeerState;
-    std::function<bool(std::uint32_t, float, int, std::string*)> sendInitiateFlowCommand;
+    std::function<bool(std::uint32_t, float, int, bool, std::string*)> sendInitiateFlowCommand;
 
     // Main entry point.  Loops accepting and dispatching pending
     // control clients until no more are pending.  No-op if

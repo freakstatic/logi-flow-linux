@@ -158,7 +158,7 @@ int commandControl(const Args& args, std::ostream& out, std::ostream& err) {
         std::string hidTimeoutValue = argValue(args, "--hid-timeout-ms");
         std::uint32_t direction = 0;
         auto pos = posValue.empty() ? std::optional<double>(0.55) : parseDouble(posValue);
-        auto count = countValue.empty() ? std::optional<int>(4) : parseInt(countValue);
+        auto count = countValue.empty() ? std::optional<int>(1) : parseInt(countValue);
         auto hidIndex = parseInt(hidIndexValue);
         auto hidTimeout = parseInt(hidTimeoutValue);
         if (directionValue.empty() || !parseDirectionValue(directionValue, &direction)) {
@@ -181,8 +181,9 @@ int commandControl(const Args& args, std::ostream& out, std::ostream& err) {
             err << "invalid --hid-timeout-ms\n";
             return 2;
         }
-        request = "switch direction=" + std::to_string(direction) + " pos=" + fmtFloat(*pos, 6) +
-                  " count=" + std::to_string(*count);
+        request = "switch direction=" + std::to_string(direction) + " pos=" + fmtFloat(*pos, 6);
+        if (!countValue.empty())
+            request += " count=" + std::to_string(*count);
         if (hasArg(args, "--no-hid") || hasArg(args, "--flow-only"))
             request += " no-hid";
         if (!hidIndexValue.empty())

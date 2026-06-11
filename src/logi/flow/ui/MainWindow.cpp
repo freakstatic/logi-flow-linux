@@ -292,7 +292,7 @@ void MainWindow::onEdgeTriggered(int direction, double pos) {
 
     // Let the daemon use the known peerChannel/Easy-Switch mapping instead of
     // hardcoding a HID channel here. Flow channel = Easy-Switch host index + 1.
-    QString cmd = QString("switch direction=%1 pos=%2 count=4\n").arg(direction).arg(pos, 0, 'f', 6);
+    QString cmd = QString("switch direction=%1 pos=%2\n").arg(direction).arg(pos, 0, 'f', 6);
 
     sendControlCommand(cmd);
     m_waitingForSwitchAck = true;

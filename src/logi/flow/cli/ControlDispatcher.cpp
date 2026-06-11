@@ -91,8 +91,7 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
         adState.pairOutboundAttempted = false;
         adState.pingedBeaconSources.clear();
         adState.clearRemovePendingGuard("explicit advertise", daemonStart, removeGuardFile, out);
-        const bool pairInsteadOfSavedReconnect =
-            forcePair || forcePostRemove || (peerState.valid && (manualAdvertise || noReconnect));
+        const bool pairInsteadOfSavedReconnect = forcePair || forcePostRemove || (peerState.valid && noReconnect);
         if (pairInsteadOfSavedReconnect) {
             if (peerState.valid) {
                 out << (forcePair ? "forcing" : "starting") << " pairing advertise; clearing saved peer "
@@ -135,7 +134,7 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
             adState.pairAdvertiseAfterRemove = false;
             adState.pairAdvertiseDiscoveryOnlyUntilMs = 0;
             savedPeerPresenceEnabled = true;
-            savedPeerReconnectEnabled = !manualAdvertise && !noReconnect;
+            savedPeerReconnectEnabled = !noReconnect;
             advertisePeerAddress.clear();
             if (savedPeerReconnectEnabled && !peerState.peerAddress.empty() && pendingOutboundPeer.empty()) {
                 pendingOutboundPeer = peerState.peerAddress;

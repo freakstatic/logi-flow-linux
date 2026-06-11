@@ -85,7 +85,6 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
     auto& pendingOutboundPeer = ctx.pendingOutboundPeer;
     auto& error = ctx.error;
     const auto& runForever = ctx.runForever;
-    const auto& manualAdvertise = ctx.manualAdvertise;
     const auto& noReconnect = ctx.noReconnect;
     const auto& localHostName = ctx.localHostName;
     const auto& stateFile = ctx.stateFile;
@@ -145,15 +144,85 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
     bool outSentPostRemoveHeartbeatOwner = false;
     bool outSentPostRemoveInitiateFlow = false;
     bool outSawRemoveFromFlow = false;
+    bool outReturnToMainLoop = false;
     const bool outPairingAfterRemove = adState.pairingAdvertiseActive(daemonStart) && adState.pairAdvertiseAfterRemove;
     if (outPairingAfterRemove)
         postRemovePairingSessionActive = true;
     Bytes outLastHandledSettingsPayload;
+    bool pendingOutboundInitiateFlow = false;
+    struct PendingOutboundSwitchRetry {
+        std::uint32_t direction = 0;
+        float position = 0.55f;
+        logi::flow::cli::Clock::time_point dueAt{};
+    };
+    std::optional<PendingOutboundSwitchRetry> pendingOutboundSwitchRetry;
+    auto sendOutboundInitiateFlowFrame = [&](std::uint32_t direction, float position, const char* errorPrefix) {
+        std::string switchError;
+        Bytes frame = makeInitiateFlowDeviceDataFrame(localFlowSlot(), direction, position, bootstrapKeyId,
+                                                      bootstrapKey, outboundSession.sessionKeyId,
+                                                      outboundSession.sessionKey, &switchError);
+        if (frame.empty()) {
+            err << errorPrefix << " build/encrypt failed: " << switchError << "\n";
+            return false;
+        }
+        if (writeAll(outSockFd, frame) <= 0) {
+            err << errorPrefix << " write failed\n";
+            return false;
+        }
+        return true;
+    };
+
+    auto flushPendingSwitchIfReady = [&]() {
+        if (!outboundSession.switchReady || !outboundSession.pendingSwitchRequest.has_value())
+            return;
+        const auto request = outboundSession.pendingSwitchRequest.value();
+        pendingOutboundSwitchRetry.reset();
+        pendingOutboundInitiateFlow = false;
+        bool optimisticSwitchQueued = false;
+        for (int i = 0; i < request.count; ++i) {
+            const char* errorPrefix = (i == 0) ? "queued outbound InitiateFlow" : "queued outbound InitiateFlow retry";
+            if (!sendOutboundInitiateFlowFrame(request.direction, request.position, errorPrefix))
+                return;
+            if (!optimisticSwitchQueued && outboundSession.peerChannelKnown) {
+                hidSwitcher.switchLocalHidToFlowChannel(outboundSession.peerChannel, "outbound local optimistic", true);
+                optimisticSwitchQueued = true;
+            }
+            if (request.adaptiveRetry)
+                break;
+        }
+        pendingOutboundInitiateFlow = true;
+        if (request.adaptiveRetry) {
+            pendingOutboundSwitchRetry = PendingOutboundSwitchRetry{
+                .direction = request.direction,
+                .position = request.position,
+                .dueAt = Clock::now() + std::chrono::milliseconds(ctx.initiateFlowRetryMs)};
+        }
+        out << "flushed queued outbound InitiateFlowPacket direction=" << request.direction
+            << " pos=" << request.position << " count=" << request.count
+            << (request.adaptiveRetry ? " adaptive-retry=1" : "") << "\n";
+        outboundSession.pendingSwitchRequest.reset();
+    };
 
     auto outHeartbeatTime = Clock::now();
-    while (outConnected && (runForever || elapsedMs(outStart) < ctx.outboundHandshakeTimeoutMs)) {
+    while (outConnected && !outReturnToMainLoop && (runForever || elapsedMs(outStart) < ctx.outboundHandshakeTimeoutMs)) {
         preSessionControl.process();
-        if (!fdReadable(outSockFd, int(ctx.flowSocketReadMs))) {
+        flushPendingSwitchIfReady();
+        int flowWaitMs = int(ctx.flowSocketReadMs);
+        if (pendingOutboundSwitchRetry.has_value()) {
+            const auto remaining =
+                std::chrono::duration_cast<std::chrono::milliseconds>(pendingOutboundSwitchRetry->dueAt - Clock::now())
+                    .count();
+            flowWaitMs = std::max(0, std::min(flowWaitMs, int(remaining)));
+        }
+        if (!fdReadable(outSockFd, flowWaitMs)) {
+            if (pendingOutboundSwitchRetry.has_value() && Clock::now() >= pendingOutboundSwitchRetry->dueAt &&
+                pendingOutboundInitiateFlow) {
+                const auto retry = pendingOutboundSwitchRetry.value();
+                if (sendOutboundInitiateFlowFrame(retry.direction, retry.position, "adaptive outbound InitiateFlow retry"))
+                    out << "sent adaptive outbound InitiateFlow retry direction=" << retry.direction
+                        << " pos=" << retry.position << "\n";
+                pendingOutboundSwitchRetry.reset();
+            }
             if (adState.advertisingActive(daemonStart))
                 presence.broadcast();
             if (udpReadable())
@@ -299,7 +368,7 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                                 updated.enabled = peerState.enabled;
                                 if (saveKnownPeerState(updated)) {
                                     peerState = updated;
-                                    reconnectEnabled = !manualAdvertise && !noReconnect;
+                                    reconnectEnabled = !noReconnect;
                                     savedPeerPresenceEnabled = true;
                                     savedPeerReconnectEnabled = outSavedReconnect ? !noReconnect : false;
                                     out << "saved outbound paired peer " << outboundSession.peerHostName << "@"
@@ -410,6 +479,17 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                             if (outSavedReconnect) {
                                 out << "saved-peer reconnect received SettingsPacket; not sending pairing Settings "
                                        "reply\n";
+                                if (!outSentSavedReconnectOwner) {
+                                    const Bytes globalFrame = makeGlobalSetOwnerFrame(
+                                        localHostName, outboundSession.sessionKeyId, outboundSession.sessionKey, &error);
+                                    if (!globalFrame.empty() && writeAll(outSockFd, globalFrame) > 0) {
+                                        outSentSavedReconnectOwner = true;
+                                        out << "sent outbound GlobalData(SetOwnerPacket self) x1 after saved-reconnect "
+                                               "Settings\n";
+                                    } else {
+                                        err << "saved-reconnect SetOwnerPacket send failed: " << error << "\n";
+                                    }
+                                }
                                 continue;
                             }
 
@@ -423,9 +503,9 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                             } else if (outPairingAfterRemove && settingsPlan.peerRowConfirmed &&
                                        !settingsPlan.duplicateLocalRows) {
                                 outPairingSettingsComplete = true;
-                                reconnectEnabled = !manualAdvertise && !noReconnect;
+                                reconnectEnabled = !noReconnect;
                                 savedPeerPresenceEnabled = true;
-                                savedPeerReconnectEnabled = false;
+                                savedPeerReconnectEnabled = !noReconnect;
                                 outboundSession.lastSettingsCounter = outLastSettingsCounter;
                                 if (peerState.valid) {
                                     peerState.settingsCounter = outLastSettingsCounter;
@@ -437,7 +517,8 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                                 outboundSession.peerChannel = outPeerChannel;
                                 outboundSession.sockFd = outSockFd;
                                 out << "outbound post-remove Settings finalized by peer; accepted without Settings "
-                                       "echo; keeping session open\n";
+                                       "echo; returning to main loop\n";
+                                outReturnToMainLoop = true;
                             } else if (outSettingsReplyCount < (outPairingAfterRemove ? 2 : 1)) {
                                 std::uint32_t responseCounter = outLastSettingsCounter;
                                 std::string errStr;
@@ -471,15 +552,17 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                                 out << "sent outbound DeviceData(SettingsPacket) x1 counter=" << responseCounter
                                     << "\n";
                                 outPairingSettingsComplete = true;
-                                reconnectEnabled = !manualAdvertise && !noReconnect;
+                                reconnectEnabled = !noReconnect;
                                 savedPeerPresenceEnabled = true;
-                                savedPeerReconnectEnabled = false;
+                                savedPeerReconnectEnabled = !noReconnect;
                                 if (settingsPlan.peerRowConfirmed && !settingsPlan.duplicateLocalRows)
                                     out << "outbound Settings finalized paired rows; waiting for peer "
                                            "owner/heartbeat or close\n";
                                 else
                                     out << "outbound Settings reply accepted as pairing completion candidate\n";
                                 out << "outbound Settings reply sent; waiting for peer SetCurrentHost/owner\n";
+                                out << "outbound pairing phase complete; returning to main loop\n";
+                                outReturnToMainLoop = true;
                             }
                             // Do not initiate a Flow switch as part of pairing. Captured Windows pairing
                         } else if (innerClass == "InitiateFlowPacket") {
@@ -495,6 +578,8 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                                 out << "sent outbound DeviceData(SetCurrentHost) x1\n";
                             }
                         } else if (innerClass == "SetCurrentHostPacket") {
+                            pendingOutboundInitiateFlow = false;
+                            pendingOutboundSwitchRetry.reset();
                             if (innerPayload.size() >= 4) {
                                 peerFlow.ackTarget = readU32BeAt(innerPayload, 0);
                                 peerFlow.ackSeen = true;
@@ -506,6 +591,7 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                             // this receiver to follow the peer Easy-Switch slot, not to snap
                             // back to the local saved slot.
                             hidSwitcher.switchLocalHidFromSetCurrentHost(innerPayload, "outbound peer", true);
+                            hidSwitcher.resetDedupState();
                         }
                     } else {
                         err << "failed to decrypt outbound DeviceData inner: " << error << "\n";
@@ -528,6 +614,14 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                             }
                             outboundSession.switchReady = true;
                             out << "received outbound GlobalData(SetOwnerPacket) confirmation\n";
+                            if (outSavedReconnect) {
+                                savedPeerReconnectEnabled = false;
+                                out << "outbound saved-peer session reached ready state; keeping session open\n";
+                                flushPendingSwitchIfReady();
+                            } else if (outPairingSettingsComplete) {
+                                out << "outbound session reached ready state; returning to main loop\n";
+                                outReturnToMainLoop = true;
+                            }
                         }
                     } else {
                         out << "outbound GlobalData parse failed\n";
@@ -555,6 +649,14 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                         outboundSession.peerChannelKnown = true;
                         outboundSession.peerChannel = outPeerChannel;
                         outboundSession.sockFd = outSockFd;
+                        if (outSavedReconnect) {
+                            savedPeerReconnectEnabled = false;
+                            out << "outbound saved-peer session reached ready state via heartbeat; keeping session open\n";
+                            flushPendingSwitchIfReady();
+                        } else if (outPairingSettingsComplete) {
+                            out << "outbound session reached ready state via heartbeat; returning to main loop\n";
+                            outReturnToMainLoop = true;
+                        }
                     } else {
                         err << "outbound HeartbeatPacket echo failed: " << error << "\n";
                     }

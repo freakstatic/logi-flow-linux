@@ -59,6 +59,7 @@ struct OutboundHandshakeContext {
     // --- timeout policy ---
     std::int64_t outboundTcpConnectMs = 3000;
     std::int64_t flowSocketReadMs = 1000;
+    std::int64_t initiateFlowRetryMs = 75;
     std::int64_t outboundHandshakeTimeoutMs = 15000;
     std::int64_t outboundUdpPollMs = 10;
     std::int64_t pairAfterRemoveTimeoutMs = 30000;

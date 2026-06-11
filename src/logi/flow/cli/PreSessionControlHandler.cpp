@@ -16,7 +16,6 @@
 namespace logi::flow::cli {
 
 using logi::flow::lib::flowSlotFromLocalChannel;
-using logi::flow::lib::makeInitiateFlowDeviceDataFrame;
 
 namespace {
 // Daemon-local timeout (ms) used only by PreSessionControlHandler.
@@ -41,9 +40,10 @@ void PreSessionControlHandler::process() {
                 std::string posValue = logi::flow::cli::tokenValue(tokens, "pos");
                 std::string countValue = logi::flow::cli::tokenValue(tokens, "count");
                 std::uint32_t direction = 0;
+                const bool adaptiveRetry = countValue.empty();
                 auto posParsed =
                     posValue.empty() ? std::optional<double>(0.55) : logi::flow::cli::parseDouble(posValue);
-                auto countParsed = countValue.empty() ? std::optional<int>(4) : logi::flow::cli::parseInt(countValue);
+                auto countParsed = countValue.empty() ? std::optional<int>(1) : logi::flow::cli::parseInt(countValue);
                 if (directionValue.empty() || !logi::flow::cli::parseDirectionValue(directionValue, &direction))
                     return Bytes("error invalid direction; use 0|1|forward|reverse|left|right\n");
                 if (!posParsed || *posParsed < 0.0 || *posParsed > 1.0)
@@ -52,26 +52,32 @@ void PreSessionControlHandler::process() {
                     return Bytes("error invalid count; use 1..10\n");
                 if (outSessionSockFd < 0 || outSessionKeyId.empty() || outSessionKey.empty())
                     return Bytes("error no active Flow session\n");
-                if (!outSwitchReady)
-                    return Bytes("error Flow session not ready yet; wait for peer owner/heartbeat\n");
                 int count = std::clamp(*countParsed, 1, 10);
-                std::string error2;
-                for (int i = 0; i < count; ++i) {
-                    Bytes frame = makeInitiateFlowDeviceDataFrame(
-                        flowSlotFromLocalChannel(std::uint32_t(localChannel)), direction, float(*posParsed),
-                        bootstrapKeyId, bootstrapKey, outSessionKeyId, outSessionKey, &error2);
-                    if (frame.empty())
-                        return Bytes("error InitiateFlow build/encrypt: " + error2 + "\n");
-                    if (logi::flow::cli::writeAll(outSessionSockFd, frame) <= 0)
-                        return Bytes("error InitiateFlow write failed\n");
+                if (!outSwitchReady) {
+                    OutboundSessionState::PendingSwitchRequest request;
+                    request.direction = direction;
+                    request.position = float(posParsed.value());
+                    request.count = count;
+                    request.adaptiveRetry = adaptiveRetry;
+                    outPendingSwitchRequest = request;
+                    out << "control queued InitiateFlowPacket direction=" << std::to_string(direction)
+                        << " pos=" << logi::flow::cli::fmtFloat(posParsed.value()) << " count=" << std::to_string(count)
+                        << " until outbound session is ready\n";
+                    return Bytes("ok switch queued; waiting for peer owner/heartbeat\n");
                 }
-                std::string msg = "sent InitiateFlowPacket direction=" + std::to_string(direction) +
-                                  " pos=" + logi::flow::cli::fmtFloat(*posParsed) + " count=" + std::to_string(count) +
-                                  " channel=" +
-                                      std::to_string(flowSlotFromLocalChannel(std::uint32_t(localChannel)));
-                out << "control " << msg << "; waiting for peer SetCurrentHost\n";
-                return Bytes("ok switch requested direction=" + std::to_string(direction) + " pos=" +
-                             logi::flow::cli::fmtFloat(*posParsed) + " count=" + std::to_string(count) + "\n");
+                OutboundSessionState::PendingSwitchRequest request;
+                request.direction = direction;
+                request.position = float(posParsed.value());
+                request.count = count;
+                request.adaptiveRetry = adaptiveRetry;
+                outPendingSwitchRequest = request;
+                std::string msg = "queued InitiateFlowPacket direction=" + std::to_string(direction) +
+                                  " pos=" + logi::flow::cli::fmtFloat(posParsed.value()) + " count=" +
+                                  std::to_string(count) +
+                                  " channel=" + std::to_string(flowSlotFromLocalChannel(std::uint32_t(localChannel)));
+                out << "control " << msg << "\n";
+                return Bytes("ok switch queued direction=" + std::to_string(direction) + " pos=" +
+                             logi::flow::cli::fmtFloat(posParsed.value()) + " count=" + std::to_string(count) + "\n");
             });
         std::string replyStr(reply.begin(), reply.end());
         if (logi::flow::cli::startsWith(replyStr, "defer:unpair"))

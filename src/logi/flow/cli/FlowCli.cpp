@@ -145,7 +145,8 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
     constexpr std::int64_t kOutboundTcpConnectMs = 3000;          // TCP connect timeout to peer
     constexpr std::int64_t kUdpDrainPollMs = 50;                  // drainDiscovery UDP poll
     constexpr std::int64_t kFlowSocketReadMs = 1000;              // main flow-tunnel read poll
-    constexpr std::int64_t kHidAsyncChangeHostTimeoutMs = 350;    // async HID ChangeHost per-device timeout
+    constexpr std::int64_t kHidAsyncChangeHostTimeoutMs = 150;    // async HID ChangeHost per-device timeout
+    constexpr std::int64_t kInitiateFlowRetryMs = 75;             // retry one local InitiateFlow if peer ack lags
     constexpr std::int64_t kOutboundHandshakeTimeoutMs =
         15000;                                          // max time to complete the outbound handshake before giving up
     constexpr std::int64_t kOutboundUdpPollMs = 10;     // quick UDP drain in the outbound-socket inner loop
@@ -233,12 +234,14 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .daemonStart = daemonStart,
         .out = out,
         .saveKnownPeerState = [&](const logi::flow::cli::PersistedPeerState& s) { return saveKnownPeerState(s); }};
+    OutboundSessionState outboundSession;
     // Decides when to queue a TCP outbound handshake (saved-peer
     // reconnect or pairing cycle) based on the current session
     // state.  See OutboundQueue.hpp.
     OutboundQueue outQueue{.adState = adState,
                            .matcher = matcher,
                            .peerState = peerState,
+                           .outboundSessionActive = outboundSession.active,
                            .peerAddress = peerAddress,
                            .removeGuardFile = removeGuardFile,
                            .pendingOutboundPeer = pendingOutboundPeer,
@@ -253,7 +256,8 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
     // Bridges inbound "SetCurrentHost" frames from the peer to the
     // local HID++ ChangeHost call.  Owns the dedup state and the
     // per-device worker-thread spawn.  See HIDHostSwitcher.hpp.
-    HIDHostSwitcher hidSwitcher{peerState, out, int(kHidAsyncChangeHostTimeoutMs), int(kHidSwitchDedupeMs)};
+    HIDHostSwitcher hidSwitcher{peerState, cfg.daemonSettings, out, int(kHidAsyncChangeHostTimeoutMs),
+                                int(kHidSwitchDedupeMs)};
     // Drains both UDP discovery ports and dispatches discovery/beacon/ping events.
     DiscoveryProcessor discovery{
         .udpFd = udpFd.get(),
@@ -323,8 +327,6 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .handleDeviceSettings =
             [&](const Args& tokens) { return handleDeviceSettingsCommand(tokens, reloadRuntimeDeviceSettings, out, err); }};
 
-    OutboundSessionState outboundSession;
-
     // Dispatches control requests accepted before an inbound session exists.
     PreSessionControlHandler preSessionControl{
         .controlFd = controlFd.get(),
@@ -339,6 +341,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .outPeerChannelKnown = outboundSession.peerChannelKnown,
         .outPeerChannelSt = outboundSession.peerChannel,
         .outLastSettingsCounterSt = outboundSession.lastSettingsCounter,
+        .outPendingSwitchRequest = outboundSession.pendingSwitchRequest,
         .peerState = peerState,
         .dispatcher = dispatcher,
         .localChannel = localChannel,
@@ -383,6 +386,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .daemonStart = daemonStart,
         .outboundTcpConnectMs = kOutboundTcpConnectMs,
         .flowSocketReadMs = kFlowSocketReadMs,
+        .initiateFlowRetryMs = kInitiateFlowRetryMs,
         .outboundHandshakeTimeoutMs = kOutboundHandshakeTimeoutMs,
         .outboundUdpPollMs = kOutboundUdpPollMs,
         .pairAfterRemoveTimeoutMs = kPairAfterRemoveTimeoutMs,
@@ -397,24 +401,15 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         std::string peerIp;
         std::uint16_t peerPort = 0;
         while ((runForever || elapsedMs(loopStart) < timeoutMs) && acceptedSock < 0) {
-            if (adState.advertisingActive(daemonStart))
-                presence.broadcast();
-            if ((udpFd && fdReadable(udpFd.get(), int(kUdpDrainPollMs))) ||
-                (udpPeerFd && fdReadable(udpPeerFd.get(), int(kUdpDrainPollMs))))
-                discovery.drain();
-            preSessionControl.process();
             if (!pendingOutboundPeer.empty()) {
                 std::string target = pendingOutboundPeer;
                 pendingOutboundPeer.clear();
                 bool wasPairingAttempt = adState.pairingAdvertiseActive(daemonStart);
-                bool wasSavedReconnect = peerState.valid && !target.empty() && target == peerState.peerAddress;
                 if (wasPairingAttempt)
                     adState.pairOutboundAttempted = true;
                 lastSavedPeerOutboundMs = elapsedMs(daemonStart);
                 outboundHandshake.run(target);
                 queuedSavedPeerOutbound = false;
-                if (wasSavedReconnect && manualAdvertise)
-                    savedPeerReconnectEnabled = false;
                 if (wasPairingAttempt) {
                     adState.pairAdvertise = false;
                     adState.pairAdvertiseAfterRemove = false;
@@ -423,17 +418,33 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                     advertisePeerAddress.clear();
                     pendingOutboundPeer.clear();
                     if (outboundSession.lastReady) {
-                        reconnectEnabled = !manualAdvertise && !noReconnect;
+                        reconnectEnabled = !noReconnect;
                         savedPeerPresenceEnabled = true;
-                        savedPeerReconnectEnabled = false;
-                        out << "pairing outbound reached owner/heartbeat; stopped advertising; waiting for peer "
-                               "inbound reconnect\n";
+                        savedPeerReconnectEnabled = !noReconnect;
+                        if (!noReconnect && peerState.valid && !peerState.peerAddress.empty()) {
+                            pendingOutboundPeer = peerState.peerAddress;
+                            queuedSavedPeerOutbound = true;
+                            out << "pairing outbound reached owner/heartbeat; stopped advertising; queued immediate "
+                                   "saved-peer reconnect to "
+                                << peerState.peerAddress << "\n";
+                        } else {
+                            out << "pairing outbound reached owner/heartbeat; stopped advertising; waiting for peer "
+                                   "inbound reconnect\n";
+                        }
                     } else if (outboundSession.lastPaired) {
-                        reconnectEnabled = !manualAdvertise && !noReconnect;
+                        reconnectEnabled = !noReconnect;
                         savedPeerPresenceEnabled = true;
-                        savedPeerReconnectEnabled = false;
-                        out << "pairing outbound finalized Settings; kept paired state and stopped advertising; "
-                               "waiting for peer inbound reconnect\n";
+                        savedPeerReconnectEnabled = !noReconnect;
+                        if (!noReconnect && peerState.valid && !peerState.peerAddress.empty()) {
+                            pendingOutboundPeer = peerState.peerAddress;
+                            queuedSavedPeerOutbound = true;
+                            out << "pairing outbound finalized Settings; kept paired state; queued immediate "
+                                   "saved-peer reconnect to "
+                                << peerState.peerAddress << "\n";
+                        } else {
+                            out << "pairing outbound finalized Settings; kept paired state and stopped advertising; "
+                                   "waiting for peer inbound reconnect\n";
+                        }
                     } else {
                         peerState.valid = false;
                         reconnectEnabled = false;
@@ -445,7 +456,14 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                "advertising\n";
                     }
                 }
+                continue;
             }
+            if (adState.advertisingActive(daemonStart))
+                presence.broadcast();
+            if ((udpFd && fdReadable(udpFd.get(), int(kUdpDrainPollMs))) ||
+                (udpPeerFd && fdReadable(udpPeerFd.get(), int(kUdpDrainPollMs))))
+                discovery.drain();
+            preSessionControl.process();
             if (fdReadable(serverFd.get(), 900))
                 acceptedSock = acceptPending(serverFd.get(), &peerIp, &peerPort);
         }
@@ -473,31 +491,57 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         std::uint32_t lastSettingsCounter = 0;
         int sessionFrames = 0;
         bool pendingLocalInitiateFlow = false;
-        auto sendInitiateFlowCommand = [&](std::uint32_t direction, float position, int count, std::string* message) {
+        struct PendingLocalSwitchRetry {
+            std::uint32_t direction = 0;
+            float position = 0.55f;
+            logi::flow::cli::Clock::time_point dueAt{};
+        };
+        std::optional<PendingLocalSwitchRetry> pendingLocalSwitchRetry;
+        auto sendInitiateFlowFrame = [&](std::uint32_t direction, float position, const char* errorPrefix) {
+            Bytes response = makeInitiateFlowDeviceDataFrame(localFlowSlot(), direction, position, bootstrapKeyId,
+                                                             bootstrapKey, sessionKeyId, sessionKey, &error);
+            if (response.empty()) {
+                err << errorPrefix << " build/encrypt failed: " << error << "\n";
+                return false;
+            }
+            if (writeAll(sock, response) <= 0) {
+                err << errorPrefix << " write failed\n";
+                return false;
+            }
+            return true;
+        };
+        auto sendInitiateFlowCommand =
+            [&](std::uint32_t direction, float position, int count, bool adaptiveRetry, std::string* message) {
             if (sessionKeyId.empty() || sessionKey.empty() || !connected) {
                 if (message)
                     *message = "no active Flow session";
                 return false;
             }
             count = std::clamp(count, 1, 10);
+            pendingLocalSwitchRetry.reset();
             for (int i = 0; i < count; ++i) {
-                Bytes response = makeInitiateFlowDeviceDataFrame(localFlowSlot(), direction, position, bootstrapKeyId,
-                                                                 bootstrapKey, sessionKeyId, sessionKey, &error);
-                if (response.empty()) {
+                const char* errorPrefix = (i == 0) ? "InitiateFlowPacket" : "InitiateFlowPacket retry";
+                if (!sendInitiateFlowFrame(direction, position, errorPrefix)) {
                     if (message)
-                        *message = "failed to build/encrypt InitiateFlowPacket: " + error;
+                        *message = std::string("failed to send ") + errorPrefix;
                     return false;
                 }
-                if (writeAll(sock, response) <= 0) {
-                    if (message)
-                        *message = "failed to write InitiateFlowPacket";
-                    return false;
-                }
+                if (i == 0 && peerChannelKnown)
+                    hidSwitcher.switchLocalHidToFlowChannel(peerChannel, "local optimistic", true);
+                if (adaptiveRetry)
+                    break;
             }
             pendingLocalInitiateFlow = true;
+            if (adaptiveRetry) {
+                pendingLocalSwitchRetry = PendingLocalSwitchRetry{
+                    .direction = direction,
+                    .position = position,
+                    .dueAt = Clock::now() + std::chrono::milliseconds(kInitiateFlowRetryMs)};
+            }
             if (message)
                 *message = "sent InitiateFlowPacket direction=" + std::to_string(direction) +
                            " pos=" + fmtFloat(position) + " count=" + std::to_string(count) +
+                           (adaptiveRetry ? " adaptive-retry=1" : "") +
                            " channel=" + std::to_string(localFlowSlot());
             return true;
         };
@@ -524,14 +568,30 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
             .dispatcher = dispatcher,
             .out = out,
             .saveKnownPeerState = [&](const logi::flow::cli::PersistedPeerState& s) { return saveKnownPeerState(s); },
-            .sendInitiateFlowCommand = [&](std::uint32_t d, float p, int c,
-                                           std::string* m) { return sendInitiateFlowCommand(d, p, c, m); }};
+            .sendInitiateFlowCommand = [&](std::uint32_t d, float p, int c, bool adaptive, std::string* m) {
+                return sendInitiateFlowCommand(d, p, c, adaptive, m);
+            }};
 
         std::uint8_t heartbeatCounter = 0;
         auto lastHeartbeatTime = Clock::now();
         while ((runForever || elapsedMs(loopStart) < timeoutMs) && connected) {
             sessionControl.process();
-            if (!fdReadable(sock, int(kFlowSocketReadMs))) {
+            int flowWaitMs = int(kFlowSocketReadMs);
+            if (pendingLocalSwitchRetry.has_value()) {
+                const auto remaining =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(pendingLocalSwitchRetry->dueAt - Clock::now())
+                        .count();
+                flowWaitMs = std::max(0, std::min(flowWaitMs, int(remaining)));
+            }
+            if (!fdReadable(sock, flowWaitMs)) {
+                if (pendingLocalSwitchRetry.has_value() && Clock::now() >= pendingLocalSwitchRetry->dueAt &&
+                    pendingLocalInitiateFlow) {
+                    const auto retry = pendingLocalSwitchRetry.value();
+                    if (sendInitiateFlowFrame(retry.direction, retry.position, "adaptive InitiateFlow retry"))
+                        out << "sent adaptive InitiateFlow retry direction=" << retry.direction
+                            << " pos=" << fmtFloat(retry.position) << "\n";
+                    pendingLocalSwitchRetry.reset();
+                }
                 if (adState.advertisingActive(daemonStart))
                     presence.broadcast();
                 if ((udpFd && fdReadable(udpFd.get(), int(kOutboundUdpPollMs))) ||
@@ -636,7 +696,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                     updated.enabled = peerState.enabled;
                                     if (saveKnownPeerState(updated)) {
                                         peerState = updated;
-                                        reconnectEnabled = !manualAdvertise && !noReconnect;
+                                        reconnectEnabled = !noReconnect;
                                         savedPeerPresenceEnabled = true;
                                         savedPeerReconnectEnabled = !noReconnect;
                                         out << "saved paired peer " << peerHostName << "@" << peerIp
@@ -731,6 +791,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                 out << "peer SetCurrentHost acknowledged\n";
                                 const bool switchToPeerSlot = pendingLocalInitiateFlow;
                                 pendingLocalInitiateFlow = false;
+                                pendingLocalSwitchRetry.reset();
                                 if (switchToPeerSlot && innerPayload.size() >= 4) {
                                     peerFlow.ackTarget = readU32BeAt(innerPayload, 0);
                                     peerFlow.ackSeen = true;
@@ -739,6 +800,8 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                         << " seq=" << peerFlow.ackSeq << "\n";
                                 }
                                 hidSwitcher.switchLocalHidFromSetCurrentHost(innerPayload, "peer", switchToPeerSlot);
+                                if (switchToPeerSlot)
+                                    hidSwitcher.resetDedupState();
                                 if (!sentGlobalOwner) {
                                     for (int i = 0; i < 1; ++i) {
                                         const Bytes frame =

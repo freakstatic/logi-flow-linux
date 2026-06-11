@@ -78,7 +78,7 @@ struct ServeConfig {
     PersistedPeerState peerState;  // loaded from stateFile at construction
     bool manualAdvertise = false;
     bool noReconnect = false;
-    bool reconnectEnabled = false;           // derived: !manualAdvertise && !noReconnect && peerState.valid
+    bool reconnectEnabled = false;           // derived: !noReconnect && peerState.valid
     bool savedPeerPresenceEnabled = false;   // derived
     bool savedPeerReconnectEnabled = false;  // derived
 
