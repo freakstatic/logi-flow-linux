@@ -66,7 +66,7 @@ The first Flow implementation target is a standalone CLI so protocol work is tes
 Build:
 
 ```bash
-cmake -S . -B build
+cmake -S . -B cmake
 cmake --build cmake -j2
 ```
 
