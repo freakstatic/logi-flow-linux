@@ -69,6 +69,11 @@ double normalizedScreenPosition(const QRect& screen, double y) {
     return (y - double(screen.top())) / span;
 }
 
+double normalizedScreenHorizontalPosition(const QRect& screen, double x) {
+    const double span = std::max(1, screen.width() - 1);
+    return (x - double(screen.left())) / span;
+}
+
 }  // namespace
 
 EdgeDetector::EdgeDetector(QObject* parent) : QObject(parent) {
@@ -148,6 +153,10 @@ void EdgeDetector::setCursorPosition(double x, double y, bool disarmIfAtEdge) {
             onExposedEdge = !hasScreenAtPoint(m_screenGeometries, QPoint(currentScreen.left() - 1, point.y()));
         } else if (m_cursorX >= currentScreen.right() - m_edgeThreshold) {
             onExposedEdge = !hasScreenAtPoint(m_screenGeometries, QPoint(currentScreen.right() + 1, point.y()));
+        } else if (m_cursorY <= currentScreen.top() + m_edgeThreshold) {
+            onExposedEdge = !hasScreenAtPoint(m_screenGeometries, QPoint(point.x(), currentScreen.top() - 1));
+        } else if (m_cursorY >= currentScreen.bottom() - m_edgeThreshold) {
+            onExposedEdge = !hasScreenAtPoint(m_screenGeometries, QPoint(point.x(), currentScreen.bottom() + 1));
         }
     }
     if (disarmIfAtEdge) {
@@ -378,6 +387,7 @@ void EdgeDetector::readLoop() {
                      << "screen=" << currentScreen << "events=" << eventCount;
         }
 
+        std::optional<int> side;
         std::optional<int> direction;
         double pos = 0.0;
 
@@ -385,12 +395,24 @@ void EdgeDetector::readLoop() {
             const QPoint point(qRound(x), qRound(y));
             if (x <= currentScreen.left() + m_edgeThreshold &&
                 !hasScreenAtPoint(m_screenGeometries, QPoint(currentScreen.left() - 1, point.y()))) {
+                side = Left;
                 direction = Reverse;  // exposed left edge
                 pos = normalizedScreenPosition(currentScreen, y);
             } else if (x >= currentScreen.right() - m_edgeThreshold &&
                        !hasScreenAtPoint(m_screenGeometries, QPoint(currentScreen.right() + 1, point.y()))) {
+                side = Right;
                 direction = Forward;  // exposed right edge
                 pos = normalizedScreenPosition(currentScreen, y);
+            } else if (y <= currentScreen.top() + m_edgeThreshold &&
+                       !hasScreenAtPoint(m_screenGeometries, QPoint(point.x(), currentScreen.top() - 1))) {
+                side = Top;
+                direction = Reverse;  // exposed top edge
+                pos = normalizedScreenHorizontalPosition(currentScreen, x);
+            } else if (y >= currentScreen.bottom() - m_edgeThreshold &&
+                       !hasScreenAtPoint(m_screenGeometries, QPoint(point.x(), currentScreen.bottom() + 1))) {
+                side = Bottom;
+                direction = Forward;  // exposed bottom edge
+                pos = normalizedScreenHorizontalPosition(currentScreen, x);
             }
         }
 
@@ -403,16 +425,16 @@ void EdgeDetector::readLoop() {
             }
         }
 
-        if (direction.has_value()) {
+        if (side.has_value() && direction.has_value()) {
             // Cooldown check
             qint64 now = QDateTime::currentMSecsSinceEpoch();
             if (now - lastTriggerMs >= m_cooldownMs) {
                 lastTriggerMs = now;
                 pos = std::clamp(pos, 0.0, 1.0);
-                qDebug() << "EdgeDetector: FIRING edgeTriggered direction=" << direction.value() << "pos=" << pos
-                         << "cursor=" << x << "," << y;
+                qDebug() << "EdgeDetector: FIRING edgeTriggered side=" << side.value()
+                         << " direction=" << direction.value() << "pos=" << pos << "cursor=" << x << "," << y;
                 m_disarmUntilLeaveEdge = true;
-                emit edgeTriggered(direction.value(), pos);
+                emit edgeTriggered(side.value(), direction.value(), pos);
             }
         }
     }

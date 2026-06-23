@@ -21,6 +21,14 @@ class EdgeDetector : public QObject {
     Q_OBJECT
 
 public:
+    enum Side {
+        Left = 0,
+        Right = 1,
+        Top = 2,
+        Bottom = 3
+    };
+    Q_ENUM(Side)
+
     enum Direction {
         Reverse = 0,  // left/top edge — cursor leaves "leftward"
         Forward = 1   // right/bottom edge — cursor leaves "rightward"
@@ -50,9 +58,10 @@ public:
 
 signals:
     /// Emitted when cursor reaches a screen edge.
+    /// @param side 0=left, 1=right, 2=top, 3=bottom
     /// @param direction 0=reverse(left/top), 1=forward(right/bottom)
     /// @param pos Normalized position along the edge (0.0–1.0)
-    void edgeTriggered(int direction, double pos);
+    void edgeTriggered(int side, int direction, double pos);
 
     void errorOccurred(const QString& message);
 

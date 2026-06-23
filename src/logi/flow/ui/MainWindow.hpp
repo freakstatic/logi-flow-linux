@@ -1,5 +1,8 @@
 #pragma once
 
+#include <QBoxLayout>
+#include <QCheckBox>
+#include <QFrame>
 #include <QLabel>
 #include <QMainWindow>
 #include <QPushButton>
@@ -7,6 +10,7 @@
 #include <QTimer>
 
 #include <optional>
+#include <vector>
 
 namespace logi::flow::ui {
 
@@ -32,35 +36,73 @@ public slots:
     void onUnpair();
     void onEnable();
     void onDisable();
+    void onPeerEnable();
+    void onPeerDisable();
 
 private slots:
     void onPollStatus();
-    void onEdgeTriggered(int direction, double pos);
+    void onEdgeTriggered(int side, int direction, double pos);
     void onEdgeDetectorError(const QString& message);
     void onClipboardChanged();
 
 private:
+    struct PeerCardStatus {
+        QString hostName;
+        QString address;
+        QString channel;
+        bool enabled = true;
+        bool connected = false;
+    };
+
     void setupUi();
     void updateStatusDisplay();
     void handleControlResponse(const QString& command, const QString& response);
+    std::optional<int> expectedEdgeSide() const;
     std::optional<int> expectedEdgeDirection() const;
+    std::optional<int> resolvedPeerPlacementSide() const;
+    void applyPeerPlacement(std::optional<int> side, bool persist);
+    void loadPeerPlacementPreference();
+    void updatePeerDragFeedback(const QPoint& globalPos);
+    void endPeerDragFeedback();
     void positionCursorFromPeerFlow(int direction, double pos);
 
     // UI elements
+    QLabel* m_titleLabel = nullptr;
+    QLabel* m_subtitleLabel = nullptr;
     QLabel* m_statusLabel = nullptr;
     QLabel* m_connectedLabel = nullptr;
-    QLabel* m_peerLabel = nullptr;
     QLabel* m_flowChannelLabel = nullptr;
     QLabel* m_sessionFramesLabel = nullptr;
     QLabel* m_advertisingLabel = nullptr;
     QLabel* m_enabledLabel = nullptr;
     QLabel* m_edgeLabel = nullptr;
+    QLabel* m_clipboardLabel = nullptr;
+    QLabel* m_peerCardTitleLabel = nullptr;
+    QLabel* m_peerCardDetailLabel = nullptr;
+    QLabel* m_peerCardStateLabel = nullptr;
+    QFrame* m_peerCardFrame = nullptr;
+    QLabel* m_secondaryPeerCardTitleLabel = nullptr;
+    QLabel* m_secondaryPeerCardDetailLabel = nullptr;
+    QLabel* m_secondaryPeerCardStateLabel = nullptr;
+    QFrame* m_secondaryPeerCardFrame = nullptr;
+    QFrame* m_peerCardsContainer = nullptr;
+    QBoxLayout* m_peerCardsLayout = nullptr;
+    QFrame* m_peerCardPlaceholder = nullptr;
+    QLabel* m_localCardTitleLabel = nullptr;
+    QLabel* m_localCardDetailLabel = nullptr;
+    QLabel* m_localCardStateLabel = nullptr;
+    QFrame* m_localCardFrame = nullptr;
+    QFrame* m_connectionWidget = nullptr;
+    QBoxLayout* m_topologyClusterLayout = nullptr;
+    QBoxLayout* m_connectionBridgeLayout = nullptr;
+    QFrame* m_connectionLineLeft = nullptr;
+    QFrame* m_connectionLineRight = nullptr;
+    QLabel* m_dragGhostLabel = nullptr;
     QTextEdit* m_logView = nullptr;
+    QCheckBox* m_flowToggleBtn = nullptr;
     QPushButton* m_advertiseBtn = nullptr;
     QPushButton* m_scanBtn = nullptr;
     QPushButton* m_unpairBtn = nullptr;
-    QPushButton* m_enableBtn = nullptr;
-    QPushButton* m_disableBtn = nullptr;
 
     // Polling timer (no persistent socket — one-shot TCP per command)
     QTimer* m_pollTimer = nullptr;
@@ -77,17 +119,25 @@ private:
     QString m_peerHostName;
     QString m_peerAddress;
     QString m_peerChannel;
+    std::vector<PeerCardStatus> m_knownPeers;
     bool m_enabled = true;
+    bool m_peerEnabled = true;
+    std::optional<bool> m_pendingEnabledState;
     QString m_flowChannel;
     int m_sessionFrames = 0;
     QString m_sessionKeyId;
     quint64 m_lastPeerFlowSeq = 0;
     quint64 m_lastLocalFlowAckSeq = 0;
-    quint64 m_lastRemoteClipboardSeq = 0;
+    QString m_lastRemoteClipboardId;
     bool m_seenStatus = false;
     bool m_waitingForSwitchAck = false;
+    bool m_dragPreviewActive = false;
     bool m_applyingRemoteClipboard = false;
     bool m_clipboardPullInFlight = false;
+    std::optional<int> m_appliedPeerPlacementSide;
+    std::optional<int> m_dropHighlightSide;
+    QPoint m_dragGrabOffset;
+    std::optional<int> m_userPeerPlacementSide;
     std::optional<int> m_peerPlacementDirection;
     QString m_lastSentClipboardHex;
 
