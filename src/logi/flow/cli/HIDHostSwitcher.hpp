@@ -23,6 +23,13 @@ struct HIDHostSwitcher {
     // `peerState` is read for host-slot resolution but never
     // mutated.  The out stream is shared with the rest of
     // commandServePeer (all writes go through it).
+    //
+    // At construction time the switcher resolves the configured
+    // flow + keyboard devices by their `uniq` string (which is
+    // stable across reboots) and caches the current /dev/hidrawN
+    // paths.  This means the async HID ChangeHost worker threads
+    // can fire immediately without re-enumerating /dev/hidraw*
+    // on every switch.
     HIDHostSwitcher(const logi::flow::cli::PersistedPeerState& peerState,
                     const logi::flow::cli::DaemonSettings& daemonSettings, std::ostream& out, int perDeviceTimeoutMs,
                     int dedupeMs);
@@ -63,11 +70,18 @@ private:
     int perDeviceTimeoutMs;
     int dedupeMs;
 
+    // Cached /dev/hidrawN paths resolved from daemonSettings at
+    // construction time by matching the `uniq` string.  Empty if
+    // no configured device matched a currently-attached HID device.
+    std::string cachedFlowDevicePath;
+    std::string cachedKeyboardDevicePath;
+
     std::optional<std::uint32_t> lastHidSwitchTarget;
     logi::flow::cli::Clock::time_point lastHidSwitchAt;
     std::shared_ptr<AsyncLogState> asyncLog;
 
     [[nodiscard]] std::vector<std::string> preferredDevicePaths() const;
+    void resolveDevicePaths();
     void queueAsyncHidSwitch(std::uint32_t remoteFlowChannel, const char* prefix, bool switchToPeerSlot);
 };
 

@@ -27,6 +27,16 @@ std::string hidrawUniqForPath(const std::string& path) {
     return {};
 }
 
+std::optional<int> fallbackFlowChannel(const ServeConfig& cfg) {
+    if (cfg.daemonSettings.flowDevice.has_value() &&
+        cfg.daemonSettings.flowDevice.value().lastKnownFlowChannel.has_value()) {
+        return cfg.daemonSettings.flowDevice.value().lastKnownFlowChannel.value();
+    }
+    if (cfg.peerState.valid)
+        return static_cast<int>(cfg.peerState.localChannel);
+    return std::nullopt;
+}
+
 }  // namespace
 
 std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out, std::ostream& err) {
@@ -71,11 +81,36 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
     cfg.daemonSettings = loadDaemonSettings(defaultDaemonSettingsFilePath());
     cfg.peerState = loadPeerState(cfg.stateFile);
 
+    // Self-heal: if the configured device paths are stale (the
+    // /dev/hidrawN number shifted across a reboot), resolve by uniq
+    // and write the current path back to the settings file so the
+    // next `device show` displays a valid path instead of a stale one.
+    bool settingsDirty = false;
+    if (const auto resolved = resolveConfiguredFlowDevice(cfg.daemonSettings); resolved.has_value()) {
+        if (cfg.daemonSettings.flowDevice.has_value() &&
+            cfg.daemonSettings.flowDevice->path != resolved->path) {
+            cfg.daemonSettings.flowDevice->path = resolved->path;
+            settingsDirty = true;
+        }
+    }
+    if (const auto resolved = resolveConfiguredKeyboardDevice(cfg.daemonSettings); resolved.has_value()) {
+        if (cfg.daemonSettings.keyboardDevice.has_value() &&
+            cfg.daemonSettings.keyboardDevice->path != resolved->path) {
+            cfg.daemonSettings.keyboardDevice->path = resolved->path;
+            settingsDirty = true;
+        }
+    }
+    if (settingsDirty)
+        saveDaemonSettings(defaultDaemonSettingsFilePath(), cfg.daemonSettings);
+
     cfg.flowDevicePath = argValue(args, "--flow-device");
     if (cfg.flowDevicePath.empty()) {
         if (const auto savedDevice = resolveConfiguredFlowDevice(cfg.daemonSettings); savedDevice.has_value()) {
             cfg.flowDevicePath = savedDevice->path;
             cfg.flowDeviceUniq = savedDevice->uniq;
+        } else if (cfg.daemonSettings.flowDevice.has_value()) {
+            cfg.flowDevicePath = cfg.daemonSettings.flowDevice.value().path;
+            cfg.flowDeviceUniq = cfg.daemonSettings.flowDevice.value().uniq;
         }
     }
     if (!cfg.flowDevicePath.empty()) {
@@ -133,8 +168,14 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
             cfg.localChannel = *inferred;
             out << "selected " << hidMessage << "\n";
         } else {
-            err << "failed to infer Flow channel from Easy-Switch: " << hidMessage << "\n";
-            return std::nullopt;
+            if (const auto fallback = fallbackFlowChannel(cfg); fallback.has_value()) {
+                cfg.localChannel = fallback.value();
+                out << "selected fallback flowChannel=" << cfg.localChannel << " because Easy-Switch inference failed: "
+                    << hidMessage << "\n";
+            } else {
+                err << "failed to infer Flow channel from Easy-Switch: " << hidMessage << "\n";
+                return std::nullopt;
+            }
         }
     }
 

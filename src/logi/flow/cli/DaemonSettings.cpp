@@ -54,15 +54,20 @@ std::optional<HidRawDeviceInfo> resolveConfiguredDevice(const std::optional<Conf
 
     const ConfiguredFlowDevice& wanted = configured.value();
     const auto devices = enumerateHidrawDevices();
-    for (const auto& device : devices) {
-        if (device.path == wanted.path)
-            return device;
-    }
+
+    // Prefer uniq matching first — /dev/hidrawN numbers are not stable
+    // across reboots or USB replugs, but the HID uniq string is tied
+    // to the physical device and never changes.
     if (!wanted.uniq.empty()) {
         for (const auto& device : devices) {
             if (device.uniq == wanted.uniq)
                 return device;
         }
+    }
+    // Fall back to the stored path if uniq is empty or didn't match.
+    for (const auto& device : devices) {
+        if (device.path == wanted.path)
+            return device;
     }
     return std::nullopt;
 }

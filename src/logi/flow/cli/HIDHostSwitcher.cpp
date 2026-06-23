@@ -24,6 +24,11 @@ HIDHostSwitcher::HIDHostSwitcher(const logi::flow::cli::PersistedPeerState& peer
       dedupeMs(dedupeMs),
       lastHidSwitchAt(logi::flow::cli::Clock::now() - std::chrono::milliseconds(dedupeMs)),
       asyncLog(std::make_shared<AsyncLogState>(out)) {
+    // Resolve configured devices by uniq at startup so the async
+    // switch path doesn't have to enumerate /dev/hidraw* on every
+    // host-switch event.  The /dev/hidrawN numbers shift across
+    // reboots but the uniq string is stable per physical device.
+    resolveDevicePaths();
 }
 
 std::uint32_t HIDHostSwitcher::hidHostIndexForSetCurrentHost(std::uint32_t remoteFlowChannel,
@@ -59,14 +64,28 @@ void HIDHostSwitcher::resetDedupState() {
     lastHidSwitchAt = logi::flow::cli::Clock::now() - std::chrono::milliseconds(dedupeMs);
 }
 
+void HIDHostSwitcher::resolveDevicePaths() {
+    // Resolve by uniq first (stable across reboots), then fall back
+    // to the stored path.  The result is cached for the lifetime of
+    // the switcher so the async worker threads can fire immediately.
+    if (const auto resolved = resolveConfiguredFlowDevice(daemonSettings); resolved.has_value())
+        cachedFlowDevicePath = resolved->path;
+    else if (daemonSettings.flowDevice.has_value())
+        cachedFlowDevicePath = daemonSettings.flowDevice->path;
+
+    if (const auto resolved = resolveConfiguredKeyboardDevice(daemonSettings); resolved.has_value())
+        cachedKeyboardDevicePath = resolved->path;
+    else if (daemonSettings.keyboardDevice.has_value())
+        cachedKeyboardDevicePath = daemonSettings.keyboardDevice->path;
+}
+
 std::vector<std::string> HIDHostSwitcher::preferredDevicePaths() const {
     std::vector<std::string> paths;
-    if (daemonSettings.keyboardDevice.has_value() && !daemonSettings.keyboardDevice->path.empty())
-        paths.push_back(daemonSettings.keyboardDevice->path);
-    if (daemonSettings.flowDevice.has_value() && !daemonSettings.flowDevice->path.empty()) {
-        const std::string& flowPath = daemonSettings.flowDevice->path;
-        if (std::find(paths.begin(), paths.end(), flowPath) == paths.end())
-            paths.push_back(flowPath);
+    if (!cachedKeyboardDevicePath.empty())
+        paths.push_back(cachedKeyboardDevicePath);
+    if (!cachedFlowDevicePath.empty()) {
+        if (std::find(paths.begin(), paths.end(), cachedFlowDevicePath) == paths.end())
+            paths.push_back(cachedFlowDevicePath);
     }
     return paths;
 }

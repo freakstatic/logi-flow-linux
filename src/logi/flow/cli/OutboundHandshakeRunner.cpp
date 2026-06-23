@@ -13,6 +13,7 @@
 
 #include <array>
 #include <cerrno>
+#include <algorithm>
 
 namespace logi::flow::cli {
 namespace {
@@ -52,6 +53,17 @@ using logi::flow::lib::readU32BeAt;
 using logi::flow::lib::settingsCounterFromPayload;
 using logi::flow::lib::takeOneFrame;
 using logi::flow::lib::SettingsReplyPlan;
+using logi::flow::lib::classifyClipboardPacket;
+
+std::string hexPreview(const Bytes& bytes, std::size_t maxBytes = 256) {
+    if (bytes.empty())
+        return {};
+    const std::size_t previewBytes = std::min(maxBytes, bytes.size());
+    std::string hex = logi::flow::lib::bytesToHex(bytes.substr(0, previewBytes));
+    if (previewBytes < bytes.size())
+        hex += "...";
+    return hex;
+}
 
 }  // namespace
 
@@ -247,6 +259,10 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
             continue;
         }
         if (on <= 0) {
+            if (!outBuffer.empty()) {
+                out << "outbound socket closed with pending undecoded bytes=" << outBuffer.size()
+                    << " hexPreview=" << hexPreview(outBuffer) << "\n";
+            }
             outConnected = false;
             break;
         }
@@ -464,6 +480,7 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                                 resetState.enabled = true;
                                 resetState.localHostName = localHostName;
                                 resetState.localChannel = std::uint32_t(localChannel);
+                                const cli::PersistedPeerState removedPeerState = peerState;
                                 peerState = resetState;
                                 reconnectEnabled = false;
                                 savedPeerPresenceEnabled = false;
@@ -474,15 +491,48 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                                 pendingOutboundPeer.clear();
                                 adState.startRemovePendingGuard(elapsedMs(daemonStart) + ctx.pairAfterRemoveTimeoutMs,
                                                                 removeGuardFile, err);
-                                if (!logi::flow::cli::removePeerStateFile(stateFile))
+                                if (removedPeerState.valid && !logi::flow::cli::removePeerState(stateFile, removedPeerState))
                                     err << "failed to remove peer state " << stateFile << "\n";
                                 out << "peer requested remove-from-flow; cleared paired state and stopped "
                                        "advertising; next pairing requires InitiateDiscovery\n";
                                 continue;
                             }
                             if (outSavedReconnect) {
-                                out << "saved-peer reconnect received SettingsPacket; not sending pairing Settings "
-                                       "reply\n";
+                                // Send a SettingsPacket reply so the peer learns our
+                                // current keyboardChannel (and keyboard-link tail).
+                                // Without this, the peer's Settings rows for us keep
+                                // a stale keyboardChannel from a previous session.
+                                if (outSettingsReplyCount < 1) {
+                                    std::uint32_t responseCounter = outLastSettingsCounter;
+                                    std::string errStr;
+                                    const Bytes& keyboardLinkTail = !configuredKeyboardLinkTail.empty()
+                                                                        ? configuredKeyboardLinkTail
+                                                                        : outKbdLinkTail;
+                                    Bytes frame = makeSettingsDeviceDataFrameFromTemplateRows(
+                                        settingsRows, localHostName, settingsPlan.localChannel.value(),
+                                        settingsPlan.localKeyboardChannel.value(), outboundSession.peerHostName,
+                                        settingsPlan.peerChannel.value(), settingsPlan.peerKeyboardChannel.value(),
+                                        responseCounter, peerState.enabled, true, bootstrapKeyId, bootstrapKey,
+                                        keyboardLinkTail, outboundSession.sessionKeyId,
+                                        outboundSession.sessionKey, &errStr);
+                                    if (!frame.empty() && writeAll(outSockFd, frame) > 0) {
+                                        ++outSettingsReplyCount;
+                                        outLastSettingsCounter = responseCounter;
+                                        outboundSession.lastSettingsCounter = responseCounter;
+                                        if (peerState.valid) {
+                                            peerState.settingsCounter = responseCounter;
+                                            saveKnownPeerState(peerState);
+                                        }
+                                        out << "saved-peer reconnect: sent DeviceData(SettingsPacket) counter="
+                                            << responseCounter << " localKeyboardChannel="
+                                            << settingsPlan.localKeyboardChannel.value()
+                                            << " peerKeyboardChannel="
+                                            << settingsPlan.peerKeyboardChannel.value() << "\n";
+                                    } else {
+                                        err << "saved-peer reconnect SettingsPacket send failed: " << errStr << "\n";
+                                    }
+                                }
+                                out << "saved-peer reconnect received SettingsPacket\n";
                                 if (!outSentSavedReconnectOwner) {
                                     const Bytes globalFrame = makeGlobalSetOwnerFrame(
                                         localHostName, outboundSession.sessionKeyId, outboundSession.sessionKey, &error);
@@ -597,6 +647,10 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                             // back to the local saved slot.
                             hidSwitcher.switchLocalHidFromSetCurrentHost(innerPayload, "outbound peer", true);
                             hidSwitcher.resetDedupState();
+                        } else if (classifyClipboardPacket(innerClass) != lib::ClipboardPacketKind::Unknown) {
+                            (void)handleClipboardPacket(outSockFd, outboundSession.sessionKeyId, outboundSession.sessionKey,
+                                                        localFlowSlot(), localHostName, bootstrapKeyId, bootstrapKey,
+                                                        clipboardState, innerClass, innerPayload, out, err, "outbound");
                         }
                     } else {
                         err << "failed to decrypt outbound DeviceData inner: " << error << "\n";
@@ -628,10 +682,10 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                                 outReturnToMainLoop = true;
                             }
                         } else {
-                            (void)handleClipboardGlobalDataPacket(outSockFd, outboundSession.sessionKeyId,
-                                                                  outboundSession.sessionKey, localHostName,
-                                                                  clipboardState, globalInnerClass, globalInnerPayload,
-                                                                  out, err, "outbound");
+                            (void)handleClipboardPacket(outSockFd, outboundSession.sessionKeyId,
+                                                        outboundSession.sessionKey, localFlowSlot(), localHostName,
+                                                        bootstrapKeyId, bootstrapKey, clipboardState, globalInnerClass,
+                                                        globalInnerPayload, out, err, "outbound");
                         }
                     } else {
                         out << "outbound GlobalData parse failed\n";
