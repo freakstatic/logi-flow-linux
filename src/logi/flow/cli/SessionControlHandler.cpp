@@ -75,8 +75,11 @@ void SessionControlHandler::process() {
                     connected = false;
                     reply = Bytes("ok unpaired\n");
                 } else if (logi::flow::cli::startsWith(replyStr, "defer:disable") ||
-                           logi::flow::cli::startsWith(replyStr, "defer:enable")) {
-                    const bool enable = logi::flow::cli::startsWith(replyStr, "defer:enable");
+                           logi::flow::cli::startsWith(replyStr, "defer:enable") ||
+                           logi::flow::cli::startsWith(replyStr, "defer:peer-disable") ||
+                           logi::flow::cli::startsWith(replyStr, "defer:peer-enable")) {
+                    const bool enable = logi::flow::cli::startsWith(replyStr, "defer:enable") ||
+                                        logi::flow::cli::startsWith(replyStr, "defer:peer-enable");
                     if (!connected || !peerChannelKnown)
                         reply = Bytes("error no active Flow session with known peer\n");
                     else {
@@ -111,8 +114,10 @@ void SessionControlHandler::process() {
                     }
                 } else if (logi::flow::cli::startsWith(replyStr, "defer:clipboard")) {
                     std::string msg;
-                    reply = logi::flow::cli::sendClipboardControlFrames(sock, sessionKeyId, sessionKey, localHostName,
-                                                                        clipboardState, tokens, &msg);
+                    reply = logi::flow::cli::sendClipboardControlFrames(sock, sessionKeyId, sessionKey,
+                                                                        std::uint32_t(localChannel), localHostName,
+                                                                        bootstrapKeyId, bootstrapKey, clipboardState,
+                                                                        tokens, &msg);
                     if (logi::flow::cli::startsWith(reply, "ok"))
                         out << "control " << msg << "\n";
                 }

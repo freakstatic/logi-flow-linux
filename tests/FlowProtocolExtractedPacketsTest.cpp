@@ -134,56 +134,74 @@ void requireSettingsRow(const flow::SettingsRow& row, const ExpectedSettingsRow&
 }
 
 void testClipboardPayloadRoundTrips() {
-    const Bytes updateBody = flow::makeClipboardUpdateBody(42, {"text/plain", "text/html"});
+    const Bytes updateBody = flow::makeClipboardUpdateBody("desktop-pc", "0123456789abcdef0123456789abcdef",
+                                                           {"text/plain", "text/html"});
     auto updatePacket = flow::parseFarsPacketResult(updateBody);
     require(static_cast<bool>(updatePacket), "ClipboardUpdatePacket body did not parse");
     require(updatePacket.value().klass == "ClipboardUpdatePacket", "ClipboardUpdatePacket class mismatch");
 
     auto updateResult = flow::parseClipboardUpdatePayloadResult(updatePacket.value().payload);
     require(static_cast<bool>(updateResult), "ClipboardUpdatePacket Result payload did not parse");
-    require(updateResult.value().sequenceId == 42, "ClipboardUpdatePacket Result sequence mismatch");
+    require(updateResult.value().hostName == "desktop-pc", "ClipboardUpdatePacket Result host mismatch");
+    require(updateResult.value().clipboardId == "0123456789abcdef0123456789abcdef",
+            "ClipboardUpdatePacket Result clipboardId mismatch");
     require((updateResult.value().formats == std::vector<std::string>{"text/plain", "text/html"}),
             "ClipboardUpdatePacket Result formats mismatch");
 
-    std::uint32_t updateSequence = 0;
-    std::vector<std::string> formats;
-    require(flow::parseClipboardUpdatePayload(updatePacket.value().payload, &updateSequence, &formats),
+    flow::ClipboardUpdatePayload parsedUpdate;
+    require(flow::parseClipboardUpdatePayload(updatePacket.value().payload, &parsedUpdate),
             "ClipboardUpdatePacket payload did not parse");
-    require(updateSequence == 42, "ClipboardUpdatePacket sequence mismatch");
-    require((formats == std::vector<std::string>{"text/plain", "text/html"}), "ClipboardUpdatePacket formats mismatch");
+    require(parsedUpdate.hostName == "desktop-pc", "ClipboardUpdatePacket host mismatch");
+    require(parsedUpdate.clipboardId == "0123456789abcdef0123456789abcdef",
+            "ClipboardUpdatePacket clipboardId mismatch");
+    require((parsedUpdate.formats == std::vector<std::string>{"text/plain", "text/html"}),
+            "ClipboardUpdatePacket formats mismatch");
 
     const Bytes formatData = "hello clipboard";
-    const Bytes formatBody = flow::makeFormatDataBody(43, "text/plain", formatData);
+    const Bytes formatBody = flow::makeFormatDataBody("desktop-pc", "0123456789abcdef0123456789abcdef",
+                                                      "fedcba9876543210fedcba9876543210", "text/plain", formatData);
     auto formatPacket = flow::parseFarsPacketResult(formatBody);
     require(static_cast<bool>(formatPacket), "FormatDataPacket body did not parse");
     require(formatPacket.value().klass == "FormatDataPacket", "FormatDataPacket class mismatch");
 
     auto formatResult = flow::parseFormatDataPayloadResult(formatPacket.value().payload);
-    require(static_cast<bool>(formatResult), "FormatDataPacket Result payload did not parse");
-    require(formatResult.value().sequenceId == 43, "FormatDataPacket Result sequence mismatch");
+    require(static_cast<bool>(formatResult),
+            "FormatDataPacket Result payload did not parse: " +
+                (formatResult ? std::string{} : formatResult.error().message()));
+    require(formatResult.value().hostName == "desktop-pc", "FormatDataPacket Result host mismatch");
+    require(formatResult.value().clipboardId == "0123456789abcdef0123456789abcdef",
+            "FormatDataPacket Result clipboardId mismatch");
+    require(formatResult.value().requestId == "fedcba9876543210fedcba9876543210",
+            "FormatDataPacket Result requestId mismatch");
     require(formatResult.value().formatName == "text/plain", "FormatDataPacket Result format mismatch");
     require(formatResult.value().data == formatData, "FormatDataPacket Result data mismatch");
 
-    std::uint32_t formatSequence = 0;
-    std::string formatName;
-    Bytes parsedData;
-    require(flow::parseFormatDataPayload(formatPacket.value().payload, &formatSequence, &formatName, &parsedData),
+    flow::FormatDataPayload parsedFormat;
+    require(flow::parseFormatDataPayload(formatPacket.value().payload, &parsedFormat),
             "FormatDataPacket payload did not parse");
-    require(formatSequence == 43, "FormatDataPacket sequence mismatch");
-    require(formatName == "text/plain", "FormatDataPacket format mismatch");
-    require(parsedData == formatData, "FormatDataPacket data mismatch");
+    require(parsedFormat.hostName == "desktop-pc", "FormatDataPacket host mismatch");
+    require(parsedFormat.clipboardId == "0123456789abcdef0123456789abcdef",
+            "FormatDataPacket clipboardId mismatch");
+    require(parsedFormat.requestId == "fedcba9876543210fedcba9876543210",
+            "FormatDataPacket requestId mismatch");
+    require(parsedFormat.formatName == "text/plain", "FormatDataPacket format mismatch");
+    require(parsedFormat.data == formatData, "FormatDataPacket data mismatch");
 
-    const Bytes getFormatBody = flow::makeGetFormatDataBody(44, "text/plain");
+    const Bytes getFormatBody = flow::makeGetFormatDataBody("desktop-pc", "0123456789abcdef0123456789abcdef",
+                                                            "fedcba9876543210fedcba9876543210", "text/plain");
     auto getFormatPacket = flow::parseFarsPacketResult(getFormatBody);
     require(static_cast<bool>(getFormatPacket), "GetFormatDataPacket body did not parse");
     require(getFormatPacket.value().klass == "GetFormatDataPacket", "GetFormatDataPacket class mismatch");
 
-    std::uint32_t getFormatSequence = 0;
-    std::string getFormatName;
-    require(flow::parseGetFormatDataPayload(getFormatPacket.value().payload, &getFormatSequence, &getFormatName),
+    flow::GetFormatDataPayload parsedGetFormat;
+    require(flow::parseGetFormatDataPayload(getFormatPacket.value().payload, &parsedGetFormat),
             "GetFormatDataPacket payload did not parse");
-    require(getFormatSequence == 44, "GetFormatDataPacket sequence mismatch");
-    require(getFormatName == "text/plain", "GetFormatDataPacket format mismatch");
+    require(parsedGetFormat.hostName == "desktop-pc", "GetFormatDataPacket host mismatch");
+    require(parsedGetFormat.clipboardId == "0123456789abcdef0123456789abcdef",
+            "GetFormatDataPacket clipboardId mismatch");
+    require(parsedGetFormat.requestId == "fedcba9876543210fedcba9876543210",
+            "GetFormatDataPacket requestId mismatch");
+    require(parsedGetFormat.formatName == "text/plain", "GetFormatDataPacket format mismatch");
 
     require(flow::classifyClipboardPacket("ClipboardUpdatePacket") == flow::ClipboardPacketKind::Update,
             "ClipboardUpdatePacket classification mismatch");
@@ -218,33 +236,39 @@ void testClipboardFrameRoundTrips() {
         return std::tuple<std::string, Bytes, std::string>{innerClass, innerPayload, ownerHost};
     };
 
-    const Bytes getFormatFrame =
-        flow::makeGetFormatDataFrame("desktop-pc", 9, "text/plain", sessionKeyId, sessionKey, &error);
+    const Bytes getFormatFrame = flow::makeGetFormatDataFrame(
+        "desktop-pc", "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210", "text/plain",
+        sessionKeyId, sessionKey, &error);
     require(!getFormatFrame.empty(), "GetFormatData frame build failed: " + error);
     auto [getClass, getPayload, getOwner] = decryptClipboardFrame(getFormatFrame);
     require(getClass == "GetFormatDataPacket", "GetFormatData frame inner class mismatch");
     require(getOwner == "desktop-pc", "GetFormatData frame owner mismatch");
-    std::uint32_t getSequence = 0;
-    std::string getFormatName;
-    require(flow::parseGetFormatDataPayload(getPayload, &getSequence, &getFormatName),
+    flow::GetFormatDataPayload parsedGetFormat;
+    require(flow::parseGetFormatDataPayload(getPayload, &parsedGetFormat),
             "GetFormatData frame inner payload parse failed");
-    require(getSequence == 9, "GetFormatData frame sequence mismatch");
-    require(getFormatName == "text/plain", "GetFormatData frame format mismatch");
+    require(parsedGetFormat.hostName == "desktop-pc", "GetFormatData frame host mismatch");
+    require(parsedGetFormat.clipboardId == "0123456789abcdef0123456789abcdef",
+            "GetFormatData frame clipboardId mismatch");
+    require(parsedGetFormat.requestId == "fedcba9876543210fedcba9876543210",
+            "GetFormatData frame requestId mismatch");
+    require(parsedGetFormat.formatName == "text/plain", "GetFormatData frame format mismatch");
 
-    const Bytes formatFrame =
-        flow::makeFormatDataFrame("desktop-pc", 10, "text/plain", "clipboard data", sessionKeyId, sessionKey, &error);
+    const Bytes formatFrame = flow::makeFormatDataFrame(
+        "desktop-pc", "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210", "text/plain",
+        "clipboard data", sessionKeyId, sessionKey, &error);
     require(!formatFrame.empty(), "FormatData frame build failed: " + error);
     auto [formatClass, formatPayload, formatOwner] = decryptClipboardFrame(formatFrame);
     require(formatClass == "FormatDataPacket", "FormatData frame inner class mismatch");
     require(formatOwner == "desktop-pc", "FormatData frame owner mismatch");
-    std::uint32_t formatSequenceInFrame = 0;
-    std::string formatNameInFrame;
-    Bytes formatDataInFrame;
-    require(flow::parseFormatDataPayload(formatPayload, &formatSequenceInFrame, &formatNameInFrame, &formatDataInFrame),
-            "FormatData frame inner payload parse failed");
-    require(formatSequenceInFrame == 10, "FormatData frame sequence mismatch");
-    require(formatNameInFrame == "text/plain", "FormatData frame format mismatch");
-    require(formatDataInFrame == "clipboard data", "FormatData frame data mismatch");
+    flow::FormatDataPayload parsedFormat;
+    require(flow::parseFormatDataPayload(formatPayload, &parsedFormat), "FormatData frame inner payload parse failed");
+    require(parsedFormat.hostName == "desktop-pc", "FormatData frame host mismatch");
+    require(parsedFormat.clipboardId == "0123456789abcdef0123456789abcdef",
+            "FormatData frame clipboardId mismatch");
+    require(parsedFormat.requestId == "fedcba9876543210fedcba9876543210",
+            "FormatData frame requestId mismatch");
+    require(parsedFormat.formatName == "text/plain", "FormatData frame format mismatch");
+    require(parsedFormat.data == "clipboard data", "FormatData frame data mismatch");
 }
 
 void testDeviceIdentityFromUniqAndOverride() {

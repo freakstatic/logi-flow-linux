@@ -43,7 +43,7 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
           << " sessionFrames=" << sessionFrames
           << " sessionKeyId=" << bytesToHex(logi::flow::cli::left(sessionKeyId, 8))
           << " clipboardPending=" << (clipboardState.remotePending ? 1 : 0)
-          << " clipboardSeq=" << clipboardState.remoteSequenceId
+          << " clipboardId=" << clipboardState.remoteClipboardId
           << " clipboardFormat=" << (clipboardState.remotePending ? clipboardState.remoteFormat : "");
         if (peerFlow.seen)
             r << " peerFlow.seq=" << peerFlow.seq << " peerFlow.direction=" << peerFlow.direction
@@ -249,7 +249,7 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
             std::ostringstream r;
             r << "ok clipboard pending=" << (clipboardState.remotePending ? 1 : 0);
             if (clipboardState.remotePending) {
-                r << " seq=" << clipboardState.remoteSequenceId
+                r << " clipboardId=" << clipboardState.remoteClipboardId
                   << " format=" << clipboardState.remoteFormat
                   << " hex=" << bytesToHex(clipboardState.remoteData);
                 clipboardState.clearRemotePending();

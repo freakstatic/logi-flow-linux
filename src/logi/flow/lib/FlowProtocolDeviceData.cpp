@@ -6,6 +6,9 @@ namespace logi::flow::lib {
 namespace tutil = thekogans::util;
 namespace {
 
+constexpr int kClipboardDeviceDataInnerPad = 15;
+constexpr int kClipboardDeviceDataOuterPad = 15;
+
 Bytes bytesFromBuffer(const tutil::Buffer& buffer) {
     return Bytes(reinterpret_cast<const char*>(buffer.GetReadPtr()), buffer.GetDataAvailableForReading());
 }
@@ -279,6 +282,49 @@ Bytes makeInitiateFlowDeviceDataFrame(std::uint32_t channel, bool reverseDirecti
         reverseDirection ? kInitiateFlowReverseInnerPad : kInitiateFlowForwardInnerPad,
         reverseDirection ? kInitiateFlowReverseOuterPad : kInitiateFlowForwardOuterPad, bootstrapKeyId, bootstrapKey,
         sessionKeyId, sessionKey, error);
+}
+
+Bytes makeClipboardUpdateDeviceDataFrame(std::uint32_t channel, const std::string& hostName,
+                                         const std::string& clipboardId,
+                                         const std::vector<std::string>& formatNames, const Bytes& bootstrapKeyId,
+                                         const Bytes& bootstrapKey, const Bytes& sessionKeyId, const Bytes& sessionKey,
+                                         std::string* error) {
+    const Bytes plaintext =
+        makeDeviceDataPlaintextForInnerBody(makeClipboardUpdateBody(hostName, clipboardId, formatNames), channel,
+                                            kClipboardDeviceDataInnerPad, kClipboardDeviceDataOuterPad,
+                                            bootstrapKeyId, bootstrapKey, error);
+    if (plaintext.empty())
+        return {};
+    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
+}
+
+Bytes makeGetFormatDataDeviceDataFrame(std::uint32_t channel, const std::string& hostName,
+                                       const std::string& clipboardId, const std::string& requestId,
+                                       const std::string& formatName,
+                                       const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
+                                       const Bytes& sessionKeyId, const Bytes& sessionKey, std::string* error) {
+    const Bytes plaintext =
+        makeDeviceDataPlaintextForInnerBody(makeGetFormatDataBody(hostName, clipboardId, requestId, formatName), channel,
+                                            kClipboardDeviceDataInnerPad, kClipboardDeviceDataOuterPad,
+                                            bootstrapKeyId, bootstrapKey, error);
+    if (plaintext.empty())
+        return {};
+    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
+}
+
+Bytes makeFormatDataDeviceDataFrame(std::uint32_t channel, const std::string& hostName,
+                                    const std::string& clipboardId, const std::string& requestId,
+                                    const std::string& formatName, const Bytes& data,
+                                    const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
+                                    const Bytes& sessionKeyId, const Bytes& sessionKey, std::string* error) {
+    const Bytes plaintext =
+        makeDeviceDataPlaintextForInnerBody(
+            makeFormatDataBody(hostName, clipboardId, requestId, formatName, data), channel,
+                                            kClipboardDeviceDataInnerPad, kClipboardDeviceDataOuterPad,
+                                            bootstrapKeyId, bootstrapKey, error);
+    if (plaintext.empty())
+        return {};
+    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
 }
 
 Bytes makeSetCurrentHostDeviceDataPlaintext(std::uint32_t channel, const Bytes& bootstrapKeyId,

@@ -217,6 +217,14 @@ int commandControl(const Args& args, std::ostream& out, std::ostream& err) {
         request += "\n";
     } else if (mode == "unpair") {
         request = "unpair\n";
+    } else if (mode == "service-enable" || mode == "flow-enable") {
+        request = "service-enable\n";
+    } else if (mode == "service-disable" || mode == "flow-disable") {
+        request = "service-disable\n";
+    } else if (mode == "peer-enable") {
+        request = "peer-enable\n";
+    } else if (mode == "peer-disable") {
+        request = "peer-disable\n";
     } else if (mode == "clipboard" || mode == "clip") {
         if (hasArg(args, "--pull")) {
             request = "clipboard pull\n";

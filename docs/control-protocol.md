@@ -66,7 +66,9 @@ Behavior:
 
 - send:
   - stores local clipboard data in daemon state
-  - if a Flow session is active, sends `ClipboardUpdatePacket` and `FormatDataPacket`
+  - if a Flow session is active, sends `ClipboardUpdatePacket`
+  - waits for the peer to request the payload with `GetFormatDataPacket`
+  - replies with `FormatDataPacket` only after that request
 - pull:
   - returns pending remote clipboard data cached by the daemon
   - clears the pending remote clipboard state after a successful pull

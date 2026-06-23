@@ -111,8 +111,11 @@ void PreSessionControlHandler::process() {
         if (logi::flow::cli::startsWith(replyStr, "defer:unpair"))
             reply = Bytes("ok unpaired\n");
         else if (logi::flow::cli::startsWith(replyStr, "defer:disable") ||
-                 logi::flow::cli::startsWith(replyStr, "defer:enable")) {
-            bool enable = logi::flow::cli::startsWith(replyStr, "defer:enable");
+                 logi::flow::cli::startsWith(replyStr, "defer:enable") ||
+                 logi::flow::cli::startsWith(replyStr, "defer:peer-disable") ||
+                 logi::flow::cli::startsWith(replyStr, "defer:peer-enable")) {
+            bool enable = logi::flow::cli::startsWith(replyStr, "defer:enable") ||
+                          logi::flow::cli::startsWith(replyStr, "defer:peer-enable");
             std::string counterValue = logi::flow::cli::tokenValue(tokens, "counter");
             auto counterParsed = counterValue.empty() ? std::nullopt : logi::flow::cli::parseInt(counterValue);
             if (!outSessionActive || !outPeerChannelKnown || outSessionSockFd < 0 || outSessionKeyId.empty() ||
@@ -155,7 +158,9 @@ void PreSessionControlHandler::process() {
         } else if (logi::flow::cli::startsWith(replyStr, "defer:clipboard")) {
             std::string msg;
             reply = logi::flow::cli::sendClipboardControlFrames(outSessionSockFd, outSessionKeyId, outSessionKey,
-                                                                localHostName, clipboardState, tokens, &msg);
+                                                                std::uint32_t(localChannel), localHostName,
+                                                                bootstrapKeyId, bootstrapKey, clipboardState, tokens,
+                                                                &msg);
             if (logi::flow::cli::startsWith(reply, "ok"))
                 out << "control " << msg << "\n";
         }

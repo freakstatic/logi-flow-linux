@@ -16,22 +16,23 @@ bool handleClipboardGlobalDataPacket(int sock, const Bytes& sessionKeyId, const 
     if (kind == logi::flow::lib::ClipboardPacketKind::Unknown)
         return false;
 
-    auto requestClipboardDataFromPeer = [&](std::uint32_t sequenceId, const std::string& formatName) {
+    auto requestClipboardDataFromPeer = [&](const std::string& clipboardId, const std::string& formatName) {
         std::string msg;
-        const Bytes reply = sendClipboardGetFormatDataFrame(sock, sessionKeyId, sessionKey, localHostName, sequenceId,
-                                                            formatName, &msg);
+        const Bytes reply = sendClipboardGetFormatDataFrame(sock, sessionKeyId, sessionKey, localHostName,
+                                                            clipboardId, formatName, &msg);
         if (startsWith(reply, "ok")) {
-            clipboardState.lastRequestedRemoteSequenceId = sequenceId;
+            clipboardState.lastRequestedRemoteClipboardId = clipboardId;
             out << logPrefix << " " << msg << "\n";
             return;
         }
         err << logPrefix << " " << trim(std::string(reply.begin(), reply.end())) << "\n";
     };
 
-    auto replyClipboardDataToPeer = [&](std::uint32_t sequenceId, const std::string& formatName) {
+    auto replyClipboardDataToPeer = [&](const std::string& clipboardId, const std::string& requestId,
+                                        const std::string& formatName) {
         std::string msg;
         const Bytes reply = sendClipboardFormatDataReply(sock, sessionKeyId, sessionKey, localHostName, clipboardState,
-                                                         sequenceId, formatName, &msg);
+                                                         clipboardId, requestId, formatName, &msg);
         if (startsWith(reply, "ok")) {
             out << logPrefix << " " << msg << "\n";
             return;
@@ -41,45 +42,47 @@ bool handleClipboardGlobalDataPacket(int sock, const Bytes& sessionKeyId, const 
 
     switch (kind) {
         case logi::flow::lib::ClipboardPacketKind::Update: {
-            std::uint32_t sequenceId = 0;
+            std::string hostName, clipboardId;
             std::vector<std::string> formats;
-            if (!logi::flow::lib::parseClipboardUpdatePayload(globalInnerPayload, &sequenceId, &formats)) {
+            if (!logi::flow::lib::parseClipboardUpdatePayload(globalInnerPayload, &hostName, &clipboardId, &formats)) {
                 err << "failed to parse " << logPrefix << " ClipboardUpdatePacket\n";
                 break;
             }
             const auto preferredFormat = preferredClipboardFormat(formats);
             if (!preferredFormat.has_value()) {
-                out << logPrefix << " clipboard update seq=" << sequenceId << " without supported formats\n";
+                out << logPrefix << " clipboard update host=" << hostName << " clipboardId=" << clipboardId
+                    << " without supported formats\n";
                 break;
             }
-            out << logPrefix << " clipboard update seq=" << sequenceId
+            out << logPrefix << " clipboard update host=" << hostName << " clipboardId=" << clipboardId
                 << " preferredFormat=" << preferredFormat.value() << "\n";
-            if (clipboardState.lastRequestedRemoteSequenceId != sequenceId)
-                requestClipboardDataFromPeer(sequenceId, preferredFormat.value());
+            if (clipboardState.lastRequestedRemoteClipboardId != clipboardId)
+                requestClipboardDataFromPeer(clipboardId, preferredFormat.value());
             break;
         }
         case logi::flow::lib::ClipboardPacketKind::GetFormatData: {
-            std::uint32_t sequenceId = 0;
-            std::string formatName;
-            if (!logi::flow::lib::parseGetFormatDataPayload(globalInnerPayload, &sequenceId, &formatName)) {
+            std::string hostName, clipboardId, requestId, formatName;
+            if (!logi::flow::lib::parseGetFormatDataPayload(globalInnerPayload, &hostName, &clipboardId, &requestId,
+                                                            &formatName)) {
                 err << "failed to parse " << logPrefix << " GetFormatDataPacket\n";
                 break;
             }
-            out << logPrefix << " clipboard request seq=" << sequenceId << " format=" << formatName << "\n";
-            replyClipboardDataToPeer(sequenceId, formatName);
+            out << logPrefix << " clipboard request host=" << hostName << " clipboardId=" << clipboardId
+                << " requestId=" << requestId << " format=" << formatName << "\n";
+            replyClipboardDataToPeer(clipboardId, requestId, formatName);
             break;
         }
         case logi::flow::lib::ClipboardPacketKind::FormatData: {
-            std::uint32_t sequenceId = 0;
-            std::string formatName;
+            std::string hostName, clipboardId, requestId, formatName;
             Bytes data;
-            if (!logi::flow::lib::parseFormatDataPayload(globalInnerPayload, &sequenceId, &formatName, &data)) {
+            if (!logi::flow::lib::parseFormatDataPayload(globalInnerPayload, &hostName, &clipboardId, &requestId,
+                                                        &formatName, &data)) {
                 err << "failed to parse " << logPrefix << " FormatDataPacket\n";
                 break;
             }
-            clipboardState.rememberRemote(sequenceId, formatName, data);
-            out << logPrefix << " clipboard data seq=" << sequenceId << " format=" << formatName
-                << " bytes=" << data.size() << "\n";
+            clipboardState.rememberRemote(clipboardId, requestId, formatName, data);
+            out << logPrefix << " clipboard data host=" << hostName << " clipboardId=" << clipboardId
+                << " requestId=" << requestId << " format=" << formatName << " bytes=" << data.size() << "\n";
             break;
         }
         default:

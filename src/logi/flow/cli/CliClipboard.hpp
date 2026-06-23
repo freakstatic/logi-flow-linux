@@ -18,11 +18,11 @@ Bytes sendClipboardControlFrames(int sock, const Bytes& sessionKeyId, const Byte
                                  const Args& tokens, std::string* message);
 [[nodiscard]] std::optional<std::string> preferredClipboardFormat(const std::vector<std::string>& formats);
 [[nodiscard]] Bytes sendClipboardGetFormatDataFrame(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
-                                                    const std::string& localHostName, std::uint32_t sequenceId,
+                                                    const std::string& localHostName, const std::string& clipboardId,
                                                     const std::string& formatName, std::string* message);
 [[nodiscard]] Bytes sendClipboardFormatDataReply(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
                                                  const std::string& localHostName, ClipboardSyncState& clipboardState,
-                                                 std::uint32_t sequenceId, const std::string& formatName,
-                                                 std::string* message);
+                                                 const std::string& clipboardId, const std::string& requestId,
+                                                 const std::string& formatName, std::string* message);
 
 }  // namespace logi::flow::cli

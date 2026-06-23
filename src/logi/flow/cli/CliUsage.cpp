@@ -22,7 +22,7 @@ void usage(std::ostream& out) {
         << "  logi-flow-cli clipboard [TEXT|--hex HEX|--pull] [--host ADDR] [--port 59900] "
            "[--format NAME] [--seq N]\n"
         << "  logi-flow-cli control [--host ADDR] [--port 59900] status|advertise "
-           "[--pair|after-remove]|scan|switch|clipboard|unpair|disable|enable [--debug]\n"
+           "[--pair|after-remove]|scan|switch|clipboard|unpair|service-enable|service-disable|peer-enable|peer-disable|disable|enable [--debug]\n"
         << "  logi-flow-cli device show|add|remove [--path /dev/hidrawN|--index N|--all]\n"
         << "  logi-flow-cli hid-list [--json] [--timeout-ms 500]\n"
         << "  logi-flow-cli hid-switch [--channel 1..3|--host-index N] [--control-host ADDR] [--control-port 59900] "

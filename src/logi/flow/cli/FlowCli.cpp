@@ -74,6 +74,7 @@ using logi::flow::lib::setConfiguredDeviceIdentity;
 using logi::flow::lib::clearConfiguredDeviceIdentity;
 using logi::flow::lib::settingsCounterFromPayload;
 using logi::flow::lib::takeOneFrame;
+using logi::flow::lib::classifyClipboardPacket;
 
 namespace {
 
@@ -84,6 +85,24 @@ namespace {
 // while making the canonical source obvious.
 constexpr std::uint16_t kDiscoveryPort = kFlowDiscoveryPort;
 constexpr std::uint16_t kPeerDiscoveryPort = kFlowPeerDiscoveryPort;
+
+bool daemonAlreadyRunning(const std::string& bindAddress, int controlPort) {
+    if (controlPort <= 0 || controlPort > 65535)
+        return false;
+
+    std::ostringstream ignored;
+    const std::string host = (bindAddress.empty() || isAnyAddress(bindAddress)) ? "127.0.0.1" : bindAddress;
+    UniqueFd fd(connectTcp(host, static_cast<std::uint16_t>(controlPort), 300, ignored));
+    if (!fd)
+        return false;
+    if (!writeAll(fd.get(), "status\n", 300))
+        return false;
+    if (!fdReadable(fd.get(), 300))
+        return false;
+
+    std::array<char, 256> buf{};
+    return recv(fd.get(), buf.data(), buf.size(), 0) > 0;
+}
 
 int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
     if (hasArg(args, "--help") || hasArg(args, "-h")) {
@@ -132,6 +151,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
     bool reconnectEnabled = cfg.reconnectEnabled;
     bool savedPeerPresenceEnabled = cfg.savedPeerPresenceEnabled;
     bool savedPeerReconnectEnabled = cfg.savedPeerReconnectEnabled;
+    bool flowServiceEnabled = true;
     const std::string& localHostName = cfg.localHostName;
     int localChannel = cfg.localChannel;
     Bytes configuredKeyboardLinkTail;
@@ -197,6 +217,13 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
     bool controlEnabled = controlPort > 0;
     UniqueFd controlFd;
     if (controlEnabled) {
+        if (daemonAlreadyRunning(controlBindAddress, controlPort)) {
+            out << "daemon already running on "
+                << ((controlBindAddress.empty() || isAnyAddress(controlBindAddress)) ? "127.0.0.1"
+                                                                                     : controlBindAddress)
+                << ":" << controlPort << "\n";
+            return 0;
+        }
         controlFd.reset(createTcpServer(controlBindAddress, controlPort, err, "control"));
         if (!controlFd)
             return 1;
@@ -319,6 +346,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .lastPeerFile = lastPeerFile,
         .peerAddress = peerAddress,
         .broadcastAddress = broadcastAddress,
+        .flowServiceEnabled = flowServiceEnabled,
         .savedPeerPresenceEnabled = savedPeerPresenceEnabled,
         .savedPeerReconnectEnabled = savedPeerReconnectEnabled,
         .reconnectEnabled = reconnectEnabled,
@@ -459,11 +487,12 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                    "waiting for peer inbound reconnect\n";
                         }
                     } else {
+                        const PersistedPeerState failedPeerState = peerState;
                         peerState.valid = false;
                         reconnectEnabled = false;
                         savedPeerPresenceEnabled = false;
                         savedPeerReconnectEnabled = false;
-                        if (!removePeerStateFile(stateFile))
+                        if (failedPeerState.valid && !removePeerState(stateFile, failedPeerState))
                             err << "failed to remove partial peer state " << stateFile << "\n";
                         out << "pairing outbound did not finalize Settings/owner; cleared partial state and stopped "
                                "advertising\n";
@@ -743,6 +772,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                     resetState.enabled = true;
                                     resetState.localHostName = localHostName;
                                     resetState.localChannel = std::uint32_t(localChannel);
+                                    const PersistedPeerState removedPeerState = peerState;
                                     peerState = resetState;
                                     reconnectEnabled = false;
                                     savedPeerPresenceEnabled = false;
@@ -754,9 +784,9 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                     queuedSavedPeerOutbound = false;
                                     adState.startRemovePendingGuard(
                                         elapsedMs(daemonStart) + kPairAfterRemoveTimeoutMs, removeGuardFile, err);
-                                    if (!removePeerStateFile(stateFile))
+                                    if (removedPeerState.valid && !removePeerState(stateFile, removedPeerState))
                                         err << "failed to remove peer state " << stateFile << "\n";
-                                    if (!removePeerStateFile(lastPeerFile))
+                                    if (removedPeerState.valid && !removePeerState(lastPeerFile, removedPeerState))
                                         err << "failed to remove last-peer state " << lastPeerFile << "\n";
                                     out << "peer requested remove-from-flow over active session; cleared persisted "
                                            "reconnect state\n";
@@ -858,6 +888,10 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                     sentGlobalOwner = true;
                                     out << "sent GlobalData(SetOwnerPacket self) x1\n";
                                 }
+                            } else if (classifyClipboardPacket(innerClass) != lib::ClipboardPacketKind::Unknown) {
+                                (void)handleClipboardPacket(sock, sessionKeyId, sessionKey, localFlowSlot(),
+                                                            localHostName, bootstrapKeyId, bootstrapKey, clipboardState,
+                                                            innerClass, innerPayload, out, err, "peer");
                             }
                         } else
                             err << "failed to decrypt DeviceData inner: " << error << "\n";
@@ -878,9 +912,9 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                             continue;
                         }
                         out << "peer GlobalData owner=" << globalOwnerHost << " inner=" << globalInnerClass << "\n";
-                        (void)handleClipboardGlobalDataPacket(sock, sessionKeyId, sessionKey, localHostName,
-                                                              clipboardState, globalInnerClass, globalInnerPayload, out,
-                                                              err, "peer");
+                        (void)handleClipboardPacket(sock, sessionKeyId, sessionKey, localFlowSlot(), localHostName,
+                                                    bootstrapKeyId, bootstrapKey, clipboardState, globalInnerClass,
+                                                    globalInnerPayload, out, err, "peer");
                     } else
                         out << "session " << klass << " bytes=" << payload.size() << "\n";
                     continue;

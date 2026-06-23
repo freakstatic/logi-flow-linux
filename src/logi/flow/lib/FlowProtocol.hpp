@@ -160,12 +160,22 @@ struct PeerClientHelloMaterial {
 };
 
 struct ClipboardUpdatePayload {
-    std::uint32_t sequenceId = 0;
+    std::string hostName;
+    std::string clipboardId;
     std::vector<std::string> formats;
 };
 
+struct GetFormatDataPayload {
+    std::string hostName;
+    std::string clipboardId;
+    std::string requestId;
+    std::string formatName;
+};
+
 struct FormatDataPayload {
-    std::uint32_t sequenceId = 0;
+    std::string hostName;
+    std::string clipboardId;
+    std::string requestId;
     std::string formatName;
     Bytes data;
 };
@@ -239,13 +249,17 @@ std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength
 [[nodiscard]] ClipboardPacketKind classifyClipboardPacket(const std::string& farsClass);
 [[nodiscard]] bool isClipboardPacket(const std::string& farsClass);
 
-[[nodiscard]] bool parseClipboardUpdatePayload(const Bytes& payload, std::uint32_t* sequenceId,
-                                               std::vector<std::string>* formats);
+[[nodiscard]] bool parseClipboardUpdatePayload(const Bytes& payload, std::string* hostName,
+                                               std::string* clipboardId, std::vector<std::string>* formats);
+[[nodiscard]] bool parseClipboardUpdatePayload(const Bytes& payload, ClipboardUpdatePayload* parsed);
 [[nodiscard]] core::Result<ClipboardUpdatePayload> parseClipboardUpdatePayloadResult(const Bytes& payload);
-[[nodiscard]] bool parseGetFormatDataPayload(const Bytes& payload, std::uint32_t* sequenceId,
+[[nodiscard]] bool parseGetFormatDataPayload(const Bytes& payload, std::string* hostName,
+                                             std::string* clipboardId, std::string* requestId,
                                              std::string* formatName);
-[[nodiscard]] bool parseFormatDataPayload(const Bytes& payload, std::uint32_t* sequenceId, std::string* formatName,
-                                          Bytes* data);
+[[nodiscard]] bool parseGetFormatDataPayload(const Bytes& payload, GetFormatDataPayload* parsed);
+[[nodiscard]] bool parseFormatDataPayload(const Bytes& payload, std::string* hostName, std::string* clipboardId,
+                                          std::string* requestId, std::string* formatName, Bytes* data);
+[[nodiscard]] bool parseFormatDataPayload(const Bytes& payload, FormatDataPayload* parsed);
 [[nodiscard]] core::Result<FormatDataPayload> parseFormatDataPayloadResult(const Bytes& payload);
 
 [[nodiscard]] Bytes makeDeviceConnectBody(const char* packetClass, const std::string& hostName, std::uint32_t channel);
@@ -389,18 +403,23 @@ std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength
 
 // --- Clipboard packet builders ---
 
-[[nodiscard]] Bytes makeClipboardUpdateBody(std::uint32_t sequenceId, const std::vector<std::string>& formatNames);
-[[nodiscard]] Bytes makeFormatDataBody(std::uint32_t sequenceId, const std::string& formatName, const Bytes& data);
-[[nodiscard]] Bytes makeGetFormatDataBody(std::uint32_t sequenceId, const std::string& formatName);
-[[nodiscard]] Bytes makeClipboardUpdateFrame(const std::string& hostName, std::uint32_t sequenceId,
+[[nodiscard]] Bytes makeClipboardUpdateBody(const std::string& hostName, const std::string& clipboardId,
+                                            const std::vector<std::string>& formatNames);
+[[nodiscard]] Bytes makeFormatDataBody(const std::string& hostName, const std::string& clipboardId,
+                                       const std::string& requestId, const std::string& formatName, const Bytes& data);
+[[nodiscard]] Bytes makeGetFormatDataBody(const std::string& hostName, const std::string& clipboardId,
+                                          const std::string& requestId, const std::string& formatName);
+[[nodiscard]] Bytes makeClipboardUpdateFrame(const std::string& hostName, const std::string& clipboardId,
                                              const std::vector<std::string>& formatNames, const Bytes& sessionKeyId,
                                              const Bytes& sessionKey, std::string* error = nullptr);
-[[nodiscard]] Bytes makeGetFormatDataFrame(const std::string& hostName, std::uint32_t sequenceId,
-                                           const std::string& formatName, const Bytes& sessionKeyId,
-                                           const Bytes& sessionKey, std::string* error = nullptr);
-[[nodiscard]] Bytes makeFormatDataFrame(const std::string& hostName, std::uint32_t sequenceId,
-                                        const std::string& formatName, const Bytes& data, const Bytes& sessionKeyId,
-                                        const Bytes& sessionKey, std::string* error = nullptr);
+[[nodiscard]] Bytes makeGetFormatDataFrame(const std::string& hostName, const std::string& clipboardId,
+                                           const std::string& requestId, const std::string& formatName,
+                                           const Bytes& sessionKeyId, const Bytes& sessionKey,
+                                           std::string* error = nullptr);
+[[nodiscard]] Bytes makeFormatDataFrame(const std::string& hostName, const std::string& clipboardId,
+                                        const std::string& requestId, const std::string& formatName, const Bytes& data,
+                                        const Bytes& sessionKeyId, const Bytes& sessionKey,
+                                        std::string* error = nullptr);
 
 [[nodiscard]] bool extractClientHandshakeMaterial(const Bytes& clientBody, Bytes* clientPublicKey, Bytes* sessionKeyId,
                                                   Bytes* clientObject, std::string* error = nullptr);

@@ -8,41 +8,36 @@
 namespace logi::flow::cli {
 
 struct ClipboardSyncState {
-    std::uint32_t nextLocalSequenceId = 1;
-    std::uint32_t localSequenceId = 0;
+    std::string localClipboardId;
     std::string localFormat = "text/plain";
     Bytes localData;
 
-    std::uint32_t lastRequestedRemoteSequenceId = 0;
+    std::string lastRequestedRemoteClipboardId;
+    std::string lastRequestedRemoteRequestId;
     bool remotePending = false;
-    std::uint32_t remoteSequenceId = 0;
+    std::string remoteClipboardId;
+    std::string remoteRequestId;
     std::string remoteFormat;
     Bytes remoteData;
 
-    [[nodiscard]] std::uint32_t allocateLocalSequenceId() {
-        if (nextLocalSequenceId == 0)
-            nextLocalSequenceId = 1;
-        return nextLocalSequenceId++;
-    }
-
-    void rememberLocal(std::uint32_t sequenceId, std::string format, Bytes data) {
-        localSequenceId = sequenceId;
-        if (sequenceId >= nextLocalSequenceId)
-            nextLocalSequenceId = sequenceId + 1;
+    void rememberLocal(std::string clipboardId, std::string format, Bytes data) {
+        localClipboardId = std::move(clipboardId);
         localFormat = std::move(format);
         localData = std::move(data);
     }
 
-    void rememberRemote(std::uint32_t sequenceId, std::string format, Bytes data) {
+    void rememberRemote(std::string clipboardId, std::string requestId, std::string format, Bytes data) {
         remotePending = true;
-        remoteSequenceId = sequenceId;
+        remoteClipboardId = std::move(clipboardId);
+        remoteRequestId = std::move(requestId);
         remoteFormat = std::move(format);
         remoteData = std::move(data);
     }
 
     void clearRemotePending() {
         remotePending = false;
-        remoteSequenceId = 0;
+        remoteClipboardId.clear();
+        remoteRequestId.clear();
         remoteFormat.clear();
         remoteData.clear();
     }

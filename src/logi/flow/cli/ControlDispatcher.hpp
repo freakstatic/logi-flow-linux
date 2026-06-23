@@ -37,6 +37,7 @@ struct ControlDispatcher {
     const std::string& lastPeerFile;
     const std::string& peerAddress;  // cfg.peerAddress (saved peer from config)
     const std::string& broadcastAddress;
+    bool& flowServiceEnabled;
     bool& savedPeerPresenceEnabled;
     bool& savedPeerReconnectEnabled;
     bool& reconnectEnabled;
@@ -63,6 +64,8 @@ struct ControlDispatcher {
     //   "defer:unpair\n"     -> caller drops the session
     //   "defer:disable\n"    -> caller sends a Settings disable frame
     //   "defer:enable\n"     -> caller sends a Settings enable frame
+    //   "defer:peer-disable\n" -> caller sends a Settings disable frame
+    //   "defer:peer-enable\n"  -> caller sends a Settings enable frame
     //   "defer:clipboard\n"  -> caller sends a clipboard frame
     //   "defer:refresh-devices\n" -> caller reloads device settings and sends a Settings frame
     // The actual "send switch" work is delegated to `sendSwitch`.
