@@ -145,30 +145,30 @@ target_compile_options(thekogans_util PRIVATE
 )
 target_compile_definitions(thekogans_util
     PUBLIC
-        ${thekogans_common_compile_definitions}
-        THEKOGANS_UTIL_TYPE_Static
-        THEKOGANS_UTIL_TRANSACTED_FILE_ALLOCATOR_BLOCK_USE_MAGIC
-        THEKOGANS_UTIL_MAJOR_VERSION=0
-        THEKOGANS_UTIL_MINOR_VERSION=37
-        THEKOGANS_UTIL_PATCH_VERSION=1
-        THEKOGANS_UTIL_VERSION=0x00002501
-        ${thekogans_debug_compile_definitions}
+    ${thekogans_common_compile_definitions}
+    THEKOGANS_UTIL_TYPE_Static
+    THEKOGANS_UTIL_TRANSACTED_FILE_ALLOCATOR_BLOCK_USE_MAGIC
+    THEKOGANS_UTIL_MAJOR_VERSION=0
+    THEKOGANS_UTIL_MINOR_VERSION=37
+    THEKOGANS_UTIL_PATCH_VERSION=1
+    THEKOGANS_UTIL_VERSION=0x00002501
+    ${thekogans_debug_compile_definitions}
     PRIVATE
-        _LIB_THEKOGANS_UTIL_BUILD
+    _LIB_THEKOGANS_UTIL_BUILD
 )
 target_include_directories(thekogans_util
     PUBLIC
-        "${THEKOGANS_UTIL_ROOT}/include"
-        "${THEKOGANS_UTIL_ROOT}/include/3rdparty"
-        "${THEKOGANS_UTIL_ROOT}/include/3rdparty/private"
-        "${THEKOGANS_UTIL_ROOT}/include/3rdparty/private/zlib"
+    "${THEKOGANS_UTIL_ROOT}/include"
+    "${THEKOGANS_UTIL_ROOT}/include/3rdparty"
+    "${THEKOGANS_UTIL_ROOT}/include/3rdparty/private"
+    "${THEKOGANS_UTIL_ROOT}/include/3rdparty/private/zlib"
     PRIVATE
-        "${THEKOGANS_UTIL_ROOT}/src"
+    "${THEKOGANS_UTIL_ROOT}/src"
 )
 target_link_libraries(thekogans_util
     PUBLIC
-        Threads::Threads
-        ${CMAKE_DL_LIBS}
+    Threads::Threads
+    ${CMAKE_DL_LIBS}
 )
 
 set(thekogans_stream_sources
@@ -194,22 +194,22 @@ target_compile_options(thekogans_stream PRIVATE
 )
 target_compile_definitions(thekogans_stream
     PUBLIC
-        THEKOGANS_STREAM_TYPE_Static
-        THEKOGANS_STREAM_MAJOR_VERSION=0
-        THEKOGANS_STREAM_MINOR_VERSION=14
-        THEKOGANS_STREAM_PATCH_VERSION=0
-        THEKOGANS_STREAM_VERSION=0x00000e00
-        ${thekogans_debug_compile_definitions}
+    THEKOGANS_STREAM_TYPE_Static
+    THEKOGANS_STREAM_MAJOR_VERSION=0
+    THEKOGANS_STREAM_MINOR_VERSION=14
+    THEKOGANS_STREAM_PATCH_VERSION=0
+    THEKOGANS_STREAM_VERSION=0x00000e00
+    ${thekogans_debug_compile_definitions}
     PRIVATE
-        _LIB_THEKOGANS_STREAM_BUILD
+    _LIB_THEKOGANS_STREAM_BUILD
 )
 target_include_directories(thekogans_stream
     PUBLIC
-        "${THEKOGANS_STREAM_ROOT}/include"
+    "${THEKOGANS_STREAM_ROOT}/include"
 )
 target_link_libraries(thekogans_stream
     PUBLIC
-        thekogans_util
+    thekogans_util
 )
 
 set(thekogans_crypto_sources
@@ -217,7 +217,12 @@ set(thekogans_crypto_sources
     "${THEKOGANS_CRYPTO_ROOT}/src/3rdparty/fastpbkdf2/fastpbkdf2.c"
     "${THEKOGANS_CRYPTO_ROOT}/src/AsymmetricKey.cpp"
     "${THEKOGANS_CRYPTO_ROOT}/src/Authenticator.cpp"
-    "${THEKOGANS_CRYPTO_ROOT}/src/bcrypt.cpp"
+    # Upstream bcrypt.cpp excluded — its CheckPassword() call to
+    # crypto::TimeInsensitiveCompare is ambiguous with
+    # util::TimeInsensitiveCompare (thekogans bug).  We compile a
+    # no-op stub from cmake_includes/ instead.  See root CMakeLists.txt
+    # for details.  The submodule working tree is never modified.
+    "${CMAKE_SOURCE_DIR}/cmake_includes/thekogans/crypto/src/bcrypt.cpp"
     "${THEKOGANS_CRYPTO_ROOT}/src/Cipher.cpp"
     "${THEKOGANS_CRYPTO_ROOT}/src/CipherSuite.cpp"
     "${THEKOGANS_CRYPTO_ROOT}/src/CMAC.cpp"
@@ -273,25 +278,25 @@ target_compile_options(thekogans_crypto PRIVATE
 )
 target_compile_definitions(thekogans_crypto
     PUBLIC
-        THEKOGANS_CRYPTO_TYPE_Static
-        THEKOGANS_CRYPTO_MAJOR_VERSION=0
-        THEKOGANS_CRYPTO_MINOR_VERSION=12
-        THEKOGANS_CRYPTO_PATCH_VERSION=0
-        THEKOGANS_CRYPTO_VERSION=0x00000c00
-        ${thekogans_debug_compile_definitions}
+    THEKOGANS_CRYPTO_TYPE_Static
+    THEKOGANS_CRYPTO_MAJOR_VERSION=0
+    THEKOGANS_CRYPTO_MINOR_VERSION=12
+    THEKOGANS_CRYPTO_PATCH_VERSION=0
+    THEKOGANS_CRYPTO_VERSION=0x00000c00
+    ${thekogans_debug_compile_definitions}
     PRIVATE
-        _LIB_THEKOGANS_CRYPTO_BUILD
+    _LIB_THEKOGANS_CRYPTO_BUILD
 )
 target_include_directories(thekogans_crypto
     PUBLIC
-        "${THEKOGANS_CRYPTO_ROOT}/include"
-        "${THEKOGANS_CRYPTO_ROOT}/include/3rdparty/private"
+    "${THEKOGANS_CRYPTO_ROOT}/include"
+    "${THEKOGANS_CRYPTO_ROOT}/include/3rdparty/private"
 )
 target_link_libraries(thekogans_crypto
     PUBLIC
-        thekogans_util
-        OpenSSL::Crypto
-        OpenSSL::SSL
+    thekogans_util
+    OpenSSL::Crypto
+    OpenSSL::SSL
 )
 
 add_library(thekogans::util ALIAS thekogans_util)
@@ -324,24 +329,24 @@ if(LOGI_ENABLE_THEKOGANS_PACKET)
     )
     target_compile_definitions(thekogans_packet
         PUBLIC
-            THEKOGANS_PACKET_TYPE_Static
-            THEKOGANS_PACKET_MAJOR_VERSION=0
-            THEKOGANS_PACKET_MINOR_VERSION=4
-            THEKOGANS_PACKET_PATCH_VERSION=0
-            THEKOGANS_PACKET_VERSION=0x00000400
-            ${thekogans_debug_compile_definitions}
+        THEKOGANS_PACKET_TYPE_Static
+        THEKOGANS_PACKET_MAJOR_VERSION=0
+        THEKOGANS_PACKET_MINOR_VERSION=4
+        THEKOGANS_PACKET_PATCH_VERSION=0
+        THEKOGANS_PACKET_VERSION=0x00000400
+        ${thekogans_debug_compile_definitions}
         PRIVATE
-            _LIB_THEKOGANS_PACKET_BUILD
+        _LIB_THEKOGANS_PACKET_BUILD
     )
     target_include_directories(thekogans_packet
         PUBLIC
-            "${THEKOGANS_PACKET_ROOT}/include"
+        "${THEKOGANS_PACKET_ROOT}/include"
     )
     target_link_libraries(thekogans_packet
         PUBLIC
-            thekogans_util
-            thekogans_stream
-            thekogans_crypto
+        thekogans_util
+        thekogans_stream
+        thekogans_crypto
     )
 
     add_library(thekogans::packet ALIAS thekogans_packet)
