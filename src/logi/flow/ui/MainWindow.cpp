@@ -30,6 +30,7 @@
 #include <QVBoxLayout>
 #include <QVector>
 
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <limits>
@@ -104,7 +105,7 @@ public:
         setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
     }
 
-    QSize sizeHint() const override {
+    [[nodiscard]] QSize sizeHint() const override {
         constexpr int trackWidth = 46;
         constexpr int trackHeight = 24;
         constexpr int labelGap = 10;
@@ -202,18 +203,17 @@ QString localHostDisplayName() {
 
 }  // namespace
 
-MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
+MainWindow::MainWindow(QWidget* parent)
+    : QMainWindow(parent), m_pollTimer(new QTimer(this)), m_edgeDetector(new EdgeDetector(this)) {
     setupUi();
     loadPeerPlacementPreference();
 
     // Poll fast enough that peer-return cursor placement happens before the
     // handoff visibly lingers at the desktop's default position.
-    m_pollTimer = new QTimer(this);
     m_pollTimer->setInterval(100);
     connect(m_pollTimer, &QTimer::timeout, this, &MainWindow::onPollStatus);
 
     // Edge detector — uses /dev/input for Wayland/X11 compatibility
-    m_edgeDetector = new EdgeDetector(this);
     connect(m_edgeDetector, &EdgeDetector::edgeTriggered, this, &MainWindow::onEdgeTriggered);
     connect(m_edgeDetector, &EdgeDetector::errorOccurred, this, &MainWindow::onEdgeDetectorError);
     connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, &MainWindow::onClipboardChanged);
@@ -380,8 +380,7 @@ void MainWindow::setupUi() {
         connect(draggablePeerCard, &QWidget::customContextMenuRequested, this,
                 [this, draggablePeerCard](const QPoint& pos) {
                     QMenu menu(this);
-                    QAction* togglePeerAction =
-                        menu.addAction(m_peerEnabled ? tr("Disable peer") : tr("Enable peer"));
+                    QAction* togglePeerAction = menu.addAction(m_peerEnabled ? tr("Disable peer") : tr("Enable peer"));
                     const QAction* chosen = menu.exec(draggablePeerCard->mapToGlobal(pos));
                     if (chosen == togglePeerAction) {
                         if (m_peerEnabled)
@@ -519,7 +518,7 @@ void MainWindow::setupUi() {
 
 // --- One-shot TCP command: connect, send, read response, close ---
 void MainWindow::sendControlCommand(const QString& command) {
-    QTcpSocket* sock = new QTcpSocket(this);
+    auto* sock = new QTcpSocket(this);
     sock->setProperty("command", command);
     sock->setProperty("buffer", QByteArray());
 
@@ -727,10 +726,15 @@ void MainWindow::onPeerDisable() {
 }
 
 void MainWindow::onEdgeTriggered(int side, int direction, double pos) {
-    const QString sideName = side == EdgeDetector::Left    ? "left"
-                             : side == EdgeDetector::Right ? "right"
-                             : side == EdgeDetector::Top   ? "top"
-                                                           : "bottom";
+    QString sideName;
+    if (side == EdgeDetector::Left)
+        sideName = "left";
+    else if (side == EdgeDetector::Right)
+        sideName = "right";
+    else if (side == EdgeDetector::Top)
+        sideName = "top";
+    else
+        sideName = "bottom";
     QString dirName = direction == 0 ? "reverse" : "forward";
     m_edgeLabel->setText(tr("Edge: %1 pos=%2").arg(sideName).arg(pos, 0, 'f', 3));
 
@@ -758,10 +762,15 @@ void MainWindow::onEdgeTriggered(int side, int direction, double pos) {
     }
 
     if (side != expectedSide.value()) {
-        const QString expectedName = expectedSide.value() == EdgeDetector::Left    ? "left"
-                                     : expectedSide.value() == EdgeDetector::Right ? "right"
-                                     : expectedSide.value() == EdgeDetector::Top   ? "top"
-                                                                                   : "bottom";
+        QString expectedName;
+        if (expectedSide.value() == EdgeDetector::Left)
+            expectedName = "left";
+        else if (expectedSide.value() == EdgeDetector::Right)
+            expectedName = "right";
+        else if (expectedSide.value() == EdgeDetector::Top)
+            expectedName = "top";
+        else
+            expectedName = "bottom";
         m_logView->append(QString("[%1] Edge trigger ignored: %2 edge, peer is on %3 edge")
                               .arg(QDateTime::currentDateTime().toString("HH:mm:ss"))
                               .arg(sideName, expectedName));
@@ -810,11 +819,7 @@ void MainWindow::positionCursorFromPeerFlow(int direction, double pos) {
                                                    : total.left() + int(pos * double(std::max(1, total.width() - 1)));
 
     auto hasScreenAt = [&screens](const QPoint& point) {
-        for (const QRect& screen : screens) {
-            if (screen.contains(point))
-                return true;
-        }
-        return false;
+        return std::ranges::any_of(screens, [&point](const QRect& screen) { return screen.contains(point); });
     };
 
     auto primaryDistance = [desiredPrimary, horizontalPlacement](const QRect& screen) {
@@ -863,10 +868,15 @@ void MainWindow::positionCursorFromPeerFlow(int direction, double pos) {
         return;
 
     const int margin = 2;
-    const int x = horizontalPlacement ? (enterFromLeft ? targetScreen.left() + margin : targetScreen.right() - margin)
-                                      : std::clamp(desiredPrimary, targetScreen.left(), targetScreen.right());
-    const int y = horizontalPlacement ? std::clamp(desiredPrimary, targetScreen.top(), targetScreen.bottom())
-                                      : (enterFromTop ? targetScreen.top() + margin : targetScreen.bottom() - margin);
+    int x = 0;
+    int y = 0;
+    if (horizontalPlacement) {
+        x = enterFromLeft ? targetScreen.left() + margin : targetScreen.right() - margin;
+        y = std::clamp(desiredPrimary, targetScreen.top(), targetScreen.bottom());
+    } else {
+        x = std::clamp(desiredPrimary, targetScreen.left(), targetScreen.right());
+        y = enterFromTop ? targetScreen.top() + margin : targetScreen.bottom() - margin;
+    }
     QCursor::setPos(x, y);
     if (m_edgeDetector)
         m_edgeDetector->setCursorPosition(double(x - total.left()), double(y - total.top()), true);
@@ -899,10 +909,12 @@ std::optional<int> MainWindow::expectedEdgeSide() const {
 
 std::optional<int> MainWindow::resolvedPeerPlacementSide() const {
     if (m_userPeerPlacementSide.has_value())
-        return m_userPeerPlacementSide.value();
-    if (m_peerPlacementDirection.has_value())
-        return m_peerPlacementDirection.value() == EdgeDetector::Reverse ? std::optional<int>(EdgeDetector::Left)
-                                                                         : std::optional<int>(EdgeDetector::Right);
+        return m_userPeerPlacementSide;
+    if (m_peerPlacementDirection.has_value()) {
+        if (m_peerPlacementDirection.value() == EdgeDetector::Reverse)
+            return EdgeDetector::Left;
+        return EdgeDetector::Right;
+    }
 
     bool localOk = false;
     bool peerOk = false;
@@ -912,8 +924,9 @@ std::optional<int> MainWindow::resolvedPeerPlacementSide() const {
         return m_flowPaired ? std::optional<int>(EdgeDetector::Right) : std::nullopt;
     if (localChannel == peerChannel)
         return m_flowPaired ? std::optional<int>(EdgeDetector::Right) : std::nullopt;
-    return peerChannel < localChannel ? std::optional<int>(EdgeDetector::Left)
-                                      : std::optional<int>(EdgeDetector::Right);
+    if (peerChannel < localChannel)
+        return EdgeDetector::Left;
+    return EdgeDetector::Right;
 }
 
 void MainWindow::applyPeerPlacement(std::optional<int> side, bool persist) {
@@ -963,6 +976,8 @@ void MainWindow::applyPeerPlacement(std::optional<int> side, bool persist) {
                 m_connectionLineRight->setFixedWidth(2);
                 m_connectionLineRight->setFixedHeight(18);
                 break;
+            default:
+                break;
         }
         m_appliedPeerPlacementSide = resolvedSide;
     }
@@ -1009,12 +1024,16 @@ void MainWindow::updatePeerDragFeedback(const QPoint& globalPos) {
         QPoint topLeft;
     };
     const std::array<Anchor, 4> anchors{{
-        {EdgeDetector::Left,
-         QPoint(localRect.left() - gap - peerSize.width(), localRect.center().y() - (peerSize.height() / 2))},
-        {EdgeDetector::Right, QPoint(localRect.right() + 1 + gap, localRect.center().y() - (peerSize.height() / 2))},
-        {EdgeDetector::Top,
-         QPoint(localRect.center().x() - (peerSize.width() / 2), localRect.top() - gap - peerSize.height())},
-        {EdgeDetector::Bottom, QPoint(localRect.center().x() - (peerSize.width() / 2), localRect.bottom() + 1 + gap)},
+        Anchor{.side = EdgeDetector::Left,
+               .topLeft =
+                   QPoint(localRect.left() - gap - peerSize.width(), localRect.center().y() - (peerSize.height() / 2))},
+        Anchor{.side = EdgeDetector::Right,
+               .topLeft = QPoint(localRect.right() + 1 + gap, localRect.center().y() - (peerSize.height() / 2))},
+        Anchor{.side = EdgeDetector::Top,
+               .topLeft =
+                   QPoint(localRect.center().x() - (peerSize.width() / 2), localRect.top() - gap - peerSize.height())},
+        Anchor{.side = EdgeDetector::Bottom,
+               .topLeft = QPoint(localRect.center().x() - (peerSize.width() / 2), localRect.bottom() + 1 + gap)},
     }};
 
     int bestDistance = std::numeric_limits<int>::max();
@@ -1130,8 +1149,7 @@ void MainWindow::updateStatusDisplay() {
         if ((!fallbackPeer.hostName.isEmpty() && fallbackPeer.hostName != "—") || !fallbackPeer.address.isEmpty())
             m_knownPeers.push_back(fallbackPeer);
     }
-    auto primaryPeerIt = std::find_if(m_knownPeers.begin(), m_knownPeers.end(),
-                                      [](const PeerCardStatus& peer) { return peer.connected; });
+    auto primaryPeerIt = std::ranges::find_if(m_knownPeers, [](const PeerCardStatus& peer) { return peer.connected; });
     if (primaryPeerIt == m_knownPeers.end() && !m_knownPeers.empty())
         primaryPeerIt = m_knownPeers.begin();
     PeerCardStatus primaryPeer;
@@ -1190,7 +1208,14 @@ void MainWindow::updateStatusDisplay() {
         m_localCardDetailLabel->setText(tr("Channel %1").arg(displayEasySwitchChannel(m_flowChannel)));
         m_localCardDetailLabel->setVisible(true);
     }
-    m_localCardStateLabel->setText(m_flowConnected ? tr("CONNECTED") : (m_flowPaired ? tr("READY") : tr("IDLE")));
+    QString localStateText;
+    if (m_flowConnected)
+        localStateText = tr("CONNECTED");
+    else if (m_flowPaired)
+        localStateText = tr("READY");
+    else
+        localStateText = tr("IDLE");
+    m_localCardStateLabel->setText(localStateText);
     m_peerCardTitleLabel->setText(peerCardTitle);
     if (m_flowConnected) {
         m_peerCardDetailLabel->setText(QString());
@@ -1204,9 +1229,16 @@ void MainWindow::updateStatusDisplay() {
         m_peerCardDetailLabel->setVisible(true);
     }
     const bool primaryConnected = hasPrimaryPeer && primaryPeer.connected;
-    m_peerCardStateLabel->setText(
-        primaryConnected ? tr("CONNECTED")
-                         : (!m_peerEnabled ? tr("DISABLED") : (m_flowPaired ? tr("PAIRED") : tr("OFFLINE"))));
+    QString peerStateText;
+    if (primaryConnected)
+        peerStateText = tr("CONNECTED");
+    else if (!m_peerEnabled)
+        peerStateText = tr("DISABLED");
+    else if (m_flowPaired)
+        peerStateText = tr("PAIRED");
+    else
+        peerStateText = tr("OFFLINE");
+    m_peerCardStateLabel->setText(peerStateText);
     std::optional<PeerCardStatus> secondaryPeer;
     for (const PeerCardStatus& peer : m_knownPeers) {
         if (hasPrimaryPeer && peer.hostName == primaryPeer.hostName && peer.address == primaryPeer.address &&
@@ -1230,8 +1262,14 @@ void MainWindow::updateStatusDisplay() {
                     tr("Peer channel %1").arg(displayEasySwitchChannel(secondaryPeer->channel)));
             }
             m_secondaryPeerCardDetailLabel->setVisible(true);
-            m_secondaryPeerCardStateLabel->setText(
-                secondaryPeer->connected ? tr("CONNECTED") : (secondaryPeer->enabled ? tr("PAIRED") : tr("DISABLED")));
+            QString secondaryStateText;
+            if (secondaryPeer->connected)
+                secondaryStateText = tr("CONNECTED");
+            else if (secondaryPeer->enabled)
+                secondaryStateText = tr("PAIRED");
+            else
+                secondaryStateText = tr("DISABLED");
+            m_secondaryPeerCardStateLabel->setText(secondaryStateText);
             m_secondaryPeerCardFrame->show();
         } else {
             m_secondaryPeerCardFrame->hide();
@@ -1256,8 +1294,10 @@ void MainWindow::updateStatusDisplay() {
         const int direction = map.value("peerFlowDirection", "-1").toInt(&dirOk);
         const double pos = map.value("peerFlowPos", "0.5").toDouble(&posOk);
         if (dirOk && posOk) {
-            m_peerPlacementDirection =
-                direction == EdgeDetector::Reverse ? EdgeDetector::Forward : EdgeDetector::Reverse;
+            if (direction == EdgeDetector::Reverse)
+                m_peerPlacementDirection = EdgeDetector::Forward;
+            else
+                m_peerPlacementDirection = EdgeDetector::Reverse;
             if (firstStatus) {
                 m_lastPeerFlowSeq = peerFlowSeq;
             } else if (peerFlowSeq != m_lastPeerFlowSeq) {
@@ -1280,10 +1320,15 @@ void MainWindow::updateStatusDisplay() {
     }
 
     if (const auto direction = resolvedPeerPlacementSide(); direction.has_value()) {
-        const QString directionName = direction.value() == EdgeDetector::Left    ? tr("left")
-                                      : direction.value() == EdgeDetector::Right ? tr("right")
-                                      : direction.value() == EdgeDetector::Top   ? tr("top")
-                                                                                 : tr("bottom");
+        QString directionName;
+        if (direction.value() == EdgeDetector::Left)
+            directionName = tr("left");
+        else if (direction.value() == EdgeDetector::Right)
+            directionName = tr("right");
+        else if (direction.value() == EdgeDetector::Top)
+            directionName = tr("top");
+        else
+            directionName = tr("bottom");
         m_edgeLabel->setText(tr("Peer appears on the %1 edge").arg(directionName));
     } else {
         m_edgeLabel->setText(tr("Edge detection active"));

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "logi/flow/lib/FlowProtocol.hpp"
+#include "thekogans/util/Buffer.h"
 
 #include <algorithm>
 #include <cctype>
@@ -12,6 +13,8 @@
 
 namespace logi::flow::lib {
 
+namespace tutil = thekogans::util;
+
 inline constexpr std::string_view kFallbackIdentityHex = "0006b0234c477493";
 inline constexpr std::string_view kDefaultAllocator = "DefaultAllocator";
 inline constexpr std::size_t kX25519KeySize = 32;
@@ -20,6 +23,47 @@ inline constexpr std::uint32_t kUnsetChannel = 0xffffffffu;
 
 inline unsigned char byteAt(std::string_view data, std::size_t offset) {
     return static_cast<unsigned char>(data[offset]);
+}
+
+/// Extract a Bytes range from a thekogans Buffer's read pointer.
+/// Shared across all protocol TUs to avoid duplication.
+inline Bytes bytesFromBuffer(const tutil::Buffer& buffer) {
+    return {reinterpret_cast<const char*>(buffer.GetReadPtr()), buffer.GetDataAvailableForReading()};
+}
+
+/// Read a big-endian network value from a byte range at the given offset.
+/// Returns std::nullopt on bounds or parse failure.
+template <typename T>
+std::optional<T> readNetworkValue(const Bytes& data, int offset) noexcept {
+    if (offset < 0 || offset + static_cast<int>(sizeof(T)) > static_cast<int>(data.size()))
+        return std::nullopt;
+    try {
+        tutil::TenantReadBuffer reader(tutil::NetworkEndian,
+                                       const_cast<char*>(data.data() + static_cast<std::size_t>(offset)), sizeof(T));
+        T value{};
+        reader >> value;
+        return value;
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+/// Read a pair of big-endian network values from a byte range.
+template <typename T1, typename T2>
+bool readNetworkPair(const Bytes& data, int offset, T1* first, T2* second) noexcept {
+    if (!first || !second || offset < 0 ||
+        offset + static_cast<int>(sizeof(T1) + sizeof(T2)) > static_cast<int>(data.size())) {
+        return false;
+    }
+    try {
+        tutil::TenantReadBuffer reader(tutil::NetworkEndian,
+                                       const_cast<char*>(data.data() + static_cast<std::size_t>(offset)),
+                                       sizeof(T1) + sizeof(T2));
+        reader >> *first >> *second;
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 inline void append(Bytes* out, std::string_view value) {
@@ -31,8 +75,7 @@ inline std::uint8_t u8(char c) {
 }
 
 inline std::string lowerAscii(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return s;
 }
 
@@ -45,6 +88,15 @@ inline bool endsWithAscii(std::string_view s, std::string_view p) {
 }
 
 void setFlowProtocolError(std::string* error, std::string message);
+
+/// Extract a human-readable message from the currently-active exception.
+/// Handles thekogans::util::Exception, std::exception, and unknown exceptions.
+[[nodiscard]] std::string currentExceptionMessage();
+
+/// Capture the current exception message into \p error (if non-null) and
+/// return false.  Uses \p fallback if the exception message is empty.
+bool captureCurrentException(std::string* error, std::string_view fallback);
+
 [[nodiscard]] Bytes deviceIdentity();
 [[nodiscard]] Bytes makeFarsPacket(std::string_view packetClass, std::uint16_t version, const Bytes& payload);
 [[nodiscard]] bool replacePacketHostAndResize(Bytes* body, const std::string& hostName, std::string* error = nullptr);

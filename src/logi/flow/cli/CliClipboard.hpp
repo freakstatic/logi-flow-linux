@@ -1,8 +1,8 @@
 
 #pragma once
 
-#include "logi/flow/cli/ClipboardSyncState.hpp"
 #include "logi/flow/cli/CliTypes.hpp"
+#include "logi/flow/cli/ClipboardSyncState.hpp"
 
 #include <optional>
 #include <string>

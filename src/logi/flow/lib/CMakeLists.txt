@@ -8,6 +8,8 @@ add_library(logi-flow-protocol STATIC
     FlowProtocolHandshake.cpp
     FlowProtocol.hpp
     FlowProtocolInternal.hpp
+    ClipboardInflate.cpp
+    ClipboardInflate.hpp
     PlaintextPacket.cpp
     PlaintextPacket.hpp
     MarconiCrypto.cpp
@@ -25,6 +27,10 @@ target_link_libraries(logi-flow-protocol PUBLIC
     thekogans::stream
     thekogans::crypto
 )
+
+# zlib for clipboard payload decompression
+find_package(ZLIB REQUIRED)
+target_link_libraries(logi-flow-protocol PUBLIC ZLIB::ZLIB)
 
 target_compile_features(logi-flow-protocol PUBLIC cxx_std_20)
 

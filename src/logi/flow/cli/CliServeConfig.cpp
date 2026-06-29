@@ -7,6 +7,7 @@
 #include "logi/flow/cli/SocketUtil.hpp"  // defaultIpv4BroadcastAddress, validIpOrAny, systemHostName
 
 #include <filesystem>
+#include <iostream>
 #include <sstream>
 
 namespace logi::flow::cli {
@@ -87,8 +88,7 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
     // next `device show` displays a valid path instead of a stale one.
     bool settingsDirty = false;
     if (const auto resolved = resolveConfiguredFlowDevice(cfg.daemonSettings); resolved.has_value()) {
-        if (cfg.daemonSettings.flowDevice.has_value() &&
-            cfg.daemonSettings.flowDevice->path != resolved->path) {
+        if (cfg.daemonSettings.flowDevice.has_value() && cfg.daemonSettings.flowDevice->path != resolved->path) {
             cfg.daemonSettings.flowDevice->path = resolved->path;
             settingsDirty = true;
         }
@@ -100,8 +100,10 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
             settingsDirty = true;
         }
     }
-    if (settingsDirty)
-        saveDaemonSettings(defaultDaemonSettingsFilePath(), cfg.daemonSettings);
+    if (settingsDirty) {
+        if (!saveDaemonSettings(defaultDaemonSettingsFilePath(), cfg.daemonSettings))
+            std::cerr << "warning: failed to save daemon settings\n";
+    }
 
     cfg.flowDevicePath = argValue(args, "--flow-device");
     if (cfg.flowDevicePath.empty()) {
@@ -160,7 +162,8 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
         cfg.localChannel = *v;
     } else {
         if (cfg.flowDevicePath.empty()) {
-            err << "missing Flow channel; pass --flow-channel N, --flow-device /dev/hidrawN, or configure one with `logi-flow-cli device add --kind mouse ...`\n";
+            err << "missing Flow channel; pass --flow-channel N, --flow-device /dev/hidrawN, or configure one with "
+                   "`logi-flow-cli device add --kind mouse ...`\n";
             return std::nullopt;
         }
         std::string hidMessage;
@@ -170,8 +173,8 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
         } else {
             if (const auto fallback = fallbackFlowChannel(cfg); fallback.has_value()) {
                 cfg.localChannel = fallback.value();
-                out << "selected fallback flowChannel=" << cfg.localChannel << " because Easy-Switch inference failed: "
-                    << hidMessage << "\n";
+                out << "selected fallback flowChannel=" << cfg.localChannel
+                    << " because Easy-Switch inference failed: " << hidMessage << "\n";
             } else {
                 err << "failed to infer Flow channel from Easy-Switch: " << hidMessage << "\n";
                 return std::nullopt;
@@ -207,8 +210,9 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
 
 std::string formatServeConfigBanner(const ServeConfig& cfg) {
     std::ostringstream out;
-    out << (cfg.manualAdvertise ? "listening as " : "advertising/listening as ") << cfg.localHostName << " flowChannel="
-        << cfg.localChannel << " flowSlot=" << flowSlotFromLocalChannel(std::uint32_t(cfg.localChannel));
+    out << (cfg.manualAdvertise ? "listening as " : "advertising/listening as ") << cfg.localHostName
+        << " flowChannel=" << cfg.localChannel
+        << " flowSlot=" << flowSlotFromLocalChannel(std::uint32_t(cfg.localChannel));
     out << " tcp=" << cfg.bindAddress << ":" << kFlowTunnelPort << " broadcast=" << cfg.broadcastAddress
         << (cfg.runForever ? " forever" : "")
         << (cfg.controlPort > 0 ? " control=" + cfg.controlBindAddress + ":" + std::to_string(cfg.controlPort) : "")

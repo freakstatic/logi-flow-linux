@@ -25,7 +25,7 @@ Bytes sendPeerSettingsControlFrame(int sock, const Bytes& sessionKeyId, const By
         sessionKey, &error);
     if (frame.empty())
         return Bytes("error SettingsPacket build/encrypt failed: " + error + "\n");
-    if (writeAll(sock, frame) <= 0)
+    if (!writeAll(sock, frame))
         return Bytes("error SettingsPacket write failed\n");
 
     if (message)

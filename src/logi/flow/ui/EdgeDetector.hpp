@@ -98,6 +98,14 @@ private:
     // File descriptors
     QList<int> m_fds;
 
+    // Absolute-axis range for touchpad scaling (queried via EVIOCGABS).
+    // When non-zero, ABS_X/ABS_Y values are scaled from [absMin, absMax]
+    // to [0, screenWidth-1] / [0, screenHeight-1].
+    int m_absMinX = 0;
+    int m_absMaxX = 0;
+    int m_absMinY = 0;
+    int m_absMaxY = 0;
+
     // Thread
     QThread* m_thread = nullptr;
 };

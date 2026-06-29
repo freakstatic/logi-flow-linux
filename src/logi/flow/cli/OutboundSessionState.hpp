@@ -3,8 +3,10 @@
 
 #include "logi/flow/cli/CliTypes.hpp"
 
-#include <optional>
+#include <openssl/crypto.h>
+
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace logi::flow::cli {
@@ -49,6 +51,11 @@ struct OutboundSessionState {
         peerChannel = 0;
         lastSettingsCounter = 0;
         frames = 0;
+        // Securely wipe key material before clearing.
+        if (!sessionKeyId.empty())
+            OPENSSL_cleanse(sessionKeyId.data(), sessionKeyId.size());
+        if (!sessionKey.empty())
+            OPENSSL_cleanse(sessionKey.data(), sessionKey.size());
         sessionKeyId.clear();
         sessionKey.clear();
         sockFd = -1;

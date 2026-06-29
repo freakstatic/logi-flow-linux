@@ -223,12 +223,8 @@ QStringList EdgeDetector::findMouseDevices() const {
         }
 
         if ((relbits & (1UL << REL_X)) && (relbits & (1UL << REL_Y))) {
-            // This is a mouse device
-            std::array<char, 256> namebuf{};
-            if (ioctl(fd, EVIOCGNAME(namebuf.size()), namebuf.data()) >= 0) {
-                // Skip Logitech USB Receiver (keyboard part) — we want mouse only
-                // But actually we want ANY device that reports REL_X/REL_Y
-            }
+            // This is a mouse-like device.  We accept all devices that report
+            // REL_X/REL_Y (mice, trackballs, Logitech receiver mouse part).
             devices.append(path);
         }
         close(fd);
@@ -242,13 +238,26 @@ int EdgeDetector::openDevices(const QStringList& devices) {
         return -1;
     }
 
-    // Use the first mouse device found
-    for (const QString& path : devices) {
-        int fd = open(path.toLatin1().constData(), O_RDONLY | O_NONBLOCK);
-        if (fd >= 0) {
-            // Try to grab the device (exclusive access) — fail gracefully
-            // We DON'T grab because we only want to observe, not consume events
-            m_fds.append(fd);
+    // Use only the first mouse device found.  Opening all mouse devices
+    // causes duplicate motion events (touchpad + external mouse both
+    // fire REL_X/REL_Y), resulting in double cursor displacement.
+    const QString& path = devices.first();
+    int fd = open(path.toLatin1().constData(), O_RDONLY | O_NONBLOCK);
+    if (fd >= 0) {
+        // We DON'T grab because we only want to observe, not consume events.
+        m_fds.append(fd);
+
+        // Query the absolute axis range for touchpad scaling.
+        // If the device reports ABS_X/ABS_Y, we need to scale from
+        // the device's range to screen pixels.
+        input_absinfo absInfo{};
+        if (ioctl(fd, EVIOCGABS(ABS_X), &absInfo) >= 0) {
+            m_absMinX = absInfo.minimum;
+            m_absMaxX = absInfo.maximum;
+        }
+        if (ioctl(fd, EVIOCGABS(ABS_Y), &absInfo) >= 0) {
+            m_absMinY = absInfo.minimum;
+            m_absMaxY = absInfo.maximum;
         }
     }
     return m_fds.isEmpty() ? -1 : 0;
@@ -296,11 +305,10 @@ void EdgeDetector::stop() {
     }
     m_running.store(false);
     if (m_thread) {
+        // The read loop polls m_running every 100ms via select(), so
+        // wait(2000) should always succeed.  Do not use terminate()
+        // as it can leave mutexes locked and resources leaked.
         m_thread->wait(2000);
-        if (m_thread->isRunning()) {
-            m_thread->terminate();
-            m_thread->wait(1000);
-        }
         m_thread->deleteLater();
         m_thread = nullptr;
     }
@@ -480,16 +488,35 @@ void EdgeDetector::processEvent(int fd) {
                     break;
             }
         } else if (ev.type == EV_ABS) {
+            int screenWidth = 0;
+            int screenHeight = 0;
+            {
+                QMutexLocker geomLock(&m_geometryMutex);
+                screenWidth = m_screenWidth;
+                screenHeight = m_screenHeight;
+            }
             QMutexLocker lock(&m_cursorMutex);
             switch (ev.code) {
                 case ABS_X:
-                    // Touchpad absolute X — map to screen coords
-                    // These are typically 0-1024 or similar
-                    m_cursorX = ev.value;  // Will need scaling if touchpad
+                    // Scale touchpad absolute X from device range to screen
+                    // pixels.  Without this, raw values (e.g. 0–1024) are
+                    // assigned directly to pixel coordinates, leaving the
+                    // cursor stuck in the top-left quadrant.
+                    if (m_absMaxX > m_absMinX && screenWidth > 0) {
+                        m_cursorX = static_cast<double>(ev.value - m_absMinX) /
+                                    static_cast<double>(m_absMaxX - m_absMinX) * static_cast<double>(screenWidth - 1);
+                    } else {
+                        m_cursorX = static_cast<double>(ev.value);
+                    }
                     sawPointerMotion = true;
                     break;
                 case ABS_Y:
-                    m_cursorY = ev.value;
+                    if (m_absMaxY > m_absMinY && screenHeight > 0) {
+                        m_cursorY = static_cast<double>(ev.value - m_absMinY) /
+                                    static_cast<double>(m_absMaxY - m_absMinY) * static_cast<double>(screenHeight - 1);
+                    } else {
+                        m_cursorY = static_cast<double>(ev.value);
+                    }
                     sawPointerMotion = true;
                     break;
             }

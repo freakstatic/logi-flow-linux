@@ -89,7 +89,7 @@ target_compile_options(logi-flow-cli PRIVATE
 )
 
 if(LOGI_FLOW_LOG_LEVEL)
-    target_compile_definitions(logi-flow-cli PUBLIC
+    target_compile_definitions(logi-flow-cli PRIVATE
         LOGI_FLOW_LOG_LEVEL=${LOGI_FLOW_LOG_LEVEL}
     )
 endif()

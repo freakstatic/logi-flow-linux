@@ -1,5 +1,6 @@
 #include "logi/flow/lib/MarconiCrypto.hpp"
 
+#include "logi/flow/lib/FlowProtocolInternal.hpp"
 #include "thekogans/crypto/Cipher.h"
 #include "thekogans/crypto/CiphertextHeader.h"
 #include "thekogans/crypto/Curve25519.h"
@@ -35,10 +36,6 @@ namespace tutil = thekogans::util;
 
 ByteSpan asBytes(std::string_view data) {
     return {reinterpret_cast<const unsigned char*>(data.data()), data.size()};
-}
-
-unsigned char byteAt(std::string_view data, std::size_t offset) {
-    return static_cast<unsigned char>(data[offset]);
 }
 
 std::uint16_t be16(std::string_view data, std::size_t offset) {
@@ -267,28 +264,8 @@ bool readPcapngPackets(std::string_view data, std::vector<PcapPacket>* packets, 
     return true;
 }
 
-void setError(std::string* error, std::string_view message) {
-    if (error)
-        *error = message;
-}
-
-std::string currentExceptionMessage() {
-    try {
-        throw;
-    } catch (const tutil::Exception& ex) {
-        return ex.what();
-    } catch (const std::exception& ex) {
-        return ex.what();
-    } catch (...) {
-        return "unknown exception";
-    }
-}
-
-bool captureCurrentException(std::string* error, std::string_view fallback) {
-    const std::string message = currentExceptionMessage();
-    setError(error, message.empty() ? fallback : std::string(message));
-    return false;
-}
+// currentExceptionMessage and captureCurrentException are now shared
+// via FlowProtocolInternal.hpp.
 
 tcrypto::OpenSSLInit& ensureThekogansCryptoInit() {
     static tcrypto::OpenSSLInit init(true, static_cast<tutil::ui32>(tcrypto::OpenSSLInit::DEFAULT_ENTROPY_NEEDED),
@@ -308,7 +285,7 @@ const EVP_MD* resolveDigest(const char* digestName, std::string* error) {
 
 tcrypto::SymmetricKey::SharedPtr makeSymmetricKey(const Bytes& key, const Bytes* keyId, std::string* error) {
     if (key.size() != 32) {
-        setError(error, "AES-256-GCM key must be 32 bytes");
+        setFlowProtocolError(error, "AES-256-GCM key must be 32 bytes");
         return {};
     }
 
@@ -316,7 +293,7 @@ tcrypto::SymmetricKey::SharedPtr makeSymmetricKey(const Bytes& key, const Bytes*
         ensureThekogansCryptoInit();
         if (keyId) {
             if (keyId->size() != tcrypto::ID::SIZE) {
-                setError(error, "Marconi key id must be 32 bytes");
+                setFlowProtocolError(error, "Marconi key id must be 32 bytes");
                 return {};
             }
             const tcrypto::ID id = tcrypto::ID::FromHexString(bytesToHex(*keyId));
@@ -349,7 +326,7 @@ Bytes hexToBytes(std::string hex, bool* ok, std::string* error) {
     if (hex.size() % 2 != 0) {
         if (ok)
             *ok = false;
-        setError(error, "hex string has odd length");
+        setFlowProtocolError(error, "hex string has odd length");
         return {};
     }
 
@@ -390,7 +367,7 @@ std::string bytesToHex(const Bytes& data) {
 Bytes deriveFromSecretAndSalt(const Bytes& secret, const Bytes& salt, int keyLength, int count, const char* digestName,
                               std::string* error) {
     if (secret.empty() || keyLength <= 0 || count <= 0) {
-        setError(error, "secret, key length, and count must be non-zero");
+        setFlowProtocolError(error, "secret, key length, and count must be non-zero");
         return {};
     }
 
@@ -413,7 +390,7 @@ bool parseMarconiFrame(const Bytes& payload, Frame* frame, std::string* error) {
     if (!frame)
         return false;
     if (payload.size() < tcrypto::FrameHeader::SIZE + tcrypto::CiphertextHeader::SIZE + 1) {
-        setError(error, "payload too short for Marconi frame");
+        setFlowProtocolError(error, "payload too short for Marconi frame");
         return false;
     }
     try {
@@ -425,7 +402,7 @@ bool parseMarconiFrame(const Bytes& payload, Frame* frame, std::string* error) {
         if (!ciphertextHeader.IsValid(frameHeader.ciphertextLength) ||
             frameHeader.ciphertextLength != tcrypto::CiphertextHeader::SIZE + ciphertextHeader.GetTotalLength() ||
             payload.size() != tcrypto::FrameHeader::SIZE + frameHeader.ciphertextLength) {
-            setError(error, "invalid frame lengths");
+            setFlowProtocolError(error, "invalid frame lengths");
             return false;
         }
 
@@ -531,11 +508,11 @@ std::string packetClassName(const Bytes& plaintext) {
 
 Bytes buildMarconiFrame(const Bytes& keyId, const Bytes& key, const Bytes& plaintext, std::string* error) {
     if (keyId.size() != 32 || key.size() != 32) {
-        setError(error, "keyId/key lengths are invalid");
+        setFlowProtocolError(error, "keyId/key lengths are invalid");
         return {};
     }
     if (plaintext.empty()) {
-        setError(error, "plaintext must be non-empty");
+        setFlowProtocolError(error, "plaintext must be non-empty");
         return {};
     }
 
@@ -573,7 +550,7 @@ X25519KeyPair generateX25519KeyPair(std::string* error) {
 
 Bytes deriveX25519SharedSecret(const Bytes& privateKey, const Bytes& peerPublicKey, std::string* error) {
     if (privateKey.size() != 32 || peerPublicKey.size() != 32) {
-        setError(error, "X25519 private/public keys must be 32 bytes");
+        setFlowProtocolError(error, "X25519 private/public keys must be 32 bytes");
         return {};
     }
 
@@ -592,7 +569,7 @@ Bytes deriveX25519SharedSecret(const Bytes& privateKey, const Bytes& peerPublicK
 
 Bytes randomBytes(int length, std::string* error) {
     if (length <= 0) {
-        setError(error, "random length must be positive");
+        setFlowProtocolError(error, "random length must be positive");
         return {};
     }
     try {
@@ -600,7 +577,7 @@ Bytes randomBytes(int length, std::string* error) {
         const std::size_t generated =
             tutil::RandomSource::Instance()->GetSeedOrBytes(out.data(), static_cast<std::size_t>(length));
         if (generated != static_cast<std::size_t>(length)) {
-            setError(error, "RandomSource returned too few bytes");
+            setFlowProtocolError(error, "RandomSource returned too few bytes");
             return {};
         }
         return out;
@@ -623,7 +600,7 @@ bool readPcapPackets(const std::string& path, std::vector<PcapPacket>* packets, 
     }
     Bytes data(std::istreambuf_iterator<char>(file), {});
     if (data.size() < 24) {
-        setError(error, "pcap too short");
+        setFlowProtocolError(error, "pcap too short");
         return false;
     }
 

@@ -2,18 +2,18 @@
 #include "logi/flow/cli/OutboundHandshakeRunner.hpp"
 
 #include "logi/flow/cli/CliClipboard.hpp"
-#include "logi/flow/cli/ClipboardSession.hpp"
 #include "logi/flow/cli/CliCommon.hpp"
 #include "logi/flow/cli/CliServeConfig.hpp"
+#include "logi/flow/cli/ClipboardSession.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
 #include "logi/flow/lib/FlowProtocol.hpp"
 #include "logi/flow/lib/PlaintextPacket.hpp"
 
 #include <sys/socket.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
-#include <algorithm>
 
 namespace logi::flow::cli {
 namespace {
@@ -26,11 +26,12 @@ using logi::flow::cli::left;
 using logi::flow::cli::setNonblock;
 using logi::flow::cli::UniqueFd;
 using logi::flow::cli::writeAll;
+using logi::flow::lib::analyzeSettingsReplyPlan;
+using logi::flow::lib::classifyClipboardPacket;
 using logi::flow::lib::decryptAesGcm;
 using logi::flow::lib::decryptInnerDeviceData;
 using logi::flow::lib::deriveFromSecretAndSalt;
 using logi::flow::lib::deriveX25519SharedSecret;
-using logi::flow::lib::analyzeSettingsReplyPlan;
 using logi::flow::lib::extractClientHandshakeMaterial;
 using logi::flow::lib::extractDeviceDataSettingsTail;
 using logi::flow::lib::flowSlotFromLocalChannel;
@@ -51,9 +52,8 @@ using logi::flow::lib::parsePlaintextFarsPacket;
 using logi::flow::lib::parseSettingsRows;
 using logi::flow::lib::readU32BeAt;
 using logi::flow::lib::settingsCounterFromPayload;
-using logi::flow::lib::takeOneFrame;
 using logi::flow::lib::SettingsReplyPlan;
-using logi::flow::lib::classifyClipboardPacket;
+using logi::flow::lib::takeOneFrame;
 
 std::string hexPreview(const Bytes& bytes, std::size_t maxBytes = 256) {
     if (bytes.empty())
@@ -139,7 +139,7 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
     }
 
     Bytes clientHelloFrame = makeClientHelloFrame(clientHello.clientHelloBody, bootstrapKeyId, bootstrapKey, &error);
-    if (writeAll(outSockFd, clientHelloFrame) <= 0) {
+    if (!writeAll(outSockFd, clientHelloFrame)) {
         err << "outbound ClientHello write failed\n";
         return outFrames;
     }
@@ -173,14 +173,14 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
     std::optional<PendingOutboundSwitchRetry> pendingOutboundSwitchRetry;
     auto sendOutboundInitiateFlowFrame = [&](std::uint32_t direction, float position, const char* errorPrefix) {
         std::string switchError;
-        Bytes frame = makeInitiateFlowDeviceDataFrame(localFlowSlot(), direction, position, bootstrapKeyId,
-                                                      bootstrapKey, outboundSession.sessionKeyId,
-                                                      outboundSession.sessionKey, &switchError);
+        Bytes frame =
+            makeInitiateFlowDeviceDataFrame(localFlowSlot(), direction, position, bootstrapKeyId, bootstrapKey,
+                                            outboundSession.sessionKeyId, outboundSession.sessionKey, &switchError);
         if (frame.empty()) {
             err << errorPrefix << " build/encrypt failed: " << switchError << "\n";
             return false;
         }
-        if (writeAll(outSockFd, frame) <= 0) {
+        if (!writeAll(outSockFd, frame)) {
             err << errorPrefix << " write failed\n";
             return false;
         }
@@ -208,10 +208,10 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
         }
         pendingOutboundInitiateFlow = true;
         if (request.adaptiveRetry) {
-            pendingOutboundSwitchRetry = PendingOutboundSwitchRetry{
-                .direction = request.direction,
-                .position = request.position,
-                .dueAt = Clock::now() + std::chrono::milliseconds(ctx.initiateFlowRetryMs)};
+            pendingOutboundSwitchRetry =
+                PendingOutboundSwitchRetry{.direction = request.direction,
+                                           .position = request.position,
+                                           .dueAt = Clock::now() + std::chrono::milliseconds(ctx.initiateFlowRetryMs)};
         }
         out << "flushed queued outbound InitiateFlowPacket direction=" << request.direction
             << " pos=" << request.position << " count=" << request.count
@@ -220,7 +220,8 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
     };
 
     auto outHeartbeatTime = Clock::now();
-    while (outConnected && !outReturnToMainLoop && (runForever || elapsedMs(outStart) < ctx.outboundHandshakeTimeoutMs)) {
+    while (outConnected && !outReturnToMainLoop &&
+           (runForever || elapsedMs(outStart) < ctx.outboundHandshakeTimeoutMs)) {
         preSessionControl.process();
         flushPendingSwitchIfReady();
         int flowWaitMs = int(ctx.flowSocketReadMs);
@@ -234,7 +235,8 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
             if (pendingOutboundSwitchRetry.has_value() && Clock::now() >= pendingOutboundSwitchRetry->dueAt &&
                 pendingOutboundInitiateFlow) {
                 const auto retry = pendingOutboundSwitchRetry.value();
-                if (sendOutboundInitiateFlowFrame(retry.direction, retry.position, "adaptive outbound InitiateFlow retry"))
+                if (sendOutboundInitiateFlowFrame(retry.direction, retry.position,
+                                                  "adaptive outbound InitiateFlow retry"))
                     out << "sent adaptive outbound InitiateFlow retry direction=" << retry.direction
                         << " pos=" << retry.position << "\n";
                 pendingOutboundSwitchRetry.reset();
@@ -289,8 +291,10 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                 if (oklass == "ServerHelloPacket" && outboundSession.sessionKeyId.empty()) {
                     Bytes srvPub;
                     Bytes outServerObject;
-                    (void)extractClientHandshakeMaterial(obody, &srvPub, &outboundSession.sessionKeyId,
-                                                         &outServerObject, &error);
+                    Bytes extractedSessionKeyId;
+                    (void)extractClientHandshakeMaterial(obody, &srvPub, &extractedSessionKeyId, &outServerObject,
+                                                         &error);
+                    outboundSession.sessionKeyId = std::move(extractedSessionKeyId);
                     if (srvPub.empty() || outServerObject.empty()) {
                         err << "outbound: failed to extract ServerHello: " << error << "\n";
                         outConnected = false;
@@ -324,7 +328,7 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                         if (promoteFrame.empty())
                             err << "outbound PromoteConnection build failed: " << error << "\n";
                         else {
-                            if (writeAll(outSockFd, promoteFrame) > 0)
+                            if (writeAll(outSockFd, promoteFrame))
                                 out << "sent PromoteConnection outbound frame=" << promoteFrame.size() << "\n";
                             else
                                 err << "outbound PromoteConnection write failed\n";
@@ -337,7 +341,7 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                             outboundSession.sessionKey, &error);
                         out << "outbound ClientDeviceConnect frame=" << clientConnectFrame.size() << " bytes\n";
                         if (!clientConnectFrame.empty()) {
-                            if (writeAll(outSockFd, clientConnectFrame) > 0)
+                            if (writeAll(outSockFd, clientConnectFrame))
                                 out << "sent outbound DeviceData(ClientDeviceConnect)\n";
                             else
                                 err << "outbound ClientDeviceConnect write failed\n";
@@ -401,14 +405,13 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                                     const std::uint32_t initialPeerKeyboardChannel = outPeerChannel;
                                     std::string errStr;
                                     Bytes frame = makeSettingsDeviceDataFrame(
-                                        localHostName, std::uint32_t(localChannel),
-                                        initialLocalKeyboardChannel, outboundSession.peerHostName, outPeerChannel,
-                                        initialPeerKeyboardChannel, initialCounter, peerState.enabled, true,
-                                        bootstrapKeyId, bootstrapKey, configuredKeyboardLinkTail,
-                                        outboundSession.sessionKeyId,
+                                        localHostName, std::uint32_t(localChannel), initialLocalKeyboardChannel,
+                                        outboundSession.peerHostName, outPeerChannel, initialPeerKeyboardChannel,
+                                        initialCounter, peerState.enabled, true, bootstrapKeyId, bootstrapKey,
+                                        configuredKeyboardLinkTail, outboundSession.sessionKeyId,
                                         outboundSession.sessionKey, &errStr);
                                     if (!frame.empty()) {
-                                        if (writeAll(outSockFd, frame) > 0) {
+                                        if (writeAll(outSockFd, frame)) {
                                             outSentPostRemoveInitialSettings = true;
                                             outLastSettingsCounter = initialCounter;
                                             outboundSession.lastSettingsCounter = initialCounter;
@@ -416,16 +419,16 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                                             if (peerState.valid)
                                                 saveKnownPeerState(peerState);
                                             out << "sent outbound post-remove DeviceData(SettingsPacket) counter="
-                                                << initialCounter << " localKeyboardChannel="
-                                                << initialLocalKeyboardChannel << " peerKeyboardChannel="
-                                                << initialPeerKeyboardChannel << "\n";
+                                                << initialCounter
+                                                << " localKeyboardChannel=" << initialLocalKeyboardChannel
+                                                << " peerKeyboardChannel=" << initialPeerKeyboardChannel << "\n";
                                             if (outPairingAfterRemove && !outSentPostRemoveInitiateFlow) {
                                                 const std::uint32_t flowSlotChannel =
                                                     flowSlotFromLocalChannel(std::uint32_t(localChannel));
                                                 Bytes flowFrame = makeInitiateFlowDeviceDataFrame(
                                                     flowSlotChannel, false, bootstrapKeyId, bootstrapKey,
                                                     outboundSession.sessionKeyId, outboundSession.sessionKey, &error);
-                                                if (!flowFrame.empty() && writeAll(outSockFd, flowFrame) > 0) {
+                                                if (!flowFrame.empty() && writeAll(outSockFd, flowFrame)) {
                                                     outSentPostRemoveInitiateFlow = true;
                                                     out << "sent outbound DeviceData(InitiateFlowPacket) x1 after "
                                                            "post-remove initial Settings channel="
@@ -491,7 +494,8 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                                 pendingOutboundPeer.clear();
                                 adState.startRemovePendingGuard(elapsedMs(daemonStart) + ctx.pairAfterRemoveTimeoutMs,
                                                                 removeGuardFile, err);
-                                if (removedPeerState.valid && !logi::flow::cli::removePeerState(stateFile, removedPeerState))
+                                if (removedPeerState.valid &&
+                                    !logi::flow::cli::removePeerState(stateFile, removedPeerState))
                                     err << "failed to remove peer state " << stateFile << "\n";
                                 out << "peer requested remove-from-flow; cleared paired state and stopped "
                                        "advertising; next pairing requires InitiateDiscovery\n";
@@ -513,9 +517,9 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                                         settingsPlan.localKeyboardChannel.value(), outboundSession.peerHostName,
                                         settingsPlan.peerChannel.value(), settingsPlan.peerKeyboardChannel.value(),
                                         responseCounter, peerState.enabled, true, bootstrapKeyId, bootstrapKey,
-                                        keyboardLinkTail, outboundSession.sessionKeyId,
-                                        outboundSession.sessionKey, &errStr);
-                                    if (!frame.empty() && writeAll(outSockFd, frame) > 0) {
+                                        keyboardLinkTail, outboundSession.sessionKeyId, outboundSession.sessionKey,
+                                        &errStr);
+                                    if (!frame.empty() && writeAll(outSockFd, frame)) {
                                         ++outSettingsReplyCount;
                                         outLastSettingsCounter = responseCounter;
                                         outboundSession.lastSettingsCounter = responseCounter;
@@ -524,19 +528,20 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                                             saveKnownPeerState(peerState);
                                         }
                                         out << "saved-peer reconnect: sent DeviceData(SettingsPacket) counter="
-                                            << responseCounter << " localKeyboardChannel="
-                                            << settingsPlan.localKeyboardChannel.value()
-                                            << " peerKeyboardChannel="
-                                            << settingsPlan.peerKeyboardChannel.value() << "\n";
+                                            << responseCounter
+                                            << " localKeyboardChannel=" << settingsPlan.localKeyboardChannel.value()
+                                            << " peerKeyboardChannel=" << settingsPlan.peerKeyboardChannel.value()
+                                            << "\n";
                                     } else {
                                         err << "saved-peer reconnect SettingsPacket send failed: " << errStr << "\n";
                                     }
                                 }
                                 out << "saved-peer reconnect received SettingsPacket\n";
                                 if (!outSentSavedReconnectOwner) {
-                                    const Bytes globalFrame = makeGlobalSetOwnerFrame(
-                                        localHostName, outboundSession.sessionKeyId, outboundSession.sessionKey, &error);
-                                    if (!globalFrame.empty() && writeAll(outSockFd, globalFrame) > 0) {
+                                    const Bytes globalFrame =
+                                        makeGlobalSetOwnerFrame(localHostName, outboundSession.sessionKeyId,
+                                                                outboundSession.sessionKey, &error);
+                                    if (!globalFrame.empty() && writeAll(outSockFd, globalFrame)) {
                                         outSentSavedReconnectOwner = true;
                                         out << "sent outbound GlobalData(SetOwnerPacket self) x1 after saved-reconnect "
                                                "Settings\n";
@@ -582,10 +587,10 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                                     settingsRows, localHostName, settingsPlan.localChannel.value(),
                                     settingsPlan.localKeyboardChannel.value(), outboundSession.peerHostName,
                                     settingsPlan.peerChannel.value(), settingsPlan.peerKeyboardChannel.value(),
-                                    responseCounter,
-                                    peerState.enabled, true, bootstrapKeyId, bootstrapKey, keyboardLinkTail,
-                                    outboundSession.sessionKeyId, outboundSession.sessionKey, &errStr);
-                                if (frame.empty() || writeAll(outSockFd, frame) <= 0) {
+                                    responseCounter, peerState.enabled, true, bootstrapKeyId, bootstrapKey,
+                                    keyboardLinkTail, outboundSession.sessionKeyId, outboundSession.sessionKey,
+                                    &errStr);
+                                if (frame.empty() || !writeAll(outSockFd, frame)) {
                                     err << "outbound SettingsPacket send failed: " << errStr << "\n";
                                     continue;
                                 }
@@ -625,7 +630,7 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                                 const Bytes frame = makeSetCurrentHostDeviceDataFrame(
                                     localFlowSlot(), bootstrapKeyId, bootstrapKey, outboundSession.sessionKeyId,
                                     outboundSession.sessionKey, &error);
-                                if (frame.empty() || writeAll(outSockFd, frame) <= 0) {
+                                if (frame.empty() || !writeAll(outSockFd, frame)) {
                                     err << "outbound SetCurrentHost send failed: " << error << "\n";
                                     continue;
                                 }
@@ -648,9 +653,9 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                             hidSwitcher.switchLocalHidFromSetCurrentHost(innerPayload, "outbound peer", true);
                             hidSwitcher.resetDedupState();
                         } else if (classifyClipboardPacket(innerClass) != lib::ClipboardPacketKind::Unknown) {
-                            (void)handleClipboardPacket(outSockFd, outboundSession.sessionKeyId, outboundSession.sessionKey,
-                                                        localFlowSlot(), localHostName, bootstrapKeyId, bootstrapKey,
-                                                        clipboardState, innerClass, innerPayload, out, err, "outbound");
+                            (void)handleClipboardPacket(outSockFd, outboundSession.sessionKeyId,
+                                                        outboundSession.sessionKey, localHostName, clipboardState,
+                                                        innerClass, innerPayload, out, err, "outbound");
                         }
                     } else {
                         err << "failed to decrypt outbound DeviceData inner: " << error << "\n";
@@ -660,13 +665,12 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                     Bytes globalInnerPayload;
                     std::string globalOwnerHost;
                     if (parseGlobalDataPayload(opayload, &globalInnerClass, &globalInnerPayload, &globalOwnerHost)) {
-                        out << "outbound GlobalData owner=" << globalOwnerHost << " inner=" << globalInnerClass
-                            << "\n";
+                        out << "outbound GlobalData owner=" << globalOwnerHost << " inner=" << globalInnerClass << "\n";
                         if (globalInnerClass == "SetOwnerPacket") {
                             if (outSavedReconnect && !outSentSavedReconnectOwner) {
                                 const Bytes globalFrame = makeGlobalSetOwnerFrame(
                                     localHostName, outboundSession.sessionKeyId, outboundSession.sessionKey, &error);
-                                if (!globalFrame.empty() && writeAll(outSockFd, globalFrame) > 0) {
+                                if (!globalFrame.empty() && writeAll(outSockFd, globalFrame)) {
                                     outSentSavedReconnectOwner = true;
                                     out << "sent outbound GlobalData(SetOwnerPacket self) x1 for saved reconnect\n";
                                 }
@@ -683,9 +687,8 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                             }
                         } else {
                             (void)handleClipboardPacket(outSockFd, outboundSession.sessionKeyId,
-                                                        outboundSession.sessionKey, localFlowSlot(), localHostName,
-                                                        bootstrapKeyId, bootstrapKey, clipboardState, globalInnerClass,
-                                                        globalInnerPayload, out, err, "outbound");
+                                                        outboundSession.sessionKey, localHostName, clipboardState,
+                                                        globalInnerClass, globalInnerPayload, out, err, "outbound");
                         }
                     } else {
                         out << "outbound GlobalData parse failed\n";
@@ -693,13 +696,13 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                 } else if (oklass == "HeartbeatPacket") {
                     const Bytes heartbeatFrame =
                         makeHeartbeatEchoFrame(obody, outboundSession.sessionKeyId, outboundSession.sessionKey, &error);
-                    if (!heartbeatFrame.empty() && writeAll(outSockFd, heartbeatFrame) > 0) {
+                    if (!heartbeatFrame.empty() && writeAll(outSockFd, heartbeatFrame)) {
                         out << "echoed outbound HeartbeatPacket\n";
                         if (outPairingAfterRemove && outSentPostRemoveInitialSettings && !outPairingSettingsComplete &&
                             !outSentPostRemoveHeartbeatOwner) {
                             const Bytes globalFrame = makeGlobalSetOwnerFrame(
                                 localHostName, outboundSession.sessionKeyId, outboundSession.sessionKey, &error);
-                            if (!globalFrame.empty() && writeAll(outSockFd, globalFrame) > 0) {
+                            if (!globalFrame.empty() && writeAll(outSockFd, globalFrame)) {
                                 outSentPostRemoveHeartbeatOwner = true;
                                 outPairingSettingsComplete = true;
                                 out << "sent outbound GlobalData(SetOwnerPacket self) x1 after post-remove "
@@ -715,7 +718,8 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                         outboundSession.sockFd = outSockFd;
                         if (outSavedReconnect) {
                             savedPeerReconnectEnabled = false;
-                            out << "outbound saved-peer session reached ready state via heartbeat; keeping session open\n";
+                            out << "outbound saved-peer session reached ready state via heartbeat; keeping session "
+                                   "open\n";
                             flushPendingSwitchIfReady();
                         } else if (outPairingSettingsComplete) {
                             out << "outbound session reached ready state via heartbeat; returning to main loop\n";

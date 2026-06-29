@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QMenu>
+#include <QPointer>
 #include <QSystemTrayIcon>
 
 namespace logi::flow::ui {
@@ -22,7 +23,7 @@ private slots:
     void onActivated(QSystemTrayIcon::ActivationReason reason);
 
 private:
-    MainWindow* m_window = nullptr;
+    QPointer<MainWindow> m_window;
     QSystemTrayIcon* m_tray = nullptr;
     QMenu* m_menu = nullptr;
     QAction* m_showAction = nullptr;

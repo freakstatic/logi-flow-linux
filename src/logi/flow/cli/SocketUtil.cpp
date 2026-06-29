@@ -6,7 +6,6 @@
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
-#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -15,6 +14,7 @@
 #include <cstring>
 #include <iostream>
 #include <memory>
+#include <poll.h>
 
 namespace logi::flow::cli {
 
@@ -176,25 +176,19 @@ bool recvUdpDatagram(int fd, UdpDatagram* d) {
 bool fdReadable(int fd, int timeoutMs) {
     if (fd < 0)
         return false;
-    fd_set rfds;
-    FD_ZERO(&rfds);
-    FD_SET(fd, &rfds);
-    timeval tv{};
-    tv.tv_sec = timeoutMs / 1000;
-    tv.tv_usec = (timeoutMs % 1000) * 1000;
-    return select(fd + 1, &rfds, nullptr, nullptr, &tv) > 0 && FD_ISSET(fd, &rfds);
+    pollfd pfd{};
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    return poll(&pfd, 1, timeoutMs) > 0 && (pfd.revents & POLLIN) != 0;
 }
 
 bool fdWritable(int fd, int timeoutMs) {
     if (fd < 0)
         return false;
-    fd_set wfds;
-    FD_ZERO(&wfds);
-    FD_SET(fd, &wfds);
-    timeval tv{};
-    tv.tv_sec = timeoutMs / 1000;
-    tv.tv_usec = (timeoutMs % 1000) * 1000;
-    return select(fd + 1, nullptr, &wfds, nullptr, &tv) > 0 && FD_ISSET(fd, &wfds);
+    pollfd pfd{};
+    pfd.fd = fd;
+    pfd.events = POLLOUT;
+    return poll(&pfd, 1, timeoutMs) > 0 && (pfd.revents & POLLOUT) != 0;
 }
 
 bool writeAll(int fd, const Bytes& data, int timeoutMs) {

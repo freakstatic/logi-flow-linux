@@ -8,18 +8,18 @@
 
 namespace logi::flow::cli {
 
-bool handleClipboardGlobalDataPacket(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
-                                     const std::string& localHostName, ClipboardSyncState& clipboardState,
-                                     const std::string& globalInnerClass, const Bytes& globalInnerPayload,
-                                     std::ostream& out, std::ostream& err, const char* logPrefix) {
-    const auto kind = logi::flow::lib::classifyClipboardPacket(globalInnerClass);
+bool handleClipboardPacket(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
+                           const std::string& localHostName, ClipboardSyncState& clipboardState,
+                           const std::string& innerClass, const Bytes& innerPayload, std::ostream& out,
+                           std::ostream& err, const char* logPrefix) {
+    const auto kind = logi::flow::lib::classifyClipboardPacket(innerClass);
     if (kind == logi::flow::lib::ClipboardPacketKind::Unknown)
         return false;
 
     auto requestClipboardDataFromPeer = [&](const std::string& clipboardId, const std::string& formatName) {
         std::string msg;
-        const Bytes reply = sendClipboardGetFormatDataFrame(sock, sessionKeyId, sessionKey, localHostName,
-                                                            clipboardId, formatName, &msg);
+        const Bytes reply = sendClipboardGetFormatDataFrame(sock, sessionKeyId, sessionKey, localHostName, clipboardId,
+                                                            formatName, &msg);
         if (startsWith(reply, "ok")) {
             clipboardState.lastRequestedRemoteClipboardId = clipboardId;
             out << logPrefix << " " << msg << "\n";
@@ -44,7 +44,7 @@ bool handleClipboardGlobalDataPacket(int sock, const Bytes& sessionKeyId, const 
         case logi::flow::lib::ClipboardPacketKind::Update: {
             std::string hostName, clipboardId;
             std::vector<std::string> formats;
-            if (!logi::flow::lib::parseClipboardUpdatePayload(globalInnerPayload, &hostName, &clipboardId, &formats)) {
+            if (!logi::flow::lib::parseClipboardUpdatePayload(innerPayload, &hostName, &clipboardId, &formats)) {
                 err << "failed to parse " << logPrefix << " ClipboardUpdatePacket\n";
                 break;
             }
@@ -62,7 +62,7 @@ bool handleClipboardGlobalDataPacket(int sock, const Bytes& sessionKeyId, const 
         }
         case logi::flow::lib::ClipboardPacketKind::GetFormatData: {
             std::string hostName, clipboardId, requestId, formatName;
-            if (!logi::flow::lib::parseGetFormatDataPayload(globalInnerPayload, &hostName, &clipboardId, &requestId,
+            if (!logi::flow::lib::parseGetFormatDataPayload(innerPayload, &hostName, &clipboardId, &requestId,
                                                             &formatName)) {
                 err << "failed to parse " << logPrefix << " GetFormatDataPacket\n";
                 break;
@@ -75,11 +75,17 @@ bool handleClipboardGlobalDataPacket(int sock, const Bytes& sessionKeyId, const 
         case logi::flow::lib::ClipboardPacketKind::FormatData: {
             std::string hostName, clipboardId, requestId, formatName;
             Bytes data;
-            if (!logi::flow::lib::parseFormatDataPayload(globalInnerPayload, &hostName, &clipboardId, &requestId,
-                                                        &formatName, &data)) {
-                err << "failed to parse " << logPrefix << " FormatDataPacket\n";
+            auto fmtResult = logi::flow::lib::parseFormatDataPayloadResult(innerPayload);
+            if (!fmtResult) {
+                err << "failed to parse " << logPrefix << " FormatDataPacket: " << fmtResult.error().message() << "\n";
                 break;
             }
+            const auto& fmtParsed = fmtResult.value();
+            hostName = fmtParsed.hostName;
+            clipboardId = fmtParsed.clipboardId;
+            requestId = fmtParsed.requestId;
+            formatName = fmtParsed.formatName;
+            data = fmtParsed.data;
             clipboardState.rememberRemote(clipboardId, requestId, formatName, data);
             out << logPrefix << " clipboard data host=" << hostName << " clipboardId=" << clipboardId
                 << " requestId=" << requestId << " format=" << formatName << " bytes=" << data.size() << "\n";

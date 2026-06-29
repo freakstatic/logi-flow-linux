@@ -8,12 +8,19 @@
 
 namespace logi::flow::cli {
 
-// Handle clipboard-related inner packets for an active Flow session.
-// Returns true when the packet was recognized as a clipboard packet, false when
-// the caller should keep processing it as some other packet class.
+// Handle a clipboard-related inner packet for an active Flow session.
+// Works for both DeviceData inner payloads and GlobalData inner payloads
+// — the wire format is the same on both paths (ClipboardUpdatePacket /
+// GetFormatDataPacket / FormatDataPacket).  Returns true when the
+// packet was recognized as a clipboard packet, false when the caller
+// should keep processing it as some other packet class.
+//
+// localChannel / bootstrapKeyId / bootstrapKey were removed when the
+// clipboard protocol was rewritten to match the Windows Logi Options+
+// wire format — those fields are no longer needed to build/send the
+// clipboard frames (see CliClipboard.cpp).
 [[nodiscard]] bool handleClipboardPacket(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
-                                         std::uint32_t localChannel, const std::string& localHostName,
-                                         const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
+                                         const std::string& localHostName,
                                          ClipboardSyncState& clipboardState, const std::string& innerClass,
                                          const Bytes& innerPayload, std::ostream& out, std::ostream& err,
                                          const char* logPrefix = "clipboard");

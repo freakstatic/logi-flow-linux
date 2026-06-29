@@ -1,6 +1,5 @@
-#include "logi/flow/lib/FlowProtocolInternal.hpp"
-
 #include "core/Log.hpp"
+#include "logi/flow/lib/FlowProtocolInternal.hpp"
 #include "thekogans/packet/PlaintextHeader.h"
 #include "thekogans/packet/Session.h"
 #include "thekogans/util/Buffer.h"
@@ -33,10 +32,6 @@ Bytes deviceIdentity();
 
 namespace {
 
-Bytes bytesFromBuffer(const tutil::Buffer& buffer) {
-    return Bytes(reinterpret_cast<const char*>(buffer.GetReadPtr()), buffer.GetDataAvailableForReading());
-}
-
 Bytes fallbackDeviceIdentity() {
     bool ok = false;
     return hexToBytes(std::string(kFallbackIdentityHex), &ok, nullptr);
@@ -50,23 +45,6 @@ std::mutex& deviceIdentityMutex() {
 std::optional<Bytes>& configuredDeviceIdentityStorage() {
     static std::optional<Bytes> identity;
     return identity;
-}
-
-template <typename T>
-std::optional<T> readNetworkValue(const Bytes& data, int offset) noexcept {
-    if (offset < 0 || offset + static_cast<int>(sizeof(T)) > static_cast<int>(data.size()))
-        return std::nullopt;
-    try {
-        tutil::TenantReadBuffer reader(
-            tutil::NetworkEndian,
-            const_cast<char*>(data.data() + static_cast<std::size_t>(offset)),
-            sizeof(T));
-        T value{};
-        reader >> value;
-        return value;
-    } catch (...) {
-        return std::nullopt;
-    }
 }
 
 }  // namespace
@@ -93,8 +71,7 @@ std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength
     }
     try {
         tutil::TenantReadBuffer buffer(tutil::NetworkEndian,
-                                       const_cast<char*>(data.data() + static_cast<std::size_t>(offset)),
-                                       length);
+                                       const_cast<char*>(data.data() + static_cast<std::size_t>(offset)), length);
         tutil::SizeT size;
         buffer >> size;
         if (encodedLength)
@@ -151,7 +128,7 @@ Bytes wrapPlaintextWithFlags(const Bytes& body, int randomLength, std::uint8_t f
         setFlowProtocolError(error, ex.what());
         return {};
     } catch (...) {
-        setFlowProtocolError(error, "failed to build packet headers");
+        captureCurrentException(error, "failed to build packet headers");
         return {};
     }
 
@@ -197,10 +174,7 @@ core::Result<FarsPacket> parseFarsPacketResult(const Bytes& body) {
         return core::Error(core::ErrorCode::Protocol, "missing FARS magic");
 
     try {
-        tutil::TenantReadBuffer buffer(
-            tutil::NetworkEndian,
-            body.data() + 4,
-            body.size() - 4);
+        tutil::TenantReadBuffer buffer(tutil::NetworkEndian, body.data() + 4, body.size() - 4);
         tutil::SerializableHeader header;
         buffer >> header;
         if (header.type.empty())
@@ -216,7 +190,7 @@ core::Result<FarsPacket> parseFarsPacketResult(const Bytes& body) {
     } catch (const std::exception& ex) {
         return core::Error(core::ErrorCode::Protocol, ex.what());
     } catch (...) {
-        return core::Error(core::ErrorCode::Protocol, "failed to parse FARS packet");
+        return core::Error(core::ErrorCode::Protocol, currentExceptionMessage());
     }
 }
 
@@ -373,6 +347,24 @@ Bytes makePingFrame(const std::string& hostName, std::uint32_t channel, const By
 void setFlowProtocolError(std::string* error, std::string message) {
     if (error)
         *error = std::move(message);
+}
+
+std::string currentExceptionMessage() {
+    try {
+        throw;
+    } catch (const tutil::Exception& ex) {
+        return ex.what();
+    } catch (const std::exception& ex) {
+        return ex.what();
+    } catch (...) {
+        return "unknown exception";
+    }
+}
+
+bool captureCurrentException(std::string* error, std::string_view fallback) {
+    const std::string message = currentExceptionMessage();
+    setFlowProtocolError(error, message.empty() ? std::string(fallback) : std::string(message));
+    return false;
 }
 
 Bytes makeDeviceIdentityFromUniq(std::string_view uniq) {
@@ -548,7 +540,6 @@ Bytes makeInitiateFlowBody(std::uint32_t direction, float normalizedPosition) {
 
 Bytes makeSetCurrentHostBody(std::uint32_t channel) {
     logi::log::info("flowproto SetCurrentHostPacket hostIndex=%u", static_cast<unsigned>(channel));
-    std::fflush(stderr);
     tutil::NetworkBuffer payload(sizeof(tutil::ui32));
     payload << static_cast<tutil::ui32>(channel);
     return makeFarsPacket("SetCurrentHostPacket", 1, bytesFromBuffer(payload));
@@ -564,10 +555,10 @@ Bytes makeSetOwnerBody(const std::string& localHostName) {
 
 Bytes makeGlobalDataBody(const std::string& hostName, const Bytes& innerBody) {
     const Bytes marker = hexToBytes("030302");
-    tutil::NetworkBuffer payload(
-        tutil::Serializer::Size(hostName) + marker.size() + tutil::SizeT(innerBody.size()).Size() +
-        sizeof(tutil::ui8) + tutil::SizeT(innerBody.size()).Size() + tutil::SizeT(kDefaultAllocator.size()).Size() +
-        kDefaultAllocator.size() + innerBody.size());
+    tutil::NetworkBuffer payload(tutil::Serializer::Size(hostName) + marker.size() +
+                                 tutil::SizeT(innerBody.size()).Size() + sizeof(tutil::ui8) +
+                                 tutil::SizeT(innerBody.size()).Size() + tutil::SizeT(kDefaultAllocator.size()).Size() +
+                                 kDefaultAllocator.size() + innerBody.size());
     payload << hostName;
     payload.Write(marker.data(), marker.size());
     payload << tutil::SizeT(innerBody.size()) << static_cast<tutil::ui8>(1) << tutil::SizeT(innerBody.size())
@@ -625,9 +616,8 @@ core::Result<GlobalDataPayload> parseGlobalDataPayloadResult(const Bytes& payloa
     } catch (const std::exception& ex) {
         return core::Error(core::ErrorCode::Protocol, ex.what());
     } catch (...) {
-        return core::Error(core::ErrorCode::Protocol, "failed to parse GlobalData payload");
+        return core::Error(core::ErrorCode::Protocol, currentExceptionMessage());
     }
-
 }
 
 }  // namespace logi::flow::lib

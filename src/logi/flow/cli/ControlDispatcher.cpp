@@ -37,10 +37,8 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
           << " advertiseRemainingMs=" << adState.advertiseRemainingMs(daemonStart) << " peer=" << statusPeerHostName
           << " peerAddress=" << (peerState.valid ? peerState.peerAddress : "")
           << " peerChannel=" << (statusPeerChannelKnown ? std::to_string(statusPeerChannel) : "unknown")
-          << " enabled=" << (peerState.enabled ? "true" : "false")
-          << " flowChannel=" << localChannel
-          << " flowSlot=" << flowSlotFromLocalChannel(std::uint32_t(localChannel))
-          << " sessionFrames=" << sessionFrames
+          << " enabled=" << (peerState.enabled ? "true" : "false") << " flowChannel=" << localChannel
+          << " flowSlot=" << flowSlotFromLocalChannel(std::uint32_t(localChannel)) << " sessionFrames=" << sessionFrames
           << " sessionKeyId=" << bytesToHex(logi::flow::cli::left(sessionKeyId, 8))
           << " clipboardPending=" << (clipboardState.remotePending ? 1 : 0)
           << " clipboardId=" << clipboardState.remoteClipboardId
@@ -249,9 +247,24 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
             std::ostringstream r;
             r << "ok clipboard pending=" << (clipboardState.remotePending ? 1 : 0);
             if (clipboardState.remotePending) {
-                r << " clipboardId=" << clipboardState.remoteClipboardId
-                  << " format=" << clipboardState.remoteFormat
+                r << " clipboardId=" << clipboardState.remoteClipboardId << " format=" << clipboardState.remoteFormat
                   << " hex=" << bytesToHex(clipboardState.remoteData);
+                // remoteData is already decompressed by rememberRemote() for
+                // text/* formats; expose it directly so the UI can paste it
+                // verbatim.  Echo the decoded text when printable.
+                if (!clipboardState.remoteData.empty()) {
+                    bool printable = true;
+                    for (char c : clipboardState.remoteData) {
+                        const auto u = static_cast<unsigned char>(c);
+                        if (u < 0x09 || (u > 0x0d && u < 0x20 && u != 0x1b)) {
+                            printable = false;
+                            break;
+                        }
+                    }
+                    if (printable)
+                        r << " text=\""
+                          << std::string(clipboardState.remoteData.begin(), clipboardState.remoteData.end()) << "\"";
+                }
                 clipboardState.clearRemotePending();
             }
             r << "\n";
@@ -261,7 +274,8 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
     }
     if (tokens[0] == "switch")
         return sendSwitch();
-    return "error unknown command; use status, advertise, scan, switch, clipboard, unpair, disable, enable, or reload-devices\n";
+    return "error unknown command; use status, advertise, scan, switch, clipboard, unpair, disable, enable, or "
+           "reload-devices\n";
 }
 
 }  // namespace logi::flow::cli

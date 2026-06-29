@@ -209,10 +209,10 @@ PeerServerHandshakeMaterial makePeerServerHelloMaterial(const Bytes& clientBody,
         return material;
 
     material.serverHelloBody = std::move(body);
-    material.privateKey = keyPair.privateKey;
+    material.privateKey = std::move(keyPair.privateKey);
     material.publicKey = keyPair.publicKey;
     material.sessionKeyId = std::move(sessionKeyId);
-    material.sessionKey = sessionKey;
+    material.sessionKey = std::move(sessionKey);
     material.clientObject = std::move(clientObject);
     material.serverObject = serverObject;
     material.clientPublicKey = std::move(clientPublic);
@@ -239,7 +239,7 @@ PeerClientHelloMaterial makePeerClientHelloMaterial(const std::string& localHost
     }
 
     material.clientHelloBody = std::move(body);
-    material.privateKey = keyPair.privateKey;
+    material.privateKey = std::move(keyPair.privateKey);
     material.publicKey = keyPair.publicKey;
     return material;
 }

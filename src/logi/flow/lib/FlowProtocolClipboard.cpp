@@ -1,16 +1,9 @@
+#include "logi/flow/lib/ClipboardInflate.hpp"
 #include "logi/flow/lib/FlowProtocolInternal.hpp"
-
 #include "thekogans/util/Buffer.h"
 
 namespace logi::flow::lib {
 namespace tutil = thekogans::util;
-namespace {
-
-Bytes bytesFromBuffer(const tutil::Buffer& buffer) {
-    return Bytes(reinterpret_cast<const char*>(buffer.GetReadPtr()), buffer.GetDataAvailableForReading());
-}
-
-}
 
 ClipboardPacketKind classifyClipboardPacket(const std::string& farsClass) {
     if (farsClass == "ClipboardUpdatePacket")
@@ -68,6 +61,11 @@ core::Result<ClipboardUpdatePayload> parseClipboardUpdatePayloadResult(const Byt
         ClipboardUpdatePayload parsed;
         tutil::SizeT formatCount = 0;
         reader >> parsed.hostName >> parsed.clipboardId >> formatCount;
+        // Clamp to a reasonable maximum to prevent unbounded allocation from
+        // a crafted packet with a huge formatCount.
+        constexpr std::size_t kMaxFormatCount = 64;
+        if (static_cast<std::size_t>(formatCount) > kMaxFormatCount)
+            return core::Error(core::ErrorCode::Protocol, "ClipboardUpdate formatCount exceeds maximum");
         parsed.formats.reserve(static_cast<std::size_t>(formatCount));
         for (std::size_t i = 0; i < static_cast<std::size_t>(formatCount); ++i) {
             std::string name;
@@ -78,15 +76,18 @@ core::Result<ClipboardUpdatePayload> parseClipboardUpdatePayloadResult(const Byt
     } catch (const std::exception& ex) {
         return core::Error(core::ErrorCode::Protocol, ex.what());
     } catch (...) {
-        return core::Error(core::ErrorCode::Protocol, "failed to parse ClipboardUpdate payload");
+        return core::Error(core::ErrorCode::Protocol, currentExceptionMessage());
     }
 }
 
 bool parseGetFormatDataPayload(const Bytes& payload, std::string* hostName, std::string* clipboardId,
-                                std::string* requestId, std::string* formatName) {
+                               std::string* requestId, std::string* formatName) {
     try {
         tutil::TenantReadBuffer reader(tutil::NetworkEndian, payload.data(), payload.size());
-        std::string parsedHostName, parsedClipboardId, parsedRequestId, parsedFormatName;
+        std::string parsedHostName;
+        std::string parsedClipboardId;
+        std::string parsedRequestId;
+        std::string parsedFormatName;
         reader >> parsedHostName >> parsedClipboardId >> parsedRequestId >> parsedFormatName;
         if (hostName)
             *hostName = std::move(parsedHostName);
@@ -103,7 +104,10 @@ bool parseGetFormatDataPayload(const Bytes& payload, std::string* hostName, std:
 }
 
 bool parseGetFormatDataPayload(const Bytes& payload, GetFormatDataPayload* parsed) {
-    std::string hostName, clipboardId, requestId, formatName;
+    std::string hostName;
+    std::string clipboardId;
+    std::string requestId;
+    std::string formatName;
     if (!parseGetFormatDataPayload(payload, &hostName, &clipboardId, &requestId, &formatName))
         return false;
     if (parsed) {
@@ -147,31 +151,61 @@ core::Result<FormatDataPayload> parseFormatDataPayloadResult(const Bytes& payloa
     try {
         tutil::TenantReadBuffer reader(tutil::NetworkEndian, payload.data(), payload.size());
         FormatDataPayload parsed;
+        reader >> parsed.hostName >> parsed.clipboardId >> parsed.requestId >> parsed.formatName;
+        // Windows FormatData wraps the data payload in a DefaultAllocator container
+        // mirroring the GlobalData layout.  After formatName we have:
+        //   \x02  SizeT(dataLength)
+        //   \x01  SizeT(allocatorLength)
+        //   SizeT(allocatorNameLength)   <-- 0x21 == 16
+        //   "DefaultAllocator"
+        //   <dataLength bytes of payload (typically zlib-compressed)>
+        tutil::ui8 marker1 = 0;
         tutil::SizeT dataLength = 0;
-        reader >> parsed.hostName >> parsed.clipboardId >> parsed.requestId >> parsed.formatName >> dataLength;
+        tutil::ui8 marker2 = 0;
+        tutil::SizeT allocatorLength = 0;
+        tutil::SizeT allocatorNameLength = 0;
+        reader >> marker1 >> dataLength >> marker2 >> allocatorLength >> allocatorNameLength;
+        if (marker1 != 0x02)
+            return core::Error(core::ErrorCode::Protocol, "FormatData data wrapper marker1 invalid");
+        if (marker2 != 0x01)
+            return core::Error(core::ErrorCode::Protocol, "FormatData data wrapper marker2 invalid");
+        if (allocatorNameLength > reader.GetDataAvailableForReading())
+            return core::Error(core::ErrorCode::Protocol, "FormatData allocator name truncated");
+        std::string allocatorName;
+        allocatorName.resize(static_cast<std::size_t>(allocatorNameLength));
+        if (allocatorNameLength > 0) {
+            if (reader.Read(allocatorName.data(), static_cast<std::size_t>(allocatorNameLength)) !=
+                static_cast<std::size_t>(allocatorNameLength))
+                return core::Error(core::ErrorCode::Protocol, "FormatData allocator name truncated");
+        }
         if (dataLength > reader.GetDataAvailableForReading())
             return core::Error(core::ErrorCode::Protocol, "FormatData data truncated");
         const auto* dataPtr = reinterpret_cast<const char*>(reader.GetReadPtr());
         parsed.data = Bytes(dataPtr, static_cast<std::size_t>(dataLength));
+        // Windows Logi Options+ FormatDataPacket text payloads arrive
+        // zlib-compressed.  Inflate here so consumers get plain UTF-8 text.
+        if (parsed.formatName == "text/plain" || parsed.formatName.starts_with("text/")) {
+            Bytes inflated = inflateClipboardPayload(parsed.data);
+            if (!inflated.empty())
+                parsed.data = std::move(inflated);
+        }
         return parsed;
     } catch (const std::exception& ex) {
         return core::Error(core::ErrorCode::Protocol, ex.what());
     } catch (...) {
-        return core::Error(core::ErrorCode::Protocol, "failed to parse FormatData payload");
+        return core::Error(core::ErrorCode::Protocol, currentExceptionMessage());
     }
 }
 
 Bytes makeClipboardUpdateBody(const std::string& hostName, const std::string& clipboardId,
-                               const std::vector<std::string>& formatNames) {
-    tutil::NetworkBuffer payload(
-        tutil::Serializer::Size(hostName) + tutil::Serializer::Size(clipboardId) +
-        tutil::SizeT(formatNames.size()).Size() +
-        [&]() {
-            std::size_t total = 0;
-            for (const auto& name : formatNames)
-                total += tutil::Serializer::Size(name);
-            return total;
-        }());
+                              const std::vector<std::string>& formatNames) {
+    tutil::NetworkBuffer payload(tutil::Serializer::Size(hostName) + tutil::Serializer::Size(clipboardId) +
+                                 tutil::SizeT(formatNames.size()).Size() + [&]() {
+                                     std::size_t total = 0;
+                                     for (const auto& name : formatNames)
+                                         total += tutil::Serializer::Size(name);
+                                     return total;
+                                 }());
     payload << hostName << clipboardId << tutil::SizeT(formatNames.size());
     for (const auto& name : formatNames)
         payload << name;
@@ -180,12 +214,27 @@ Bytes makeClipboardUpdateBody(const std::string& hostName, const std::string& cl
 
 Bytes makeFormatDataBody(const std::string& hostName, const std::string& clipboardId, const std::string& requestId,
                          const std::string& formatName, const Bytes& data) {
+    // Windows Logi Options+ expects text/* FormatDataPacket payloads to be
+    // zlib-compressed (78 9c header + Adler32 trailer), matching what it
+    // sends us.  Compress here so the peer can decompress correctly.
+    Bytes payloadData = data;
+    if (formatName == "text/plain" || formatName.starts_with("text/")) {
+        Bytes compressed = deflateClipboardPayload(data);
+        if (!compressed.empty())
+            payloadData = std::move(compressed);
+    }
+    const std::size_t dataSize = payloadData.size();
     tutil::NetworkBuffer payload(tutil::Serializer::Size(hostName) + tutil::Serializer::Size(clipboardId) +
                                  tutil::Serializer::Size(requestId) + tutil::Serializer::Size(formatName) +
-                                 tutil::SizeT(data.size()).Size() + data.size());
-    payload << hostName << clipboardId << requestId << formatName << tutil::SizeT(data.size());
-    if (!data.empty())
-        payload.Write(data.data(), data.size());
+                                 sizeof(tutil::ui8) + tutil::SizeT(dataSize).Size() + sizeof(tutil::ui8) +
+                                 tutil::SizeT(dataSize).Size() + tutil::SizeT(kDefaultAllocator.size()).Size() +
+                                 kDefaultAllocator.size() + dataSize);
+    payload << hostName << clipboardId << requestId << formatName;
+    payload << static_cast<tutil::ui8>(0x02) << tutil::SizeT(dataSize) << static_cast<tutil::ui8>(0x01)
+            << tutil::SizeT(dataSize) << tutil::SizeT(kDefaultAllocator.size());
+    payload.Write(kDefaultAllocator.data(), kDefaultAllocator.size());
+    if (!payloadData.empty())
+        payload.Write(payloadData.data(), payloadData.size());
     return makeFarsPacket("FormatDataPacket", 1, bytesFromBuffer(payload));
 }
 
@@ -205,8 +254,8 @@ static Bytes makeGlobalClipboardPlaintext(const std::string& hostName, const Byt
 Bytes makeClipboardUpdateFrame(const std::string& hostName, const std::string& clipboardId,
                                const std::vector<std::string>& formatNames, const Bytes& sessionKeyId,
                                const Bytes& sessionKey, std::string* error) {
-    const Bytes plaintext = makeGlobalClipboardPlaintext(hostName, makeClipboardUpdateBody(hostName, clipboardId, formatNames),
-                                                         kClipboardGlobalPad, error);
+    const Bytes plaintext = makeGlobalClipboardPlaintext(
+        hostName, makeClipboardUpdateBody(hostName, clipboardId, formatNames), kClipboardGlobalPad, error);
     if (plaintext.empty())
         return {};
     return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);

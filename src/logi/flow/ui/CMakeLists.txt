@@ -2,7 +2,7 @@
 # No X11 or Wayland APIs needed: edge detection reads /dev/input/eventX directly.
 # Requires user in 'input' group for /dev/input/ access.
 
-find_package(Qt5 REQUIRED COMPONENTS Widgets Network)
+find_package(Qt5 5.15 REQUIRED COMPONENTS Widgets Network)
 find_package(Threads REQUIRED)
 
 add_executable(logi-flow-ui
@@ -36,3 +36,9 @@ target_compile_features(logi-flow-ui PRIVATE cxx_std_20)
 target_compile_options(logi-flow-ui PRIVATE
     -Wall -Wextra -Wno-unused-parameter
 )
+
+if(LOGI_FLOW_LOG_LEVEL)
+    target_compile_definitions(logi-flow-ui PRIVATE
+        LOGI_FLOW_LOG_LEVEL=${LOGI_FLOW_LOG_LEVEL}
+    )
+endif()

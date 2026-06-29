@@ -80,7 +80,7 @@ void PreSessionControlHandler::process() {
                         bootstrapKeyId, bootstrapKey, outSessionKeyId, outSessionKey, &error2);
                     if (frame.empty())
                         return Bytes("error InitiateFlow build/encrypt: " + error2 + "\n");
-                    if (logi::flow::cli::writeAll(outSessionSockFd, frame) <= 0)
+                    if (!logi::flow::cli::writeAll(outSessionSockFd, frame))
                         return Bytes("error InitiateFlow write failed\n");
                     if (!optimisticSwitchQueued && optimisticSwitchToPeerSlot) {
                         optimisticSwitchToPeerSlot();
@@ -97,15 +97,14 @@ void PreSessionControlHandler::process() {
                     outPendingSwitchRequest.reset();
                 }
                 std::string msg = "sent InitiateFlowPacket direction=" + std::to_string(direction) +
-                                  " pos=" + logi::flow::cli::fmtFloat(posParsed.value()) + " count=" +
-                                  std::to_string(sendCount) +
-                                  (adaptiveRetry ? " adaptive-retry=1" : "") +
+                                  " pos=" + logi::flow::cli::fmtFloat(posParsed.value()) +
+                                  " count=" + std::to_string(sendCount) + (adaptiveRetry ? " adaptive-retry=1" : "") +
                                   " channel=" + std::to_string(flowSlotFromLocalChannel(std::uint32_t(localChannel)));
                 out << "control " << msg
                     << "; queued optimistic local HID switch; awaiting peer SetCurrentHost confirmation\n";
-                return Bytes("ok switch requested direction=" + std::to_string(direction) + " pos=" +
-                             logi::flow::cli::fmtFloat(posParsed.value()) + " count=" +
-                             std::to_string(sendCount) + (adaptiveRetry ? " adaptive-retry=1" : "") + "\n");
+                return Bytes("ok switch requested direction=" + std::to_string(direction) +
+                             " pos=" + logi::flow::cli::fmtFloat(posParsed.value()) +
+                             " count=" + std::to_string(sendCount) + (adaptiveRetry ? " adaptive-retry=1" : "") + "\n");
             });
         std::string replyStr(reply.begin(), reply.end());
         if (logi::flow::cli::startsWith(replyStr, "defer:unpair"))
@@ -157,10 +156,11 @@ void PreSessionControlHandler::process() {
             }
         } else if (logi::flow::cli::startsWith(replyStr, "defer:clipboard")) {
             std::string msg;
+            // sendClipboardControlFrames no longer needs localChannel /
+            // bootstrapKeyId / bootstrapKey — the simplified clipboard
+            // protocol derives those from the current session.
             reply = logi::flow::cli::sendClipboardControlFrames(outSessionSockFd, outSessionKeyId, outSessionKey,
-                                                                std::uint32_t(localChannel), localHostName,
-                                                                bootstrapKeyId, bootstrapKey, clipboardState, tokens,
-                                                                &msg);
+                                                                localHostName, clipboardState, tokens, &msg);
             if (logi::flow::cli::startsWith(reply, "ok"))
                 out << "control " << msg << "\n";
         }

@@ -546,7 +546,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                 err << errorPrefix << " build/encrypt failed: " << error << "\n";
                 return false;
             }
-            if (writeAll(sock, response) <= 0) {
+            if (!writeAll(sock, response)) {
                 err << errorPrefix << " write failed\n";
                 return false;
             }
@@ -643,7 +643,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                 if (!sessionKeyId.empty() && elapsedMs(lastHeartbeatTime) >= 15000) {
                     const std::uint8_t sentCounter = heartbeatCounter++;
                     const Bytes hbFrame = makeHeartbeatFrame(sentCounter, sessionKeyId, sessionKey, &error);
-                    if (!hbFrame.empty() && writeAll(sock, hbFrame) > 0)
+                    if (!hbFrame.empty() && writeAll(sock, hbFrame))
                         out << "sent HeartbeatPacket counter=" << int(sentCounter) << "\n";
                     lastHeartbeatTime = Clock::now();
                 }
@@ -693,7 +693,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                             serverHelloBody = material.serverHelloBody;
                         }
                         Bytes response = makeServerHelloFrame(serverHelloBody, bootstrapKeyId, bootstrapKey, &error);
-                        if (response.empty() || writeAll(sock, response) <= 0) {
+                        if (response.empty() || !writeAll(sock, response)) {
                             err << "failed to send ServerHello: " << error << "\n";
                             connected = false;
                             break;
@@ -750,7 +750,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                     const Bytes frame = makeServerConnectDeviceDataFrame(
                                         localHostName, localFlowSlot(), bootstrapKeyId, bootstrapKey, sessionKeyId,
                                         sessionKey, &error);
-                                    if (frame.empty() || writeAll(sock, frame) <= 0) {
+                                    if (frame.empty() || !writeAll(sock, frame)) {
                                         err << "failed to send DeviceData(ServerDeviceConnect): " << error << "\n";
                                         connected = false;
                                         break;
@@ -829,7 +829,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                         peerKbdChannelForSettings, responseCounter, peerState.enabled, true,
                                         bootstrapKeyId, bootstrapKey, keyboardLinkTail, sessionKeyId, sessionKey,
                                         &error);
-                                    if (frame.empty() || writeAll(sock, frame) <= 0) {
+                                    if (frame.empty() || !writeAll(sock, frame)) {
                                         err << "failed to send DeviceData(SettingsPacket): " << error << "\n";
                                         connected = false;
                                         break;
@@ -848,7 +848,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                     const Bytes frame =
                                         makeSetCurrentHostDeviceDataFrame(localFlowSlot(), bootstrapKeyId, bootstrapKey,
                                                                           sessionKeyId, sessionKey, &error);
-                                    if (frame.empty() || writeAll(sock, frame) <= 0) {
+                                    if (frame.empty() || !writeAll(sock, frame)) {
                                         err << "failed to send DeviceData(SetCurrentHost): " << error << "\n";
                                         connected = false;
                                         break;
@@ -877,7 +877,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                     for (int i = 0; i < 1; ++i) {
                                         const Bytes frame =
                                             makeGlobalSetOwnerFrame(localHostName, sessionKeyId, sessionKey, &error);
-                                        if (frame.empty() || writeAll(sock, frame) <= 0) {
+                                        if (frame.empty() || !writeAll(sock, frame)) {
                                             err << "failed to send GlobalData(SetOwnerPacket self): " << error << "\n";
                                             connected = false;
                                             break;
@@ -889,15 +889,18 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                     out << "sent GlobalData(SetOwnerPacket self) x1\n";
                                 }
                             } else if (classifyClipboardPacket(innerClass) != lib::ClipboardPacketKind::Unknown) {
-                                (void)handleClipboardPacket(sock, sessionKeyId, sessionKey, localFlowSlot(),
-                                                            localHostName, bootstrapKeyId, bootstrapKey, clipboardState,
+                                // handleClipboardPacket dropped localChannel /
+                                // bootstrapKeyId / bootstrapKey after the protocol
+                                // rewrite — the wire format doesn't need them.
+                                (void)handleClipboardPacket(sock, sessionKeyId, sessionKey,
+                                                            localHostName, clipboardState,
                                                             innerClass, innerPayload, out, err, "peer");
                             }
                         } else
                             err << "failed to decrypt DeviceData inner: " << error << "\n";
                     } else if (klass == "HeartbeatPacket") {
                         const Bytes frame = makeHeartbeatEchoFrame(body, sessionKeyId, sessionKey, &error);
-                        if (frame.empty() || writeAll(sock, frame) <= 0) {
+                        if (frame.empty() || !writeAll(sock, frame)) {
                             err << "failed to echo HeartbeatPacket: " << error << "\n";
                             connected = false;
                             break;
@@ -912,9 +915,8 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                             continue;
                         }
                         out << "peer GlobalData owner=" << globalOwnerHost << " inner=" << globalInnerClass << "\n";
-                        (void)handleClipboardPacket(sock, sessionKeyId, sessionKey, localFlowSlot(), localHostName,
-                                                    bootstrapKeyId, bootstrapKey, clipboardState, globalInnerClass,
-                                                    globalInnerPayload, out, err, "peer");
+                        (void)handleClipboardPacket(sock, sessionKeyId, sessionKey, localHostName,
+                                                    clipboardState, globalInnerClass, globalInnerPayload, out, err, "peer");
                     } else
                         out << "session " << klass << " bytes=" << payload.size() << "\n";
                     continue;

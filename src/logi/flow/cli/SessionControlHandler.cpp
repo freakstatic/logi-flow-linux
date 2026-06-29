@@ -114,9 +114,11 @@ void SessionControlHandler::process() {
                     }
                 } else if (logi::flow::cli::startsWith(replyStr, "defer:clipboard")) {
                     std::string msg;
+                    // sendClipboardControlFrames no longer needs localChannel /
+                    // bootstrapKeyId / bootstrapKey — the simplified clipboard
+                    // protocol derives those from the current session.
                     reply = logi::flow::cli::sendClipboardControlFrames(sock, sessionKeyId, sessionKey,
-                                                                        std::uint32_t(localChannel), localHostName,
-                                                                        bootstrapKeyId, bootstrapKey, clipboardState,
+                                                                        localHostName, clipboardState,
                                                                         tokens, &msg);
                     if (logi::flow::cli::startsWith(reply, "ok"))
                         out << "control " << msg << "\n";

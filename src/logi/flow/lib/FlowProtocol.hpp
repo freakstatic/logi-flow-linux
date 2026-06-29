@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/Result.hpp"
+#include "core/SecureBytes.hpp"
 #include "logi/flow/lib/MarconiCrypto.hpp"
 
 #include <cstdint>
@@ -144,10 +145,10 @@ enum class ClipboardPacketKind {
 
 struct PeerServerHandshakeMaterial {
     Bytes serverHelloBody;
-    Bytes privateKey;
+    logi::core::SecureBytes privateKey;  // X25519 private key — zeroed on destruction
     Bytes publicKey;
-    Bytes sessionKeyId;
-    Bytes sessionKey;
+    logi::core::SecureBytes sessionKeyId;  // session key id — zeroed on destruction
+    logi::core::SecureBytes sessionKey;    // session key — zeroed on destruction
     Bytes clientObject;
     Bytes serverObject;
     Bytes clientPublicKey;
@@ -155,7 +156,7 @@ struct PeerServerHandshakeMaterial {
 
 struct PeerClientHelloMaterial {
     Bytes clientHelloBody;
-    Bytes privateKey;
+    logi::core::SecureBytes privateKey;  // X25519 private key — zeroed on destruction
     Bytes publicKey;
 };
 
@@ -249,13 +250,12 @@ std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength
 [[nodiscard]] ClipboardPacketKind classifyClipboardPacket(const std::string& farsClass);
 [[nodiscard]] bool isClipboardPacket(const std::string& farsClass);
 
-[[nodiscard]] bool parseClipboardUpdatePayload(const Bytes& payload, std::string* hostName,
-                                               std::string* clipboardId, std::vector<std::string>* formats);
+[[nodiscard]] bool parseClipboardUpdatePayload(const Bytes& payload, std::string* hostName, std::string* clipboardId,
+                                               std::vector<std::string>* formats);
 [[nodiscard]] bool parseClipboardUpdatePayload(const Bytes& payload, ClipboardUpdatePayload* parsed);
 [[nodiscard]] core::Result<ClipboardUpdatePayload> parseClipboardUpdatePayloadResult(const Bytes& payload);
-[[nodiscard]] bool parseGetFormatDataPayload(const Bytes& payload, std::string* hostName,
-                                             std::string* clipboardId, std::string* requestId,
-                                             std::string* formatName);
+[[nodiscard]] bool parseGetFormatDataPayload(const Bytes& payload, std::string* hostName, std::string* clipboardId,
+                                             std::string* requestId, std::string* formatName);
 [[nodiscard]] bool parseGetFormatDataPayload(const Bytes& payload, GetFormatDataPayload* parsed);
 [[nodiscard]] bool parseFormatDataPayload(const Bytes& payload, std::string* hostName, std::string* clipboardId,
                                           std::string* requestId, std::string* formatName, Bytes* data);
@@ -279,9 +279,8 @@ std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength
                                                      const std::string& localHostName, std::uint32_t localChannel,
                                                      std::uint32_t localKeyboardChannel,
                                                      const std::string& peerHostName, std::uint32_t peerChannel,
-                                                     std::uint32_t peerKeyboardChannel,
-                                                     std::uint32_t settingsCounter, bool peerEnabled,
-                                                     bool localEnabled);
+                                                     std::uint32_t peerKeyboardChannel, std::uint32_t settingsCounter,
+                                                     bool peerEnabled, bool localEnabled);
 [[nodiscard]] std::uint32_t settingsCounterFromPayload(const Bytes& payload, std::uint32_t fallback);
 [[nodiscard]] std::vector<SettingsRow> parseSettingsRows(const Bytes& payload);
 [[nodiscard]] SettingsReplyPlan analyzeSettingsReplyPlan(const std::vector<SettingsRow>& rows,

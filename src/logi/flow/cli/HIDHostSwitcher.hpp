@@ -5,12 +5,15 @@
 #include "logi/flow/cli/DaemonSettings.hpp"
 #include "logi/flow/cli/PeerState.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <ostream>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace logi::flow::cli {
 
@@ -56,6 +59,13 @@ struct HIDHostSwitcher {
     // by the earlier optimistic ChangeHost dispatch.
     void resetDedupState();
 
+    // Join all pending async HID worker threads.  Called from the
+    // destructor to prevent use-after-free of the captured ostream&
+    // after the daemon session ends.
+    void joinPendingThreads();
+
+    ~HIDHostSwitcher();
+
 private:
     struct AsyncLogState {
         explicit AsyncLogState(std::ostream& out) : out(out) {}
@@ -79,6 +89,13 @@ private:
     std::optional<std::uint32_t> lastHidSwitchTarget;
     logi::flow::cli::Clock::time_point lastHidSwitchAt;
     std::shared_ptr<AsyncLogState> asyncLog;
+
+    // Track spawned async threads so they can be joined before the
+    // switcher is destroyed, preventing use-after-free of the
+    // captured ostream& reference in AsyncLogState.
+    std::mutex threadsMutex;
+    std::vector<std::thread> pendingThreads;
+    std::atomic<bool> shuttingDown{false};
 
     [[nodiscard]] std::vector<std::string> preferredDevicePaths() const;
     void resolveDevicePaths();

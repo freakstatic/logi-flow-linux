@@ -88,7 +88,7 @@ void TrayIcon::setFlowConnected(bool connected) {
 }
 
 void TrayIcon::onActivated(QSystemTrayIcon::ActivationReason reason) {
-    if (reason == QSystemTrayIcon::Trigger) {
+    if (reason == QSystemTrayIcon::Trigger && m_window) {
         m_showAction->trigger();
     }
 }

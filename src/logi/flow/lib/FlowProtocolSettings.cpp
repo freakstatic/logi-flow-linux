@@ -1,6 +1,5 @@
-#include "logi/flow/lib/FlowProtocolInternal.hpp"
-
 #include "core/Log.hpp"
+#include "logi/flow/lib/FlowProtocolInternal.hpp"
 #include "thekogans/util/Buffer.h"
 
 #include <algorithm>
@@ -18,8 +17,7 @@ constexpr int kMinCompactSettingsStateBlobLength = 20;
 constexpr int kMaxCompactSettingsStateBlobLength = 28;
 constexpr std::array<tutil::ui8, 4> kSettingsStateBlobPrefix = {0x01, 0x00, 0x01, 0x01};
 constexpr std::array<tutil::ui8, 8> kKnownKeyboardLinkToken = {0x00, 0x06, 0xb3, 0x5b, 0x42, 0xc4, 0x57, 0x36};
-constexpr std::array<tutil::ui8, 8> kUnknownKeyboardLinkToken = {0xff, 0xff, 0xff, 0xff,
-                                                                  0xff, 0xff, 0xff, 0xff};
+constexpr std::array<tutil::ui8, 8> kUnknownKeyboardLinkToken = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 constexpr std::array<tutil::ui8, 4> kZeroStateWord = {0x00, 0x00, 0x00, 0x00};
 constexpr std::array<tutil::ui8, 4> kUnsetStateWord = {0xff, 0xff, 0xff, 0xff};
 
@@ -30,44 +28,8 @@ struct SettingsPayloadHeader {
     int rowsOffset = 0;
 };
 
-Bytes bytesFromBuffer(const tutil::Buffer& buffer) {
-    return Bytes(reinterpret_cast<const char*>(buffer.GetReadPtr()), buffer.GetDataAvailableForReading());
-}
-
-template <typename T>
-std::optional<T> readNetworkValue(const Bytes& data, int offset) noexcept {
-    if (offset < 0 || offset + static_cast<int>(sizeof(T)) > static_cast<int>(data.size()))
-        return std::nullopt;
-    try {
-        tutil::TenantReadBuffer reader(
-            tutil::NetworkEndian,
-            const_cast<char*>(data.data() + static_cast<std::size_t>(offset)),
-            sizeof(T));
-        T value{};
-        reader >> value;
-        return value;
-    } catch (...) {
-        return std::nullopt;
-    }
-}
-
-template <typename T1, typename T2>
-bool readNetworkPair(const Bytes& data, int offset, T1* first, T2* second) noexcept {
-    if (!first || !second || offset < 0 ||
-        offset + static_cast<int>(sizeof(T1) + sizeof(T2)) > static_cast<int>(data.size())) {
-        return false;
-    }
-    try {
-        tutil::TenantReadBuffer reader(
-            tutil::NetworkEndian,
-            const_cast<char*>(data.data() + static_cast<std::size_t>(offset)),
-            sizeof(T1) + sizeof(T2));
-        reader >> *first >> *second;
-        return true;
-    } catch (...) {
-        return false;
-    }
-}
+// bytesFromBuffer, readNetworkValue, readNetworkPair are now shared
+// via FlowProtocolInternal.hpp.
 
 Bytes makeSettingsPayloadPrefix(std::uint32_t localChannel, std::uint32_t settingsCounter) {
     static const std::string layout(kSettingsLayout);
@@ -103,8 +65,8 @@ Bytes makeSettingsStateBlob(std::uint32_t localKeyboardChannel, std::uint32_t pe
     return bytesFromBuffer(blob);
 }
 
-Bytes makeSettingsPayload(std::uint32_t localChannel, std::uint32_t settingsCounter,
-                          std::uint32_t localKeyboardChannel, std::uint32_t peerKeyboardChannel) {
+Bytes makeSettingsPayload(std::uint32_t localChannel, std::uint32_t settingsCounter, std::uint32_t localKeyboardChannel,
+                          std::uint32_t peerKeyboardChannel) {
     Bytes payload = makeSettingsPayloadPrefix(localChannel, settingsCounter);
     payload.append(makeSettingsStateBlob(localKeyboardChannel, peerKeyboardChannel));
     return payload;
@@ -365,9 +327,8 @@ std::vector<SettingsRow> findBestSettingsRows(const Bytes& payload, int rowsBase
 }
 
 void logSettingsPacket(const std::string& localHostName, std::uint32_t localChannel, std::uint32_t localKeyboardChannel,
-                       const std::string& peerHostName, std::uint32_t peerChannel,
-                       std::uint32_t peerKeyboardChannel, std::uint32_t settingsCounter, bool peerEnabled,
-                       bool localEnabled) {
+                       const std::string& peerHostName, std::uint32_t peerChannel, std::uint32_t peerKeyboardChannel,
+                       std::uint32_t settingsCounter, bool peerEnabled, bool localEnabled) {
     logi::log::info(
         "flowproto SettingsPacket localHost=%s localChannel=%u localKeyboardChannel=%u "
         "peerHost=%s peerChannel=%u peerKeyboardChannel=%u counter=%u localEnabled=%u peerEnabled=%u",
@@ -381,8 +342,8 @@ void logSettingsPacket(const std::string& localHostName, std::uint32_t localChan
 Bytes makeSettingsBody(const std::string& localHostName, std::uint32_t localChannel, const std::string& peerHostName,
                        std::uint32_t peerChannel, std::uint32_t settingsCounter, bool peerEnabled, bool localEnabled,
                        std::uint32_t localKeyboardChannel, std::uint32_t peerKeyboardChannel) {
-    logSettingsPacket(localHostName, localChannel, localKeyboardChannel, peerHostName, peerChannel,
-                      peerKeyboardChannel, settingsCounter, peerEnabled, localEnabled);
+    logSettingsPacket(localHostName, localChannel, localKeyboardChannel, peerHostName, peerChannel, peerKeyboardChannel,
+                      settingsCounter, peerEnabled, localEnabled);
 
     const bool includePeerRow = !peerHostName.empty();
     Bytes payload = makeSettingsPayload(localChannel, settingsCounter, localKeyboardChannel, peerKeyboardChannel);
@@ -415,8 +376,8 @@ Bytes makeSettingsBodyFromTemplateRows(const std::vector<SettingsRow>& templateR
                                        const std::string& peerHostName, std::uint32_t peerChannel,
                                        std::uint32_t peerKeyboardChannel, std::uint32_t settingsCounter,
                                        bool peerEnabled, bool localEnabled) {
-    logSettingsPacket(localHostName, localChannel, localKeyboardChannel, peerHostName, peerChannel,
-                      peerKeyboardChannel, settingsCounter, peerEnabled, localEnabled);
+    logSettingsPacket(localHostName, localChannel, localKeyboardChannel, peerHostName, peerChannel, peerKeyboardChannel,
+                      settingsCounter, peerEnabled, localEnabled);
 
     const bool includePeerRow = !peerHostName.empty();
     Bytes payload = makeSettingsPayload(localChannel, settingsCounter, localKeyboardChannel, peerKeyboardChannel);

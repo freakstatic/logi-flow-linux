@@ -111,49 +111,72 @@ void HIDHostSwitcher::queueAsyncHidSwitch(std::uint32_t remoteFlowChannel, const
     const int timeoutMs = perDeviceTimeoutMs;
     auto logState = asyncLog;
     const std::vector<std::string> configuredPaths = preferredDevicePaths();
-    std::thread([hidHostIndex, easySwitchChannel, remoteFlowChannel, prefixText, timeoutMs, logState,
-                 configuredPaths]() {
-        std::vector<std::string> paths = configuredPaths;
-        if (paths.empty()) {
-            std::vector<std::string> receiverFallback;
-            for (const auto& device : logi::flow::cli::enumerateHidrawDevices()) {
-                if (!device.isLogitech)
-                    continue;
-                if (logi::flow::cli::containsCi(device.hidName, "Receiver"))
-                    receiverFallback.push_back(device.path);
-                else
-                    paths.push_back(device.path);
-            }
-            if (paths.empty())
-                paths = receiverFallback;
-        }
-        if (paths.empty()) {
-            std::lock_guard<std::mutex> lock(logState->mutex);
-            logState->out << prefixText << " async HID ChangeHost targetFlowChannel=" << remoteFlowChannel
-                          << " -> hidHostValue=" << hidHostIndex << " easySwitchChannel=" << easySwitchChannel
-                          << " error no Logitech HID paths found\n";
-            logState->out.flush();
-            return;
-        }
 
-        std::vector<std::thread> workers;
-        workers.reserve(paths.size());
-        for (const auto& path : paths) {
-            workers.emplace_back(
-                [hidHostIndex, easySwitchChannel, remoteFlowChannel, prefixText, path, timeoutMs, logState]() {
-                    logi::flow::cli::HidSwitchResult hid = logi::flow::cli::switchDiscoveredHidToHostIndex(
-                        hidHostIndex, std::nullopt, timeoutMs, false, nullptr, path);
-                    std::lock_guard<std::mutex> lock(logState->mutex);
-                    logState->out << prefixText << " async HID ChangeHost targetFlowChannel=" << remoteFlowChannel
-                                  << " path=" << path << " -> hidHostValue=" << hidHostIndex
-                                  << " easySwitchChannel=" << easySwitchChannel << " " << (hid.ok ? "ok " : "error ")
-                                  << hid.message << "\n";
-                    logState->out.flush();
-                });
-        }
-        for (auto& worker : workers)
-            worker.join();
-    }).detach();
+    // Spawn a managed thread (not detached) so it can be joined before
+    // the switcher is destroyed, preventing use-after-free of the
+    // captured ostream& in AsyncLogState.
+    std::thread worker(
+        [hidHostIndex, easySwitchChannel, remoteFlowChannel, prefixText, timeoutMs, logState, configuredPaths, this]() {
+            if (shuttingDown.load())
+                return;
+            std::vector<std::string> paths = configuredPaths;
+            if (paths.empty()) {
+                std::vector<std::string> receiverFallback;
+                for (const auto& device : logi::flow::cli::enumerateHidrawDevices()) {
+                    if (!device.isLogitech)
+                        continue;
+                    if (logi::flow::cli::containsCi(device.hidName, "Receiver"))
+                        receiverFallback.push_back(device.path);
+                    else
+                        paths.push_back(device.path);
+                }
+                if (paths.empty())
+                    paths = receiverFallback;
+            }
+            if (paths.empty()) {
+                std::lock_guard<std::mutex> lock(logState->mutex);
+                logState->out << prefixText << " async HID ChangeHost targetFlowChannel=" << remoteFlowChannel
+                              << " -> hidHostValue=" << hidHostIndex << " easySwitchChannel=" << easySwitchChannel
+                              << " error no Logitech HID paths found\n";
+                logState->out.flush();
+                return;
+            }
+
+            std::vector<std::thread> workers;
+            workers.reserve(paths.size());
+            for (const auto& path : paths) {
+                workers.emplace_back(
+                    [hidHostIndex, easySwitchChannel, remoteFlowChannel, prefixText, path, timeoutMs, logState]() {
+                        logi::flow::cli::HidSwitchResult hid = logi::flow::cli::switchDiscoveredHidToHostIndex(
+                            hidHostIndex, std::nullopt, timeoutMs, false, nullptr, path);
+                        std::lock_guard<std::mutex> lock(logState->mutex);
+                        logState->out << prefixText << " async HID ChangeHost targetFlowChannel=" << remoteFlowChannel
+                                      << " path=" << path << " -> hidHostValue=" << hidHostIndex
+                                      << " easySwitchChannel=" << easySwitchChannel << " "
+                                      << (hid.ok ? "ok " : "error ") << hid.message << "\n";
+                        logState->out.flush();
+                    });
+            }
+            for (auto& w : workers)
+                w.join();
+        });
+
+    std::lock_guard<std::mutex> lock(threadsMutex);
+    pendingThreads.push_back(std::move(worker));
+}
+
+void HIDHostSwitcher::joinPendingThreads() {
+    shuttingDown.store(true);
+    std::lock_guard<std::mutex> lock(threadsMutex);
+    for (auto& t : pendingThreads) {
+        if (t.joinable())
+            t.join();
+    }
+    pendingThreads.clear();
+}
+
+HIDHostSwitcher::~HIDHostSwitcher() {
+    joinPendingThreads();
 }
 
 }  // namespace logi::flow::cli

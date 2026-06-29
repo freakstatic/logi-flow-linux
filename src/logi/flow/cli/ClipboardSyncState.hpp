@@ -1,6 +1,7 @@
 #pragma once
 
 #include "logi/flow/cli/CliTypes.hpp"
+#include "logi/flow/lib/ClipboardInflate.hpp"
 
 #include <cstdint>
 #include <string>
@@ -31,6 +32,15 @@ struct ClipboardSyncState {
         remoteClipboardId = std::move(clipboardId);
         remoteRequestId = std::move(requestId);
         remoteFormat = std::move(format);
+        // Windows Logi Options+ FormatDataPacket text payloads arrive
+        // zlib-compressed.  parseFormatDataPayloadResult() in lib already
+        // inflates, but keep this as a safety net for data that arrives
+        // through other paths.
+        if (remoteFormat == "text/plain" || remoteFormat.starts_with("text/")) {
+            Bytes inflated = logi::flow::lib::inflateClipboardPayload(data);
+            if (!inflated.empty())
+                data = std::move(inflated);
+        }
         remoteData = std::move(data);
     }
 
