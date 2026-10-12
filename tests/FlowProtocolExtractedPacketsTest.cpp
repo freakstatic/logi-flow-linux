@@ -1,4 +1,5 @@
 #include "logi/flow/lib/FlowProtocol.hpp"
+#include "logi/flow/lib/ClipboardInflate.hpp"
 #include "logi/flow/lib/PlaintextPacket.hpp"
 
 #include <filesystem>
@@ -187,6 +188,39 @@ void testClipboardPayloadRoundTrips() {
     require(parsedFormat.formatName == "text/plain", "FormatDataPacket format mismatch");
     require(parsedFormat.data == formatData, "FormatDataPacket data mismatch");
 
+    const Bytes largeText(20 * 1024 * 1024, 't');
+    const Bytes largeTextBody = flow::makeFormatDataBody(
+        "desktop-pc", "0123456789abcdef0123456789abcdef", "large-text-request", "text/plain", largeText);
+    const auto largeTextPacket = flow::parseFarsPacketResult(largeTextBody);
+    require(static_cast<bool>(largeTextPacket), "large FormatDataPacket body did not parse");
+    const auto largeTextResult = flow::parseFormatDataPayloadResult(largeTextPacket.value().payload);
+    require(static_cast<bool>(largeTextResult), "large FormatDataPacket text did not decompress");
+    require(largeTextResult.value().data == largeText, "large FormatDataPacket text was corrupted");
+
+    const Bytes emptyTextBody = flow::makeFormatDataBody(
+        "desktop-pc", "0123456789abcdef0123456789abcdef", "empty-text-request", "text/plain", {});
+    const auto emptyTextPacket = flow::parseFarsPacketResult(emptyTextBody);
+    require(static_cast<bool>(emptyTextPacket), "empty FormatDataPacket body did not parse");
+    const auto emptyTextResult = flow::parseFormatDataPayloadResult(emptyTextPacket.value().payload);
+    require(static_cast<bool>(emptyTextResult), "empty FormatDataPacket text did not decompress");
+    require(emptyTextResult.value().data.empty(), "empty FormatDataPacket text was not preserved");
+
+    Bytes malformedTextBody = flow::makeFormatDataBody(
+        "desktop-pc", "0123456789abcdef0123456789abcdef", "bad-text-request", "text/plain", "compressed text");
+    const Bytes validCompressedText = flow::deflateClipboardPayload("compressed text");
+    const auto compressedOffset = malformedTextBody.rfind(validCompressedText);
+    require(compressedOffset != Bytes::npos, "compressed text bytes not found in FormatDataPacket");
+    malformedTextBody[compressedOffset + 2] = static_cast<char>(0xff);  // corrupt the DEFLATE stream
+    const auto malformedTextPacket = flow::parseFarsPacketResult(malformedTextBody);
+    require(static_cast<bool>(malformedTextPacket), "malformed FormatDataPacket envelope did not parse");
+    const auto malformedTextResult = flow::parseFormatDataPayloadResult(malformedTextPacket.value().payload);
+    require(!malformedTextResult, "malformed compressed text was accepted as clipboard text");
+
+    Bytes badChecksum = validCompressedText;
+    badChecksum.back() ^= 0x01;
+    require(!flow::inflateClipboardPayloadChecked(badChecksum, flow::kMaxClipboardTextSize),
+            "zlib stream with a corrupted Adler-32 checksum was accepted");
+
     const Bytes getFormatBody = flow::makeGetFormatDataBody("desktop-pc", "0123456789abcdef0123456789abcdef",
                                                             "fedcba9876543210fedcba9876543210", "text/plain");
     auto getFormatPacket = flow::parseFarsPacketResult(getFormatBody);
@@ -269,6 +303,71 @@ void testClipboardFrameRoundTrips() {
             "FormatData frame requestId mismatch");
     require(parsedFormat.formatName == "text/plain", "FormatData frame format mismatch");
     require(parsedFormat.data == "clipboard data", "FormatData frame data mismatch");
+}
+
+void testFileClipboardPayloadRoundTrips() {
+    flow::FileDescriptor descriptor;
+    descriptor.flags = 0;
+    descriptor.hasEntry = 1;
+    descriptor.fileName = "report final.txt";
+    descriptor.filePath = "/tmp/report final.txt";
+    descriptor.fileSize = 13;
+
+    const Bytes descriptorsBody =
+        flow::makeFileDescriptorsBody("desktop-pc", "clipboard-id", "request-id", {descriptor});
+    const auto descriptorsPacket = flow::parseFarsPacketResult(descriptorsBody);
+    require(static_cast<bool>(descriptorsPacket), "FileDescriptorsPacket body did not parse");
+    auto descriptors = flow::parseFileDescriptorsPayloadResult(descriptorsPacket.value().payload);
+    require(static_cast<bool>(descriptors), "FileDescriptorsPacket payload did not parse");
+    require(descriptors.value().descriptors.size() == 1, "FileDescriptorsPacket descriptor count mismatch");
+    require(descriptors.value().descriptors[0].fileName == descriptor.fileName,
+            "FileDescriptorsPacket filename mismatch");
+    require(descriptors.value().descriptors[0].filePath == descriptor.filePath,
+            "FileDescriptorsPacket path with spaces mismatch");
+
+    const Bytes getDataBody = flow::makeGetFileDataBody("desktop-pc", "clipboard-id", "request-id",
+                                                        descriptor.filePath, descriptor);
+    const auto getDataPacket = flow::parseFarsPacketResult(getDataBody);
+    require(static_cast<bool>(getDataPacket), "GetFileDataPacket body did not parse");
+    auto getData = flow::parseGetFileDataPayloadResult(getDataPacket.value().payload);
+    require(static_cast<bool>(getData), "GetFileDataPacket payload did not parse");
+    require(getData.value().filePath == descriptor.filePath, "GetFileDataPacket path mismatch");
+    require(getData.value().offset == 0 && getData.value().totalSize == descriptor.fileSize,
+            "GetFileDataPacket range mismatch");
+
+    const Bytes content = "hello file data";
+    descriptor.fileSize = content.size();
+    const Bytes fileDataBody = flow::makeFileDataBody("desktop-pc", "clipboard-id", "request-id",
+                                                      descriptor.filePath, descriptor, content);
+    const auto fileDataPacket = flow::parseFarsPacketResult(fileDataBody);
+    require(static_cast<bool>(fileDataPacket), "FileDataPacket body did not parse");
+    auto fileData = flow::parseFileDataPayloadResult(fileDataPacket.value().payload);
+    require(static_cast<bool>(fileData), "FileDataPacket payload did not parse");
+    require(fileData.value().data == content, "FileDataPacket content mismatch");
+
+    const std::uint64_t chunkOffset = 6;
+    const Bytes chunkData = content.substr(static_cast<std::size_t>(chunkOffset));
+    const Bytes chunkBody = flow::makeFileDataBody("desktop-pc", "clipboard-id", "chunk-request-id",
+                                                   descriptor.filePath, descriptor, chunkData, chunkOffset);
+    const auto chunkPacket = flow::parseFarsPacketResult(chunkBody);
+    require(static_cast<bool>(chunkPacket), "chunked FileDataPacket body did not parse");
+    const auto chunk = flow::parseFileDataPayloadResult(chunkPacket.value().payload);
+    require(static_cast<bool>(chunk), "chunked FileDataPacket payload did not parse");
+    require(chunk.value().offset == chunkOffset && chunk.value().totalSize == content.size(),
+            "chunked FileDataPacket range mismatch");
+    require(chunk.value().data == chunkData, "chunked FileDataPacket data mismatch");
+
+    // Exercise the previous 16 MiB failure boundary with highly compressible
+    // data, which must be inflated rather than silently returned compressed.
+    const Bytes largeContent(20 * 1024 * 1024, 'x');
+    descriptor.fileSize = largeContent.size();
+    const Bytes largeFileDataBody = flow::makeFileDataBody("desktop-pc", "clipboard-id", "large-request-id",
+                                                           descriptor.filePath, descriptor, largeContent);
+    const auto largeFileDataPacket = flow::parseFarsPacketResult(largeFileDataBody);
+    require(static_cast<bool>(largeFileDataPacket), "large FileDataPacket body did not parse");
+    auto largeFileData = flow::parseFileDataPayloadResult(largeFileDataPacket.value().payload);
+    require(static_cast<bool>(largeFileData), "large FileDataPacket payload did not parse");
+    require(largeFileData.value().data == largeContent, "large FileDataPacket was not fully inflated");
 }
 
 void testDeviceIdentityFromUniqAndOverride() {
@@ -623,6 +722,7 @@ int main() {
     testDeviceIdentityFromUniqAndOverride();
     testClipboardPayloadRoundTrips();
     testClipboardFrameRoundTrips();
+    testFileClipboardPayloadRoundTrips();
     testDeviceDataInnerFrameRoundTrip();
     testSettingsPacketPreservesExplicitKeyboardChannels();
     testSettingsPacketDefaultsLocalKeyboardChannelForPeerZero();

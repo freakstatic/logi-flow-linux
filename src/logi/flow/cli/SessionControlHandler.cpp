@@ -17,6 +17,7 @@ namespace {
 // Daemon-local timeout (ms) used only by SessionControlHandler.
 constexpr std::int64_t kControlClientRecvTimeoutMs = 2000;
 constexpr std::int64_t kFlowSocketReadMs = 1000;
+constexpr std::size_t kMaxControlRequestBytes = 2 * 1024 * 1024;
 }  // namespace
 
 void SessionControlHandler::process() {
@@ -28,9 +29,42 @@ void SessionControlHandler::process() {
             break;
         if (logi::flow::cli::fdReadable(client.get(), int(kControlClientRecvTimeoutMs))) {
             std::array<char, 4096> buf{};
-            ssize_t n = recv(client.get(), buf.data(), buf.size(), 0);
-            logi::flow::cli::Args tokens = logi::flow::cli::splitWhitespace(
-                n > 0 ? logi::flow::cli::trim(std::string(buf.data(), static_cast<std::size_t>(n))) : "");
+            std::string request;
+            bool requestTooLarge = false;
+            while (request.size() < kMaxControlRequestBytes) {
+                if (!request.empty() && request.back() == '\n')
+                    break;
+                if (request.empty() && !logi::flow::cli::fdReadable(client.get(), int(kControlClientRecvTimeoutMs)))
+                    break;
+                if (!request.empty() && !logi::flow::cli::fdReadable(client.get(), 100))
+                    break;
+                const ssize_t n = recv(client.get(), buf.data(), buf.size(), 0);
+                if (n > 0) {
+                    request.append(buf.data(), static_cast<std::size_t>(n));
+                    if (request.size() > kMaxControlRequestBytes) {
+                        requestTooLarge = true;
+                        break;
+                    }
+                    if (request.find('\n') != std::string::npos)
+                        break;
+                    continue;
+                }
+                if (n < 0 && errno == EINTR)
+                    continue;
+                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+                    continue;
+                break;
+            }
+            if (request.size() >= kMaxControlRequestBytes && request.find('\n') == std::string::npos)
+                requestTooLarge = true;
+            if (requestTooLarge) {
+                (void)logi::flow::cli::writeAll(client.get(), Bytes("error control request too large\n"));
+                continue;
+            }
+            const auto newline = request.find('\n');
+            if (newline != std::string::npos)
+                request.resize(newline);
+            logi::flow::cli::Args tokens = logi::flow::cli::splitWhitespace(logi::flow::cli::trim(request));
             Bytes reply = dispatcher.handleServerControl(
                 tokens, connected, peerHostName, peerChannelKnown, peerChannel, sessionFrames, sessionKeyId, [&]() {
                     std::string directionValue = logi::flow::cli::tokenValue(tokens, "direction");
@@ -58,8 +92,8 @@ void SessionControlHandler::process() {
                     if (!hidTimeoutParsed || *hidTimeoutParsed <= 0)
                         return Bytes("error invalid hid-timeout-ms\n");
                     std::string message;
-                    bool sent = sendInitiateFlowCommand(direction, float(*posParsed), *countParsed, adaptiveRetry,
-                                                        &message);
+                    bool sent =
+                        sendInitiateFlowCommand(direction, float(*posParsed), *countParsed, adaptiveRetry, &message);
                     out << "control " << message
                         << "; queued optimistic local HID switch; awaiting peer SetCurrentHost confirmation\n";
                     if (!sent)
@@ -112,14 +146,19 @@ void SessionControlHandler::process() {
                             reply = Bytes("ok devices reloaded and SettingsPacket sent\n");
                         }
                     }
+                } else if (logi::flow::cli::startsWith(replyStr, "defer:clipboard-file")) {
+                    std::string msg;
+                    reply = logi::flow::cli::sendClipboardFileControlFrames(
+                        sock, sessionKeyId, sessionKey, localHostName, clipboardState, tokens, &msg);
+                    if (logi::flow::cli::startsWith(reply, "ok"))
+                        out << "control " << msg << "\n";
                 } else if (logi::flow::cli::startsWith(replyStr, "defer:clipboard")) {
                     std::string msg;
                     // sendClipboardControlFrames no longer needs localChannel /
                     // bootstrapKeyId / bootstrapKey — the simplified clipboard
                     // protocol derives those from the current session.
-                    reply = logi::flow::cli::sendClipboardControlFrames(sock, sessionKeyId, sessionKey,
-                                                                        localHostName, clipboardState,
-                                                                        tokens, &msg);
+                    reply = logi::flow::cli::sendClipboardControlFrames(sock, sessionKeyId, sessionKey, localHostName,
+                                                                        clipboardState, tokens, &msg);
                     if (logi::flow::cli::startsWith(reply, "ok"))
                         out << "control " << msg << "\n";
                 }

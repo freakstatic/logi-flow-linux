@@ -10,8 +10,8 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <bit>
 #include <cctype>
+#include <bit>
 #include <charconv>
 #include <cstdio>
 #include <cstring>

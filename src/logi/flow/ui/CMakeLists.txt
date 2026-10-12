@@ -9,12 +9,16 @@ add_executable(logi-flow-ui
     Main.cpp
     MainWindow.cpp
     MainWindow.hpp
+    ClipboardUtils.cpp
+    ClipboardUtils.hpp
     StatusLine.cpp
     StatusLine.hpp
     TrayIcon.cpp
     TrayIcon.hpp
     EdgeDetector.cpp
     EdgeDetector.hpp
+    DaemonManager.cpp
+    DaemonManager.hpp
 )
 
 set_target_properties(logi-flow-ui PROPERTIES
@@ -42,3 +46,15 @@ if(LOGI_FLOW_LOG_LEVEL)
         LOGI_FLOW_LOG_LEVEL=${LOGI_FLOW_LOG_LEVEL}
     )
 endif()
+
+add_executable(logi-flow-ui-clipboard-tests
+    ${PROJECT_SOURCE_DIR}/tests/UiClipboardUtilsTest.cpp
+    ClipboardUtils.cpp
+)
+
+target_include_directories(logi-flow-ui-clipboard-tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(logi-flow-ui-clipboard-tests PRIVATE Qt5::Core)
+target_compile_features(logi-flow-ui-clipboard-tests PRIVATE cxx_std_20)
+target_compile_options(logi-flow-ui-clipboard-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
+add_test(NAME logi-flow-ui-clipboard-tests COMMAND logi-flow-ui-clipboard-tests)

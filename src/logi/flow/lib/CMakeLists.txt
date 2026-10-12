@@ -6,6 +6,7 @@ add_library(logi-flow-protocol STATIC
     FlowProtocolClipboard.cpp
     FlowProtocolDeviceData.cpp
     FlowProtocolHandshake.cpp
+    ${PROJECT_SOURCE_DIR}/src/logi/flow/ClipboardLimits.hpp
     FlowProtocol.hpp
     FlowProtocolInternal.hpp
     ClipboardInflate.cpp

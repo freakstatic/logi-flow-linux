@@ -142,25 +142,6 @@ std::vector<HidRawDeviceInfo> enumerateHidrawDevices() {
     return devices;
 }
 
-bool looksLikePointerDevice(const HidRawDeviceInfo& device) {
-    if (containsCi(device.hidName, "Receiver"))
-        return false;
-    if (device.hasRelativeAxes || device.hasAbsoluteAxes)
-        return true;
-    return containsCi(device.hidName, "Mouse") || containsCi(device.hidName, "Master") ||
-           containsCi(device.hidName, "Trackball") || containsCi(device.hidName, "Touchpad");
-}
-
-bool looksLikeKeyboardDevice(const HidRawDeviceInfo& device) {
-    if (containsCi(device.hidName, "Receiver"))
-        return false;
-    if (containsCi(device.hidName, "Keyboard") || containsCi(device.hidName, "Keys"))
-        return true;
-    if (looksLikePointerDevice(device))
-        return false;
-    return device.hasInputKeys;
-}
-
 UniqueFd openHidraw(const std::string& path, std::ostream* err = nullptr) {
     UniqueFd fd(open(path.c_str(), O_RDWR | O_NONBLOCK));
     if (!fd && err)

@@ -42,6 +42,7 @@ add_executable(logi-flow-cli
     # TCP handshake and HID switching.
     HIDHostSwitcher.cpp
     HIDHostSwitcher.hpp
+    HidDeviceClassification.cpp
     OutboundHandshakeRunner.cpp
     OutboundHandshakeRunner.hpp
     HidSwitch.cpp
@@ -53,6 +54,16 @@ add_executable(logi-flow-cli
     SocketUtil.cpp
     SocketUtil.hpp
     CliCommon.hpp
+    CliOptionParser.cpp
+    CliOptionParser.hpp
+    CliCommandOptions.cpp
+    CliCommandOptions.hpp
+    CliControlProtocol.cpp
+    CliControlProtocol.hpp
+    DeviceIdentity.cpp
+    DeviceIdentity.hpp
+    SetupDeviceSelection.cpp
+    SetupDeviceSelection.hpp
 
     # CLI subcommand implementations.
     CliClipboard.cpp
@@ -67,6 +78,8 @@ add_executable(logi-flow-cli
     CliDevice.hpp
     CliControl.cpp
     CliControl.hpp
+    CliSetup.cpp
+    CliSetup.hpp
     CliServeConfig.cpp
     CliServeConfig.hpp
     DaemonSettings.cpp
@@ -93,3 +106,23 @@ if(LOGI_FLOW_LOG_LEVEL)
         LOGI_FLOW_LOG_LEVEL=${LOGI_FLOW_LOG_LEVEL}
     )
 endif()
+
+add_executable(logi-flow-cli-tests
+    ${PROJECT_SOURCE_DIR}/tests/CliBehaviorTest.cpp
+    CliSetup.cpp
+    CliUsage.cpp
+    DaemonSettings.cpp
+    CliOptionParser.cpp
+    CliCommandOptions.cpp
+    CliControlProtocol.cpp
+    DeviceIdentity.cpp
+    SetupDeviceSelection.cpp
+    HidDeviceClassification.cpp
+)
+
+target_include_directories(logi-flow-cli-tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(logi-flow-cli-tests PRIVATE logi-flow-protocol Threads::Threads)
+target_compile_features(logi-flow-cli-tests PRIVATE cxx_std_20)
+target_compile_options(logi-flow-cli-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
+add_test(NAME logi-flow-cli-tests COMMAND logi-flow-cli-tests)

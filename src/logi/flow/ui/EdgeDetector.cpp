@@ -4,10 +4,14 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QPointF>
 #include <QScreen>
+#include <QSet>
+#include <QString>
+#include <QTextStream>
 #include <QTimer>
 
 #include <fcntl.h>
@@ -18,6 +22,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <optional>
 
@@ -190,10 +195,94 @@ bool EdgeDetector::syncCursorPositionFromSystem(bool disarmIfAtEdge) {
     return true;
 }
 
+namespace {
+
+// Returns the eventN device name (e.g. "Logitech MX Master 3") by reading
+// EVIOCGNAME.  Returns an empty string on failure.
+std::string queryEventDeviceName(int fd) {
+    std::array<char, 256> namebuf{};
+    if (ioctl(fd, EVIOCGNAME(namebuf.size()), namebuf.data()) < 0)
+        return {};
+    const size_t len = ::strnlen(namebuf.data(), namebuf.size());
+    return std::string(namebuf.data(), len);
+}
+
+// Extracts the trailing integer from a path like "/dev/input/event12" so we
+// can sort event devices numerically instead of lexicographically
+// (event0, event1, event10, event11, event2, event3, ...).
+int eventNumberFromPath(const QString& path) {
+    const QString base = path.section('/', -1);  // "event12"
+    const QString num = base.section('e', -1);   // "12" (right of last 'e')
+    bool ok = false;
+    const int n = num.toInt(&ok);
+    return ok ? n : -1;
+}
+
+// Reads a small sysfs file and returns the trimmed contents.
+// Returns an empty string on failure.
+QString readSysfsFile(const QString& path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return {};
+    return QTextStream(&f).readAll().trimmed();
+}
+
+// Given a /dev/input/eventN path, returns the HID uniq string from sysfs.
+// The uniq is a stable identifier (e.g. "4c-47-74-93") that can be used
+// to correlate with /dev/hidrawN devices.  Returns empty on failure.
+QString eventDeviceUniq(const QString& eventPath) {
+    const QString base = eventPath.section('/', -1);  // "event9"
+    return readSysfsFile(QStringLiteral("/sys/class/input/%1/device/uniq").arg(base));
+}
+
+// Given a /dev/input/eventN path, finds the corresponding /dev/hidrawN
+// device via sysfs.  The input device's grandparent directory (the HID
+// device) contains a "hidraw/" subdirectory with the hidrawN name.
+// Returns the /dev/hidrawN path or empty if not found.
+QString eventDeviceToHidraw(const QString& eventPath) {
+    const QString base = eventPath.section('/', -1);  // "event9"
+    // /sys/class/input/eventN/device is a symlink to ../../inputM.
+    // QFileInfo::canonicalFilePath() resolves it to the real path, e.g.:
+    //   /sys/devices/.../0003:046D:4082.000B/input/input29
+    // The HID device is two levels up from input29:
+    //   input29 -> input -> 0003:046D:4082.000B (has hidraw/ subdir)
+    const QString sysfsDevicePath = QStringLiteral("/sys/class/input/%1/device").arg(base);
+    const QFileInfo deviceInfo(sysfsDevicePath);
+    if (!deviceInfo.exists())
+        return {};
+    const QString canonical = deviceInfo.canonicalFilePath();
+    if (canonical.isEmpty())
+        return {};
+    // Go up two levels: input29 -> input -> HID device
+    const QDir inputDir(canonical);
+    const QDir hidDeviceDir(inputDir.absoluteFilePath("../.."));
+    const QString hidrawDirPath = hidDeviceDir.absoluteFilePath("hidraw");
+    const QDir hidrawDir(hidrawDirPath);
+    if (!hidrawDir.exists())
+        return {};
+    const QStringList entries = hidrawDir.entryList(QStringList("hidraw*"), QDir::Dirs | QDir::NoDotAndDotDot);
+    if (entries.isEmpty())
+        return {};
+    // Use the first hidraw entry (there's typically only one).
+    return QStringLiteral("/dev/%1").arg(entries.first());
+}
+
+}  // namespace
+
 QStringList EdgeDetector::findMouseDevices() const {
     QStringList devices;
+    m_candidates.clear();
+
     QDir dir("/dev/input");
-    const auto entries = dir.entryList(QStringList("event*"), QDir::Files | QDir::System, QDir::Name);
+    QStringList entries = dir.entryList(QStringList("event*"), QDir::Files | QDir::System, QDir::Name);
+    // Sort numerically so event4 beats event11 in iteration order; otherwise
+    // a multi-device keyboard (e.g. event11) can be picked over the actual
+    // mouse (e.g. event4) just because "11" < "4" lexically.
+    std::sort(entries.begin(), entries.end(), [](const QString& a, const QString& b) {
+        const int na = eventNumberFromPath("/dev/input/" + a);
+        const int nb = eventNumberFromPath("/dev/input/" + b);
+        return na < nb;
+    });
 
     for (const QString& name : entries) {
         QString path = "/dev/input/" + name;
@@ -222,15 +311,82 @@ QStringList EdgeDetector::findMouseDevices() const {
             continue;
         }
 
-        if ((relbits & (1UL << REL_X)) && (relbits & (1UL << REL_Y))) {
-            // This is a mouse-like device.  We accept all devices that report
-            // REL_X/REL_Y (mice, trackballs, Logitech receiver mouse part).
-            devices.append(path);
+        if (!((relbits & (1UL << REL_X)) && (relbits & (1UL << REL_Y)))) {
+            close(fd);
+            continue;
+        }
+
+        // Reject devices that don't have BTN_MOUSE under EV_KEY — many
+        // Logitech keyboards (e.g. MX Keys reports axes over HID) advertise
+        // REL_X/REL_Y but aren't pointing devices.  Accepting them caused the
+        // EdgeDetector to latch onto a keyboard instead of the real mouse.
+        if (evbits & (1UL << EV_KEY)) {
+            // KEY_CNT is defined in <linux/input.h>.  Round up to cover all
+            // key codes via the bitset passed to EVIOCGBIT.
+            constexpr size_t kKeyBitsetBytes = (KEY_CNT + 7) / 8;
+            constexpr size_t kKeyBitsetWords = (kKeyBitsetBytes + sizeof(unsigned long) - 1) / sizeof(unsigned long);
+            unsigned long keybits[kKeyBitsetWords] = {};
+            if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybits)), keybits) >= 0) {
+                constexpr size_t kBitsPerWord = sizeof(unsigned long) * 8;
+                const size_t word = BTN_MOUSE / kBitsPerWord;
+                const size_t bit = BTN_MOUSE % kBitsPerWord;
+                const bool hasMouseButton = (keybits[word] & (1UL << bit)) != 0;
+                if (!hasMouseButton) {
+                    qDebug() << "EdgeDetector: skipping" << path
+                             << "(no BTN_MOUSE):" << QString::fromStdString(queryEventDeviceName(fd));
+                    close(fd);
+                    continue;
+                }
+            }
+        }
+
+        // Some HID devices (e.g. Logitech MX Keys keyboard) do advertise
+        // BTN_MOUSE on top of REL_X/REL_Y but are still keyboards, not real
+        // pointing devices.  Filter those out by name to avoid the
+        // EdgeDetector grabbing the keyboard's event node and missing all
+        // real mouse motion.  Also filter out Logitech USB Receiver nodes —
+        // the receiver is a hub, not a mouse.  The actual mouse (e.g. MX
+        // Master 3) has its own /dev/input/eventX node.
+        const std::string devName = queryEventDeviceName(fd);
+        const auto devNameLower = QString::fromStdString(devName).toLower();
+        static const QSet<QString> kSkipNameNeedles = {
+            QStringLiteral("keyboard"),       QStringLiteral("keys"),     QStringLiteral("consumer control"),
+            QStringLiteral("system control"), QStringLiteral("receiver"),
+        };
+        bool isKeyboard = false;
+        for (const QString& needle : kSkipNameNeedles) {
+            if (devNameLower.contains(needle)) {
+                qDebug() << "EdgeDetector: skipping" << path << "(filtered name):" << devName.c_str();
+                isKeyboard = true;
+                break;
+            }
         }
         close(fd);
+        if (isKeyboard)
+            continue;
+
+        // This is a mouse-like device.  Cache it for the UI's device picker
+        // and include it in the auto-detect candidate set.  Also resolve
+        // the HID uniq and the corresponding /dev/hidrawN path via sysfs
+        // so the UI can correlate this input device with the daemon's
+        // flow device.
+        const QString qName = QString::fromStdString(devName);
+        const QString qUniq = eventDeviceUniq(path);
+        const QString hidrawPath = eventDeviceToHidraw(path);
+        qDebug() << "EdgeDetector: candidate mouse" << path << qName << "uniq=" << qUniq << "hidraw=" << hidrawPath;
+        m_candidates.append(MouseCandidate{path, qName, qUniq, hidrawPath});
+        devices.append(path);
     }
 
     return devices;
+}
+
+void EdgeDetector::setPreferredDevice(const QString& path) {
+    m_preferredDevicePath = path;
+}
+
+QVector<EdgeDetector::MouseCandidate> EdgeDetector::deviceCandidates() const {
+    return m_candidates;
 }
 
 int EdgeDetector::openDevices(const QStringList& devices) {
@@ -238,29 +394,50 @@ int EdgeDetector::openDevices(const QStringList& devices) {
         return -1;
     }
 
-    // Use only the first mouse device found.  Opening all mouse devices
-    // causes duplicate motion events (touchpad + external mouse both
-    // fire REL_X/REL_Y), resulting in double cursor displacement.
-    const QString& path = devices.first();
-    int fd = open(path.toLatin1().constData(), O_RDONLY | O_NONBLOCK);
-    if (fd >= 0) {
-        // We DON'T grab because we only want to observe, not consume events.
-        m_fds.append(fd);
-
-        // Query the absolute axis range for touchpad scaling.
-        // If the device reports ABS_X/ABS_Y, we need to scale from
-        // the device's range to screen pixels.
-        input_absinfo absInfo{};
-        if (ioctl(fd, EVIOCGABS(ABS_X), &absInfo) >= 0) {
-            m_absMinX = absInfo.minimum;
-            m_absMaxX = absInfo.maximum;
-        }
-        if (ioctl(fd, EVIOCGABS(ABS_Y), &absInfo) >= 0) {
-            m_absMinY = absInfo.minimum;
-            m_absMaxY = absInfo.maximum;
+    // If the user pinned a specific device, only open that one.  The probe
+    // would just confirm what the user already told us.
+    QStringList toOpen = devices;
+    if (!m_preferredDevicePath.isEmpty()) {
+        const int idx = toOpen.indexOf(m_preferredDevicePath);
+        if (idx >= 0) {
+            toOpen = QStringList{m_preferredDevicePath};
+        } else {
+            // Stale preference (device unplugged) — fall through to auto.
+            qDebug() << "EdgeDetector: preferred device" << m_preferredDevicePath << "not found, falling back to probe";
         }
     }
-    return m_fds.isEmpty() ? -1 : 0;
+
+    // Open every candidate mouse.  Earlier logic only opened the first one,
+    // but a host can have multiple real mice (e.g. unifying receiver mouse
+    // on event4 plus a direct-USB MX Master 3 on event9) and only the one
+    // the user is actually moving will produce events.  `start()` runs a
+    // short probe and closes the silent ones — that avoids latching onto
+    // a wrong device (e.g. an idle receiver mouse) when the active mouse
+    // is on a different HID node.
+    for (const QString& path : toOpen) {
+        int fd = open(path.toLatin1().constData(), O_RDONLY | O_NONBLOCK);
+        if (fd < 0)
+            continue;
+        m_fds.append(fd);
+    }
+    if (m_fds.isEmpty())
+        return -1;
+
+    // Default selection: the first device.  The probe in start() may
+    // promote a different one if it sees motion on another fd.  When the
+    // user has pinned a device, m_fds has exactly one element, so the
+    // probe is a no-op.
+    m_selectedDeviceName = QString::fromStdString(queryEventDeviceName(m_fds.first()));
+    input_absinfo absInfo{};
+    if (ioctl(m_fds.first(), EVIOCGABS(ABS_X), &absInfo) >= 0) {
+        m_absMinX = absInfo.minimum;
+        m_absMaxX = absInfo.maximum;
+    }
+    if (ioctl(m_fds.first(), EVIOCGABS(ABS_Y), &absInfo) >= 0) {
+        m_absMinY = absInfo.minimum;
+        m_absMaxY = absInfo.maximum;
+    }
+    return 0;
 }
 
 void EdgeDetector::closeDevices() {
@@ -268,6 +445,11 @@ void EdgeDetector::closeDevices() {
         ::close(fd);
     }
     m_fds.clear();
+}
+
+void EdgeDetector::emitStatus(const QString& message) {
+    qDebug() << "EdgeDetector:" << message;
+    emit statusMessage(message);
 }
 
 bool EdgeDetector::start() {
@@ -290,12 +472,17 @@ bool EdgeDetector::start() {
 
     syncCursorPositionFromSystem(true);
 
-    // Start read loop in a background thread
-    m_thread = QThread::create([this]() { readLoop(); });
-    connect(m_thread, &QThread::finished, this, &EdgeDetector::onReadLoopFinished);
-    m_thread->start();
+    const int openedDeviceCount = m_fds.size();
+    qDebug() << "EdgeDetector: started monitoring" << openedDeviceCount << "input device(s)";
 
-    qDebug() << "EdgeDetector: started monitoring" << m_fds.size() << "input device(s)";
+    // Start read loop in a background thread.  We intentionally do NOT
+    // connect QThread::finished to a closeDevices() slot: when stop()+start()
+    // are called in quick succession (e.g. user changes the device picker),
+    // the old thread's queued finished() signal would fire after the new
+    // thread has already opened its fds, closing them out from under the
+    // new readLoop().  stop() calls closeDevices() explicitly instead.
+    m_thread = QThread::create([this]() { readLoop(); });
+    m_thread->start();
     return true;
 }
 
@@ -312,10 +499,6 @@ void EdgeDetector::stop() {
         m_thread->deleteLater();
         m_thread = nullptr;
     }
-    closeDevices();
-}
-
-void EdgeDetector::onReadLoopFinished() {
     closeDevices();
 }
 
@@ -336,6 +519,114 @@ void EdgeDetector::readLoop() {
         QMutexLocker gl(&m_geometryMutex);
         qDebug() << "EdgeDetector: readLoop started, screen=" << m_screenWidth << "x" << m_screenHeight
                  << "devices=" << m_fds.size() << "threshold=" << m_edgeThreshold;
+    }
+
+    // --- Device probe ----------------------------------------------------
+    // If more than one mouse is open, watch them for a short window and
+    // close the silent ones.  This handles hosts with multiple pointing
+    // devices (e.g. unifying receiver mouse on event4 plus a direct-USB
+    // MX Master 3 on event9) where the user is only moving one of them.
+    if (m_fds.size() > 1) {
+        QHash<int, int> eventCounts;
+        using ProbeClock = std::chrono::steady_clock;
+        const auto probeStart = ProbeClock::now();
+        const auto probeDuration = std::chrono::milliseconds(1500);
+        const auto comparisonWindow = std::chrono::milliseconds(200);
+        std::optional<ProbeClock::time_point> firstPointerMotion;
+        // Observe briefly after the first pointer-axis event so simultaneous
+        // devices can be compared. Scroll-only events must not select a mouse.
+        while (ProbeClock::now() - probeStart < probeDuration && m_running.load()) {
+            FD_ZERO(&readfds);
+            for (int fd : m_fds)
+                FD_SET(fd, &readfds);
+            struct timeval ptv;
+            ptv.tv_sec = 0;
+            ptv.tv_usec = 100000;
+            int r = select(maxFd, &readfds, nullptr, nullptr, &ptv);
+            if (r <= 0)
+                continue;
+            for (int fd : m_fds) {
+                if (!FD_ISSET(fd, &readfds))
+                    continue;
+                struct input_event ev;
+                int drained = 0;
+                while (read(fd, &ev, sizeof(ev)) == sizeof(ev)) {
+                    if (ev.type == EV_REL && (ev.code == REL_X || ev.code == REL_Y)) {
+                        eventCounts[fd] = eventCounts.value(fd, 0) + 1;
+                        if (!firstPointerMotion.has_value())
+                            firstPointerMotion = ProbeClock::now();
+                    }
+                    if (++drained > 64)
+                        break;  // don't get stuck behind a flood
+                }
+            }
+            if (firstPointerMotion.has_value() && ProbeClock::now() - *firstPointerMotion >= comparisonWindow)
+                break;
+        }
+        // Promote the fd with the most motion.  If multiple devices saw
+        // motion (rare — usually a unifying receiver emitting on more
+        // than one node), keep the lower-numbered event device since that
+        // tends to be the "real" mouse interface.
+        if (!eventCounts.isEmpty()) {
+            int bestFd = -1;
+            int bestCount = 0;
+            for (auto it = eventCounts.cbegin(); it != eventCounts.cend(); ++it) {
+                if (it.value() > bestCount || (it.value() == bestCount && it.key() < bestFd)) {
+                    bestFd = it.key();
+                    bestCount = it.value();
+                }
+            }
+            if (bestFd >= 0 && bestFd != m_fds.first()) {
+                emitStatus(tr("probe selected fd=%1 over fd=%2 (events: %3 vs %4)")
+                               .arg(bestFd)
+                               .arg(m_fds.first())
+                               .arg(bestCount)
+                               .arg(eventCounts.value(m_fds.first(), 0)));
+                // Re-query ABS range and name for the winning device.
+                input_absinfo absInfo{};
+                if (ioctl(bestFd, EVIOCGABS(ABS_X), &absInfo) >= 0) {
+                    m_absMinX = absInfo.minimum;
+                    m_absMaxX = absInfo.maximum;
+                }
+                if (ioctl(bestFd, EVIOCGABS(ABS_Y), &absInfo) >= 0) {
+                    m_absMinY = absInfo.minimum;
+                    m_absMaxY = absInfo.maximum;
+                }
+                m_selectedDeviceName = QString::fromStdString(queryEventDeviceName(bestFd));
+            }
+            // Close every other fd so the main loop only consumes motion
+            // from the active device (no double-cursor drift).
+            QList<int> keep{bestFd >= 0 ? bestFd : m_fds.first()};
+            for (int fd : m_fds) {
+                if (!keep.contains(fd))
+                    ::close(fd);
+            }
+            m_fds = keep;
+            // Rebuild maxFd now that we've closed most fds.
+            maxFd = 0;
+            for (int fd : m_fds)
+                maxFd = std::max(maxFd, fd);
+            maxFd += 1;
+        } else {
+            emitStatus(tr("probe: no motion on any of %1 devices, keeping first").arg(m_fds.size()));
+            if (m_fds.size() > 1) {
+                const int keepFd = m_fds.first();
+                for (int fd : m_fds) {
+                    if (fd != keepFd)
+                        ::close(fd);
+                }
+                m_fds = QList<int>{keepFd};
+                maxFd = keepFd + 1;
+            }
+        }
+    }
+    // --- End probe -------------------------------------------------------
+
+    if (!m_fds.isEmpty()) {
+        const QString prettyName =
+            m_selectedDeviceName.isEmpty() ? QStringLiteral("unknown device") : m_selectedDeviceName;
+        const QString mode = m_preferredDevicePath.isEmpty() ? QStringLiteral("auto") : QStringLiteral("pinned");
+        emitStatus(tr("monitoring fd=%1 (%2) [mode=%3]").arg(m_fds.first()).arg(prettyName).arg(mode));
     }
 
     int eventCount = 0;

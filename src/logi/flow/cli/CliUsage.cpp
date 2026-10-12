@@ -11,6 +11,9 @@ namespace logi::flow::cli {
 
 void usage(std::ostream& out) {
     out << "Usage:\n"
+        << "  logi-flow-cli setup [--mouse INDEX] [--keyboard INDEX|--no-link-device] [--channel N] [--dry-run] [--start]\n"
+        << "  logi-flow-cli status [--host ADDR] [--port 59900] [--watch] [--interval-ms 1000] [--raw]\n"
+        << "  logi-flow-cli help [setup|status|daemon|device|pair|clipboard]\n"
         << "  logi-flow-cli scan [--bind ADDR] [--broadcast ADDR] [--timeout-ms 3000] [--passive] [--json] [--debug]\n"
         << "  logi-flow-cli pair [--peer ADDR] [--control-host ADDR] [--control-port 59900] [--timeout-ms 60000] "
            "[--no-block]\n"
@@ -30,6 +33,58 @@ void usage(std::ostream& out) {
         << "  logi-flow-cli hid-switch --device /dev/hidrawN --device-idx N --feature-idx N [--channel "
            "1..3|--host-index N] [--timeout-ms 150] [--dry-run]\n"
         << "  logi-flow-cli hid-switch --index N [--channel 1..3|--host-index N] [--timeout-ms 1000] [--dry-run]\n";
+}
+
+bool usageForTopic(std::string_view topic, std::ostream& out) {
+    if (topic == "setup") {
+        out << "Usage:\n"
+            << "  logi-flow-cli setup [--mouse INDEX] [--keyboard INDEX|--no-link-device] [--channel N] [--dry-run] [--start]\n\n"
+            << "Choose a mouse first. Interactively, setup then asks whether to enable a keyboard link device; if yes,\n"
+            << "it lists Logitech keyboards. Mouse and keyboard indexes each start at 0 in their own lists.\n"
+            << "--keyboard INDEX enables linking non-interactively; --no-link-device disables it. Saved settings prefer the\n"
+            << "device serial/uniq identifier and can follow a device when its /dev/hidrawN path changes.\n"
+            << "Without --start, setup only saves settings. --start runs the daemon in the foreground.\n"
+            << "Run interactively to get selection prompts, or use --mouse/--keyboard for scripts.\n";
+        return true;
+    }
+    if (topic == "status") {
+        out << "Usage:\n"
+            << "  logi-flow-cli status [--host ADDR] [--port 59900] [--watch] [--interval-ms 1000] [--raw]\n\n"
+            << "Shows daemon, Flow peer, channel, and clipboard state. --watch polls repeatedly; --raw prints the\n"
+            << "underlying key=value control response.\n";
+        return true;
+    }
+    if (topic == "daemon") {
+        out << "Usage:\n"
+            << "  logi-flow-cli daemon [--flow-channel N] [serve-peer options...]\n\n"
+            << "Uses saved device settings when available, resolves saved devices by serial/uniq, and infers the\n"
+            << "Flow channel from the configured mouse. Run `logi-flow-cli setup` to configure devices first.\n";
+        return true;
+    }
+    if (topic == "device") {
+        out << "Usage:\n"
+            << "  logi-flow-cli device show\n"
+            << "  logi-flow-cli device add (--path /dev/hidrawN|--index N) [--kind mouse|keyboard]\n"
+            << "  logi-flow-cli device remove [--path /dev/hidrawN|--index N|--all]\n\n"
+            << "Indexes refer to the current `enumerateHidrawDevices()` ordering. Prefer `setup` for guided configuration.\n";
+        return true;
+    }
+    if (topic == "pair") {
+        out << "Usage:\n"
+            << "  logi-flow-cli pair [--peer ADDR] [--control-host ADDR] [--control-port 59900] [--timeout-ms 60000] [--no-block]\n\n"
+            << "The daemon must already be running. Pairing triggers the daemon's pairing advertisement.\n";
+        return true;
+    }
+    if (topic == "clipboard") {
+        out << "Usage:\n"
+            << "  logi-flow-cli clipboard TEXT\n"
+            << "  logi-flow-cli clipboard --hex HEX [--format NAME] [--seq N]\n"
+            << "  logi-flow-cli clipboard [--pull]\n\n"
+            << "Pipe text to send it from stdin. --pull fetches pending remote data in bounded chunks; file\n"
+            << "transfers are limited to 64 MiB total and directories are unsupported.\n";
+        return true;
+    }
+    return false;
 }
 
 bool rejectRemovedLocalChannel(const Args& args, std::ostream& err) {

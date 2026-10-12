@@ -16,6 +16,13 @@ namespace logi::flow::cli {
 Bytes sendClipboardControlFrames(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
                                  const std::string& localHostName, ClipboardSyncState& clipboardState,
                                  const Args& tokens, std::string* message);
+
+/// Handle a file clipboard copy: store file descriptors in the clipboard
+/// state and send a ClipboardUpdatePacket(format=file) to the peer.
+/// The file paths are extracted from file-hex=<utf8-hex-path> tokens.
+Bytes sendClipboardFileControlFrames(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
+                                     const std::string& localHostName, ClipboardSyncState& clipboardState,
+                                     const Args& tokens, std::string* message);
 [[nodiscard]] std::optional<std::string> preferredClipboardFormat(const std::vector<std::string>& formats);
 [[nodiscard]] Bytes sendClipboardGetFormatDataFrame(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
                                                     const std::string& localHostName, const std::string& clipboardId,
@@ -24,5 +31,27 @@ Bytes sendClipboardControlFrames(int sock, const Bytes& sessionKeyId, const Byte
                                                  const std::string& localHostName, ClipboardSyncState& clipboardState,
                                                  const std::string& clipboardId, const std::string& requestId,
                                                  const std::string& formatName, std::string* message);
+
+/// Send a GetFileDescriptorsPacket to request file metadata from the peer.
+Bytes sendGetFileDescriptorsFrame(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
+                                  const std::string& localHostName, const std::string& clipboardId,
+                                  std::string* message);
+
+/// Send a GetFileDataPacket to request file content from the peer.
+Bytes sendGetFileDataFrame(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
+                           const std::string& localHostName, const std::string& clipboardId,
+                           const std::string& filePath, const logi::flow::lib::FileDescriptor& descriptor,
+                           std::string* message, std::string* requestIdOut = nullptr);
+
+/// Reply to a GetFileDescriptorsPacket with local file descriptors.
+Bytes sendFileDescriptorsReply(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
+                               const std::string& localHostName, ClipboardSyncState& clipboardState,
+                               const std::string& clipboardId, const std::string& requestId, std::string* message);
+
+/// Reply to a GetFileDataPacket with local file data.
+Bytes sendFileDataReply(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey, const std::string& localHostName,
+                        const std::string& clipboardId, const std::string& requestId, const std::string& filePath,
+                        const logi::flow::lib::FileDescriptor& descriptor, std::string* message,
+                        std::uint64_t offset = 0);
 
 }  // namespace logi::flow::cli

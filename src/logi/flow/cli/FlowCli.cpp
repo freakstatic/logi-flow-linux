@@ -1,15 +1,16 @@
 #include "logi/flow/cli/FlowCli.hpp"
 
 #include "logi/flow/cli/AdvertisingState.hpp"
-#include "logi/flow/cli/ClipboardSyncState.hpp"
 #include "logi/flow/cli/CliClipboard.hpp"
-#include "logi/flow/cli/ClipboardSession.hpp"
 #include "logi/flow/cli/CliCommon.hpp"
 #include "logi/flow/cli/CliControl.hpp"
 #include "logi/flow/cli/CliDevice.hpp"
 #include "logi/flow/cli/CliPeers.hpp"
 #include "logi/flow/cli/CliServeConfig.hpp"
+#include "logi/flow/cli/CliSetup.hpp"
 #include "logi/flow/cli/CliUsage.hpp"
+#include "logi/flow/cli/ClipboardSession.hpp"
+#include "logi/flow/cli/ClipboardSyncState.hpp"
 #include "logi/flow/cli/ControlDispatcher.hpp"
 #include "logi/flow/cli/DiscoveryPolicy.hpp"
 #include "logi/flow/cli/DiscoveryProcessor.hpp"
@@ -31,7 +32,9 @@
 #include "logi/flow/lib/MarconiCrypto.hpp"
 #include "logi/flow/lib/PlaintextPacket.hpp"
 
+#include <fcntl.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -46,19 +49,22 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <time.h>
 
 namespace logi::flow::cli {
 
+using logi::flow::lib::analyzeSettingsReplyPlan;
+using logi::flow::lib::classifyClipboardPacket;
+using logi::flow::lib::clearConfiguredDeviceIdentity;
 using logi::flow::lib::decryptAesGcm;
 using logi::flow::lib::decryptInnerDeviceData;
 using logi::flow::lib::extractDeviceDataSettingsTail;
 using logi::flow::lib::flowSlotFromLocalChannel;
-using logi::flow::lib::analyzeSettingsReplyPlan;
+using logi::flow::lib::makeDeviceIdentityFromUniq;
 using logi::flow::lib::makeGlobalSetOwnerFrame;
 using logi::flow::lib::makeHeartbeatEchoFrame;
 using logi::flow::lib::makeHeartbeatFrame;
 using logi::flow::lib::makeInitiateFlowDeviceDataFrame;
-using logi::flow::lib::makeDeviceIdentityFromUniq;
 using logi::flow::lib::makePeerServerHelloMaterial;
 using logi::flow::lib::makeServerConnectDeviceDataFrame;
 using logi::flow::lib::makeServerHelloFrame;
@@ -71,10 +77,8 @@ using logi::flow::lib::parsePlaintextFarsPacket;
 using logi::flow::lib::parseSettingsRows;
 using logi::flow::lib::readU32BeAt;
 using logi::flow::lib::setConfiguredDeviceIdentity;
-using logi::flow::lib::clearConfiguredDeviceIdentity;
 using logi::flow::lib::settingsCounterFromPayload;
 using logi::flow::lib::takeOneFrame;
-using logi::flow::lib::classifyClipboardPacket;
 
 namespace {
 
@@ -188,7 +192,8 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
     auto applyDaemonDeviceSettings = [&](const DaemonSettings& settings, bool verbose) -> Bytes {
         if (settings.keyboardDevice.has_value()) {
             const auto& keyboardDevice = settings.keyboardDevice.value();
-            const std::string keyboardIdentity = !keyboardDevice.uniq.empty() ? keyboardDevice.uniq : keyboardDevice.path;
+            const std::string keyboardIdentity =
+                !keyboardDevice.uniq.empty() ? keyboardDevice.uniq : keyboardDevice.path;
             configuredLocalKeyboardChannel = lib::defaultSettingsKeyboardChannel(std::uint32_t(localChannel));
             configuredKeyboardLinkTail = lib::makeKeyboardLinkTail(keyboardIdentity, "keyboard", 84);
             if (verbose)
@@ -219,8 +224,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
     if (controlEnabled) {
         if (daemonAlreadyRunning(controlBindAddress, controlPort)) {
             out << "daemon already running on "
-                << ((controlBindAddress.empty() || isAnyAddress(controlBindAddress)) ? "127.0.0.1"
-                                                                                     : controlBindAddress)
+                << ((controlBindAddress.empty() || isAnyAddress(controlBindAddress)) ? "127.0.0.1" : controlBindAddress)
                 << ":" << controlPort << "\n";
             return 0;
         }
@@ -359,7 +363,9 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .scanFromDaemon = [&](int scanMs, bool active) { return scanRunner.scan(scanMs, active); },
         .reloadDeviceSettings = reloadRuntimeDeviceSettings,
         .handleDeviceSettings =
-            [&](const Args& tokens) { return handleDeviceSettingsCommand(tokens, reloadRuntimeDeviceSettings, out, err); }};
+            [&](const Args& tokens) {
+                return handleDeviceSettingsCommand(tokens, reloadRuntimeDeviceSettings, out, err);
+            }};
 
     // Dispatches control requests accepted before an inbound session exists.
     PreSessionControlHandler preSessionControl{
@@ -389,10 +395,12 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .out = out,
         .err = err,
         .saveKnownPeerState = [&](const logi::flow::cli::PersistedPeerState& s) { return saveKnownPeerState(s); },
-        .optimisticSwitchToPeerSlot = [&]() {
-            if (outboundSession.peerChannelKnown)
-                hidSwitcher.switchLocalHidToFlowChannel(outboundSession.peerChannel, "outbound local optimistic", true);
-        }};
+        .optimisticSwitchToPeerSlot =
+            [&]() {
+                if (outboundSession.peerChannelKnown)
+                    hidSwitcher.switchLocalHidToFlowChannel(outboundSession.peerChannel, "outbound local optimistic",
+                                                            true);
+            }};
 
     OutboundHandshakeContext outboundHandshakeContext{
         .udpFd = udpFd.get(),
@@ -515,6 +523,12 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         }
         UniqueFd sessionSock(acceptedSock);
         int sock = sessionSock.get();
+        // Set the session socket to non-blocking so the main loop can
+        // process control port connections (device add/remove, etc.)
+        // while waiting for Flow session data.  Without this, recv(sock)
+        // blocks and the control handler never runs during an active
+        // session, making the UI's device commands time out.
+        fcntl(sock, F_SETFL, fcntl(sock, F_GETFL, 0) | O_NONBLOCK);
         out << "accepted " << peerIp << ":" << peerPort << "\n";
         Bytes buffer;
         Bytes sessionKeyId;
@@ -552,8 +566,8 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
             }
             return true;
         };
-        auto sendInitiateFlowCommand =
-            [&](std::uint32_t direction, float position, int count, bool adaptiveRetry, std::string* message) {
+        auto sendInitiateFlowCommand = [&](std::uint32_t direction, float position, int count, bool adaptiveRetry,
+                                           std::string* message) {
             if (sessionKeyId.empty() || sessionKey.empty() || !connected) {
                 if (message)
                     *message = "no active Flow session";
@@ -575,16 +589,15 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
             }
             pendingLocalInitiateFlow = true;
             if (adaptiveRetry) {
-                pendingLocalSwitchRetry = PendingLocalSwitchRetry{
-                    .direction = direction,
-                    .position = position,
-                    .dueAt = Clock::now() + std::chrono::milliseconds(kInitiateFlowRetryMs)};
+                pendingLocalSwitchRetry =
+                    PendingLocalSwitchRetry{.direction = direction,
+                                            .position = position,
+                                            .dueAt = Clock::now() + std::chrono::milliseconds(kInitiateFlowRetryMs)};
             }
             if (message)
                 *message = "sent InitiateFlowPacket direction=" + std::to_string(direction) +
                            " pos=" + fmtFloat(position) + " count=" + std::to_string(count) +
-                           (adaptiveRetry ? " adaptive-retry=1" : "") +
-                           " channel=" + std::to_string(localFlowSlot());
+                           (adaptiveRetry ? " adaptive-retry=1" : "") + " channel=" + std::to_string(localFlowSlot());
             return true;
         };
         // In-session counterpart to PreSessionControlHandler.
@@ -611,9 +624,8 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
             .dispatcher = dispatcher,
             .out = out,
             .saveKnownPeerState = [&](const logi::flow::cli::PersistedPeerState& s) { return saveKnownPeerState(s); },
-            .sendInitiateFlowCommand = [&](std::uint32_t d, float p, int c, bool adaptive, std::string* m) {
-                return sendInitiateFlowCommand(d, p, c, adaptive, m);
-            }};
+            .sendInitiateFlowCommand = [&](std::uint32_t d, float p, int c, bool adaptive,
+                                           std::string* m) { return sendInitiateFlowCommand(d, p, c, adaptive, m); }};
 
         std::uint8_t heartbeatCounter = 0;
         auto lastHeartbeatTime = Clock::now();
@@ -654,6 +666,14 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
             ssize_t n = recv(sock, buf.data(), buf.size(), 0);
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
                 sessionControl.process();
+                // The session socket is non-blocking, so we need a short
+                // sleep to avoid a busy loop when no data is available.
+                // The control handler is called before the sleep so
+                // pending control connections are processed promptly.
+                struct timespec ts;
+                ts.tv_sec = 0;
+                ts.tv_nsec = 10000000;  // 10ms
+                nanosleep(&ts, nullptr);
                 continue;
             }
             if (n <= 0) {
@@ -764,9 +784,9 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                             } else if (innerClass == "SettingsPacket") {
                                 lastSettingsCounter = settingsCounterFromPayload(innerPayload, lastSettingsCounter);
                                 const auto settingsRows = parseSettingsRows(innerPayload);
-                                if (const auto settingsPlan = analyzeSettingsReplyPlan(
-                                        settingsRows, localHostName, std::uint32_t(localChannel), peerHostName,
-                                        peerChannel);
+                                if (const auto settingsPlan = analyzeSettingsReplyPlan(settingsRows, localHostName,
+                                                                                       std::uint32_t(localChannel),
+                                                                                       peerHostName, peerChannel);
                                     settingsPlan.action == lib::SettingsReplyPlan::Action::RemoveFromFlow) {
                                     PersistedPeerState resetState;
                                     resetState.enabled = true;
@@ -782,8 +802,8 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                     advertisePeerAddress.clear();
                                     pendingOutboundPeer.clear();
                                     queuedSavedPeerOutbound = false;
-                                    adState.startRemovePendingGuard(
-                                        elapsedMs(daemonStart) + kPairAfterRemoveTimeoutMs, removeGuardFile, err);
+                                    adState.startRemovePendingGuard(elapsedMs(daemonStart) + kPairAfterRemoveTimeoutMs,
+                                                                    removeGuardFile, err);
                                     if (removedPeerState.valid && !removePeerState(stateFile, removedPeerState))
                                         err << "failed to remove peer state " << stateFile << "\n";
                                     if (removedPeerState.valid && !removePeerState(lastPeerFile, removedPeerState))
@@ -821,8 +841,9 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                         << inKbdLinkTail.size() << "\n";
                                 if (!sentSettings) {
                                     std::uint32_t responseCounter = lastSettingsCounter + 1;
-                                    const Bytes& keyboardLinkTail =
-                                        !configuredKeyboardLinkTail.empty() ? configuredKeyboardLinkTail : inKbdLinkTail;
+                                    const Bytes& keyboardLinkTail = !configuredKeyboardLinkTail.empty()
+                                                                        ? configuredKeyboardLinkTail
+                                                                        : inKbdLinkTail;
                                     Bytes frame = makeSettingsDeviceDataFrameFromTemplateRows(
                                         settingsRows, localHostName, std::uint32_t(localChannel),
                                         localKbdChannelForSettings, peerHostName, peerChannelForSettings,
@@ -892,9 +913,8 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                                 // handleClipboardPacket dropped localChannel /
                                 // bootstrapKeyId / bootstrapKey after the protocol
                                 // rewrite — the wire format doesn't need them.
-                                (void)handleClipboardPacket(sock, sessionKeyId, sessionKey,
-                                                            localHostName, clipboardState,
-                                                            innerClass, innerPayload, out, err, "peer");
+                                (void)handleClipboardPacket(sock, sessionKeyId, sessionKey, localHostName,
+                                                            clipboardState, innerClass, innerPayload, out, err, "peer");
                             }
                         } else
                             err << "failed to decrypt DeviceData inner: " << error << "\n";
@@ -910,13 +930,14 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                         std::string globalInnerClass;
                         Bytes globalInnerPayload;
                         std::string globalOwnerHost;
-                        if (!parseGlobalDataPayload(payload, &globalInnerClass, &globalInnerPayload, &globalOwnerHost)) {
+                        if (!parseGlobalDataPayload(payload, &globalInnerClass, &globalInnerPayload,
+                                                    &globalOwnerHost)) {
                             err << "failed to parse GlobalDataPacket\n";
                             continue;
                         }
                         out << "peer GlobalData owner=" << globalOwnerHost << " inner=" << globalInnerClass << "\n";
-                        (void)handleClipboardPacket(sock, sessionKeyId, sessionKey, localHostName,
-                                                    clipboardState, globalInnerClass, globalInnerPayload, out, err, "peer");
+                        (void)handleClipboardPacket(sock, sessionKeyId, sessionKey, localHostName, clipboardState,
+                                                    globalInnerClass, globalInnerPayload, out, err, "peer");
                     } else
                         out << "session " << klass << " bytes=" << payload.size() << "\n";
                     continue;
@@ -951,6 +972,14 @@ int runCli(int argc, char** argv) {
         args.emplace_back(argv[i]);
     }
 
+    if (args.size() >= 3 && args[1] == "--help") {
+        if (!usageForTopic(args[2], std::cout)) {
+            std::cerr << "unknown help topic: " << args[2] << "\n";
+            usage(std::cerr);
+            return 2;
+        }
+        return 0;
+    }
     if (args.size() < 2 || args[1] == "--help" || args[1] == "-h") {
         usage(std::cout);
         return args.size() < 2 ? 2 : 0;
@@ -958,6 +987,45 @@ int runCli(int argc, char** argv) {
 
     const std::string command = args[1];
     Args rest(args.begin() + 2, args.end());
+    if (command == "help") {
+        if (rest.empty()) {
+            usage(std::cout);
+            return 0;
+        }
+        if (!usageForTopic(rest.front(), std::cout)) {
+            std::cerr << "unknown help topic: " << rest.front() << "\n";
+            usage(std::cerr);
+            return 2;
+        }
+        return 0;
+    }
+
+    if (command == "setup") {
+        bool startDaemon = false;
+        const int result = commandSetup(rest, std::cout, std::cerr, &startDaemon);
+        if (result != 0)
+            return result;
+        if (hasArg(rest, "--dry-run"))
+            return 0;
+
+        Bytes status;
+        const bool daemonAlreadyRunning = queryControlStatus("127.0.0.1", 59900, &status);
+        if (daemonAlreadyRunning) {
+            std::cout << "A daemon is already reachable on 127.0.0.1:59900. Restart it to apply any changed settings.\n";
+            return 0;
+        }
+        if (!startDaemon) {
+            std::cout << "To start the daemon later, run: logi-flow-cli daemon\n";
+            return 0;
+        }
+        std::cout << "Starting daemon in the foreground; press Ctrl-C to stop it.\n";
+        Args daemonArgs{"--forever", "--control-port", "59900", "--manual-advertise"};
+        return commandServePeer(daemonArgs, std::cout, std::cerr);
+    }
+
+    if (command == "status")
+        return commandStatus(rest, std::cout, std::cerr);
+
     if (command == "scan") {
         return commandScan(rest, std::cout, std::cerr);
     }

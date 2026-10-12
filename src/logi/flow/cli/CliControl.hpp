@@ -33,6 +33,9 @@ int waitForAdvertiseCompletion(const std::string& host, int port, int timeoutMs,
 /// the daemon over the control socket and prints the response.
 int commandControl(const Args& args, std::ostream& out, std::ostream& err);
 
+/// User-facing status summary. `control status` remains the raw protocol form.
+int commandStatus(const Args& args, std::ostream& out, std::ostream& err);
+
 /// Top-level `logi-flow-cli pair` command.  Forwards to the daemon via
 /// `control advertise --pair`.
 int commandPair(const Args& args, std::ostream& out, std::ostream& err);

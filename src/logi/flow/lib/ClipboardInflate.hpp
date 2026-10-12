@@ -12,12 +12,24 @@
 
 #include "logi/flow/lib/FlowProtocol.hpp"
 
+#include <cstddef>
+#include <optional>
+
 namespace logi::flow::lib {
 
 /// Inflate a zlib-compressed clipboard payload.
 /// Returns empty Bytes if the input is not zlib or decompression fails.
-/// Caps output at 16 MB to prevent decompression-bomb attacks.
+/// Caps output at 64 MiB to prevent decompression-bomb attacks.
 [[nodiscard]] Bytes inflateClipboardPayload(const Bytes& data);
+
+/// Inflate a zlib-compressed payload with a caller-provided output limit.
+/// Returns empty Bytes when the input is not zlib, decompression fails, or
+/// the expanded data exceeds maxOutputBytes.
+[[nodiscard]] Bytes inflateClipboardPayload(const Bytes& data, std::size_t maxOutputBytes);
+
+/// Checked form of inflateClipboardPayload(). Unlike the legacy helpers,
+/// distinguishes a valid empty stream from an invalid or over-limit stream.
+[[nodiscard]] std::optional<Bytes> inflateClipboardPayloadChecked(const Bytes& data, std::size_t maxOutputBytes);
 
 /// Deflate (zlib-compress) a clipboard payload for sending to the
 /// Windows peer, which expects text/* FormatDataPacket payloads to

@@ -1,6 +1,7 @@
 #include "logi/flow/cli/DaemonSettings.hpp"
 
 #include "logi/flow/cli/CliCommon.hpp"
+#include "logi/flow/cli/DeviceIdentity.hpp"
 
 #include <cstdlib>
 #include <filesystem>
@@ -46,30 +47,6 @@ void saveConfiguredDevice(std::ostream& out, const std::string& prefix, const Co
         << prefix << "ProductId=" << device.productId << "\n";
     if (device.lastKnownFlowChannel.has_value())
         out << prefix << "LastKnownFlowChannel=" << device.lastKnownFlowChannel.value() << "\n";
-}
-
-std::optional<HidRawDeviceInfo> resolveConfiguredDevice(const std::optional<ConfiguredFlowDevice>& configured) {
-    if (!configured.has_value())
-        return std::nullopt;
-
-    const ConfiguredFlowDevice& wanted = configured.value();
-    const auto devices = enumerateHidrawDevices();
-
-    // Prefer uniq matching first — /dev/hidrawN numbers are not stable
-    // across reboots or USB replugs, but the HID uniq string is tied
-    // to the physical device and never changes.
-    if (!wanted.uniq.empty()) {
-        for (const auto& device : devices) {
-            if (device.uniq == wanted.uniq)
-                return device;
-        }
-    }
-    // Fall back to the stored path if uniq is empty or didn't match.
-    for (const auto& device : devices) {
-        if (device.path == wanted.path)
-            return device;
-    }
-    return std::nullopt;
 }
 
 }  // namespace
@@ -133,11 +110,15 @@ bool removeDaemonSettingsFile(const std::string& path) {
 }
 
 std::optional<HidRawDeviceInfo> resolveConfiguredFlowDevice(const DaemonSettings& settings) {
-    return resolveConfiguredDevice(settings.flowDevice);
+    if (!settings.flowDevice)
+        return std::nullopt;
+    return resolveConfiguredDevice(*settings.flowDevice, enumerateHidrawDevices());
 }
 
 std::optional<HidRawDeviceInfo> resolveConfiguredKeyboardDevice(const DaemonSettings& settings) {
-    return resolveConfiguredDevice(settings.keyboardDevice);
+    if (!settings.keyboardDevice)
+        return std::nullopt;
+    return resolveConfiguredDevice(*settings.keyboardDevice, enumerateHidrawDevices());
 }
 
 }  // namespace logi::flow::cli

@@ -38,11 +38,37 @@ public:
     explicit EdgeDetector(QObject* parent = nullptr);
     ~EdgeDetector() override;
 
+    /// One detected /dev/input/eventX device that looks like a mouse.
+    /// `path` is the device node (e.g. "/dev/input/event9"), `name` is the
+    /// EVIOCGNAME result (e.g. "Logitech MX Master 3").  `uniq` is the
+    /// HID uniq string from sysfs (e.g. "4c-47-74-93") used to correlate
+    /// with /dev/hidrawN devices.  `hidrawPath` is the corresponding
+    /// /dev/hidrawN device node if one was found via sysfs, or empty.
+    struct MouseCandidate {
+        QString path;
+        QString name;
+        QString uniq;
+        QString hidrawPath;
+    };
+
     /// Start monitoring. Call after setting screen geometry via updateScreenGeometry().
     bool start();
 
     /// Stop monitoring.
     void stop();
+
+    /// Pin the EdgeDetector to a specific /dev/input/eventX path.  When
+    /// `path` is non-empty, start() skips the auto-probe and uses that
+    /// device directly.  Empty string restores the default behavior
+    /// (open every candidate, probe for the active one).  Must be called
+    /// before start(); changes after start() take effect on the next
+    /// start().
+    void setPreferredDevice(const QString& path);
+
+    /// Cached list of mouse candidates from the last start() (or empty
+    /// if start() hasn't been called yet).  The UI uses this to populate
+    /// a device-picker dropdown.
+    QVector<MouseCandidate> deviceCandidates() const;
 
     /// Update screen geometry from Qt. Call on startup and when screens change.
     void updateScreenGeometry();
@@ -65,8 +91,11 @@ signals:
 
     void errorOccurred(const QString& message);
 
-private slots:
-    void onReadLoopFinished();
+    /// Emitted during start() with a human-readable line describing which
+    /// /dev/input/eventX device was selected (or skipped).  Wired up to the
+    /// main window's in-app log so users can see device-selection decisions
+    /// without attaching a debugger.
+    void statusMessage(const QString& message);
 
 private:
     void readLoop();
@@ -75,6 +104,10 @@ private:
     void closeDevices();
     void processEvent(int fd);
     bool syncCursorPositionFromSystem(bool disarmIfAtEdge = false);
+
+    // Helper: emits a statusMessage() with the standard "[EdgeDetector]"
+    // prefix so the in-app log lines up with the existing qDebug() output.
+    void emitStatus(const QString& message);
 
     // Screen geometry (atomic-ish via mutex)
     QMutex m_geometryMutex;
@@ -97,6 +130,18 @@ private:
 
     // File descriptors
     QList<int> m_fds;
+
+    // EVIOCGNAME result for the selected mouse device, captured in
+    // openDevices() so start() can surface it through statusMessage().
+    QString m_selectedDeviceName;
+
+    // User override: when non-empty, start() uses this path instead of
+    // probing.  Set via setPreferredDevice() before start().
+    QString m_preferredDevicePath;
+
+    // Cached mouse candidates from the last findMouseDevices() pass.
+    // Surfaced via deviceCandidates() so the UI can build a picker.
+    mutable QVector<MouseCandidate> m_candidates;
 
     // Absolute-axis range for touchpad scaling (queried via EVIOCGABS).
     // When non-zero, ABS_X/ABS_Y values are scaled from [absMin, absMax]

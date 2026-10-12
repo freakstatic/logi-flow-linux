@@ -1,14 +1,20 @@
 #pragma once
 
+#include "logi/flow/ui/DaemonManager.hpp"
+
 #include <QBoxLayout>
+#include <QByteArray>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QFrame>
 #include <QLabel>
 #include <QMainWindow>
 #include <QPushButton>
 #include <QTextEdit>
+#include <QTemporaryDir>
 #include <QTimer>
 
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -43,7 +49,18 @@ private slots:
     void onPollStatus();
     void onEdgeTriggered(int side, int direction, double pos);
     void onEdgeDetectorError(const QString& message);
+    void onEdgeDetectorStatus(const QString& message);
+    void onInputDeviceChanged(int index);
     void onClipboardChanged();
+    void onDaemonReachable(bool reachable);
+    void onDaemonStarted();
+    void onDaemonStopped();
+    void onDaemonError(const QString& message);
+    void onHidDevicesEnumerated(const QVector<DaemonManager::HidDevice>& devices);
+    void onConfiguredDevicesEnumerated(const QString& flowMousePath, const QString& keyboardPath);
+    void onDeviceCommandFinished(const QString& action, const QString& kind, const QString& path, bool success,
+                                 const QString& output);
+    void onFlowKeyboardChanged(int index);
 
 private:
     struct PeerCardStatus {
@@ -54,19 +71,32 @@ private:
         bool connected = false;
     };
 
+    struct PendingClipboardFile {
+        QString name;
+        QByteArray data;
+    };
+
     void setupUi();
     void updateStatusDisplay();
     void handleControlResponse(const QString& command, const QString& response);
+    void handleClipboardControlResponse(const QString& command, const QString& response);
+    void requestNextClipboardChunk();
+    void finishRemoteTextClipboard();
+    void finishRemoteFileClipboard();
+    void resetRemoteClipboardTransfer();
     std::optional<int> expectedEdgeSide() const;
     std::optional<int> expectedEdgeDirection() const;
     std::optional<int> resolvedPeerPlacementSide() const;
     void applyPeerPlacement(std::optional<int> side, bool persist);
     void loadPeerPlacementPreference();
+    void populateInputDeviceCombo();
+    void populateFlowDeviceCombos();
+    void refreshHidDevices();
+    void updateDaemonStatusDisplay();
     void updatePeerDragFeedback(const QPoint& globalPos);
     void endPeerDragFeedback();
     void positionCursorFromPeerFlow(int direction, double pos);
 
-    // UI elements
     QLabel* m_titleLabel = nullptr;
     QLabel* m_subtitleLabel = nullptr;
     QLabel* m_statusLabel = nullptr;
@@ -103,14 +133,27 @@ private:
     QPushButton* m_advertiseBtn = nullptr;
     QPushButton* m_scanBtn = nullptr;
     QPushButton* m_unpairBtn = nullptr;
+    QComboBox* m_inputDeviceCombo = nullptr;
 
-    // Polling timer (no persistent socket — one-shot TCP per command)
+    QComboBox* m_flowKeyboardCombo = nullptr;
+    QPushButton* m_refreshDevicesBtn = nullptr;
+    QLabel* m_daemonStatusLabel = nullptr;
+    QPushButton* m_daemonToggleBtn = nullptr;
+
+    DaemonManager* m_daemonManager = nullptr;
+    bool m_daemonAutoStarted = false;
+    bool m_restartManagedDaemonAfterMouseChange = false;
+    QVector<DaemonManager::HidDevice> m_hidDevices;
+    bool m_flowKeyboardComboReady = false;
+    QString m_configuredFlowDevicePath;
+    QString m_configuredKeyboardDevicePath;
+    QString m_selectedInputDevicePath;
+
     QTimer* m_pollTimer = nullptr;
     bool m_statusPollInFlight = false;
     bool m_daemonConnected = false;
     QString m_statusResponse;
 
-    // Parsed status fields
     bool m_flowConnected = false;
     bool m_flowPaired = false;
     bool m_advertising = false;
@@ -134,14 +177,22 @@ private:
     bool m_dragPreviewActive = false;
     bool m_applyingRemoteClipboard = false;
     bool m_clipboardPullInFlight = false;
+    bool m_clipboardAckInFlight = false;
+    QString m_clipboardTransferId;
+    QString m_clipboardTransferFormat;
+    QByteArray m_clipboardTransferData;
+    int m_clipboardTransferOffset = 0;
+    QVector<PendingClipboardFile> m_clipboardTransferFiles;
+    int m_clipboardTransferFileIndex = 0;
+    int m_clipboardTransferFileOffset = 0;
     std::optional<int> m_appliedPeerPlacementSide;
     std::optional<int> m_dropHighlightSide;
     QPoint m_dragGrabOffset;
     std::optional<int> m_userPeerPlacementSide;
     std::optional<int> m_peerPlacementDirection;
     QString m_lastSentClipboardHex;
+    std::vector<std::unique_ptr<QTemporaryDir>> m_receivedClipboardDirs;
 
-    // Edge detection
     EdgeDetector* m_edgeDetector = nullptr;
 
     friend class TrayIcon;

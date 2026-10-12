@@ -163,7 +163,7 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
     } else {
         if (cfg.flowDevicePath.empty()) {
             err << "missing Flow channel; pass --flow-channel N, --flow-device /dev/hidrawN, or configure one with "
-                   "`logi-flow-cli device add --kind mouse ...`\n";
+                   "`logi-flow-cli setup` (or `device add --kind mouse ...`)\n";
             return std::nullopt;
         }
         std::string hidMessage;

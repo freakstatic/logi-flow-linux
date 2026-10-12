@@ -2,6 +2,7 @@
 
 #include "logi/flow/cli/CliCommon.hpp"
 #include "logi/flow/cli/DaemonSettings.hpp"
+#include "logi/flow/cli/DeviceIdentity.hpp"
 #include "logi/flow/cli/HidSwitch.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
 
@@ -102,10 +103,6 @@ std::optional<DeviceRole> inferDeviceRole(const HidRawDeviceInfo& device) {
     if (looksLikePointerDevice(device))
         return DeviceRole::Mouse;
     return std::nullopt;
-}
-
-bool configuredDeviceMatches(const ConfiguredFlowDevice& configured, const HidRawDeviceInfo& device) {
-    return configured.path == device.path || (!configured.uniq.empty() && configured.uniq == device.uniq);
 }
 
 std::optional<DeviceRole> inferSavedRoleForRemoval(const Args& args, const DaemonSettings& settings, std::ostream& err) {
@@ -241,7 +238,8 @@ std::optional<bool> trySendDeviceCommandToDaemon(const Args& args, const std::st
     const Bytes reply(buf.data(), static_cast<std::size_t>(n));
     out << reply;
     out.flush();
-    return startsWith(reply, "ok");
+    // A deferred runtime refresh still acknowledges a successful settings update.
+    return startsWith(reply, "ok") || startsWith(reply, "defer:");
 }
 
 }  // namespace
@@ -276,10 +274,12 @@ DeviceCommandResult handleDeviceSettingsCommand(const Args& rawArgs,
         const auto requestedRole = parseRequestedRole(args, validationErrors);
         if (!deviceTokenValue(args, "kind", "--kind").empty() && !requestedRole.has_value())
             return {.reply = Bytes("error " + trim(validationErrors.str()) + "\n")};
-        const auto inferredRole = inferSavedRoleForRemoval(args, settings, validationErrors);
-        if (!inferredRole.has_value())
+        const auto roleToRemove = requestedRole.has_value()
+                                      ? requestedRole
+                                      : inferSavedRoleForRemoval(args, settings, validationErrors);
+        if (!roleToRemove.has_value())
             return {.reply = Bytes("error " + trim(validationErrors.str()) + "\n")};
-        const DeviceRole role = requestedRole.value_or(inferredRole.value());
+        const DeviceRole role = roleToRemove.value();
         const bool refreshSessions = role == DeviceRole::Keyboard;
 
         if (role == DeviceRole::Mouse)

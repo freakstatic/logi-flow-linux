@@ -2,6 +2,8 @@
 #include "logi/flow/cli/CliControl.hpp"
 
 #include "logi/flow/cli/CliCommon.hpp"
+#include "logi/flow/cli/CliCommandOptions.hpp"
+#include "logi/flow/cli/CliControlProtocol.hpp"
 #include "logi/flow/cli/CliUsage.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
 
@@ -12,10 +14,13 @@
 #include <iostream>
 #include <sstream>
 #include <unistd.h>
+#include <vector>
 
 namespace logi::flow::cli {
 
 namespace {
+
+constexpr std::size_t kMaxControlLineBytes = 2 * 1024 * 1024;
 
 std::string stdinToHex() {
     std::ostringstream buffer;
@@ -27,6 +32,190 @@ bool stdinHasPipeData() {
     return !isatty(STDIN_FILENO);
 }
 
+bool readControlLine(int fd, int timeoutMs, Bytes* response) {
+    if (fd < 0 || response == nullptr)
+        return false;
+    response->clear();
+    const auto started = Clock::now();
+    std::array<char, 8192> buffer{};
+    while (response->size() < kMaxControlLineBytes) {
+        const int remaining = timeoutMs - static_cast<int>(elapsedMs(started));
+        if (remaining <= 0 || !fdReadable(fd, remaining))
+            return false;
+        const ssize_t count = recv(fd, buffer.data(), buffer.size(), 0);
+        if (count > 0) {
+            if (static_cast<std::size_t>(count) > kMaxControlLineBytes - response->size())
+                return false;
+            response->append(buffer.data(), static_cast<std::size_t>(count));
+            const auto newline = response->find('\n');
+            if (newline != Bytes::npos) {
+                response->resize(newline + 1);
+                return true;
+            }
+            continue;
+        }
+        if (count == 0)
+            return !response->empty();
+        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+            continue;
+        return false;
+    }
+    return false;
+}
+
+bool controlRoundTrip(const std::string& host, int port, const std::string& request, Bytes* response,
+                      std::ostream& err) {
+    UniqueFd fd(connectTcp(host, static_cast<std::uint16_t>(port), 2000, err));
+    if (!fd) {
+        err << "failed to connect to control " << host << ":" << port << ": " << strerror(errno) << "\n";
+        return false;
+    }
+    if (!writeAll(fd.get(), request)) {
+        err << "failed to write control request\n";
+        return false;
+    }
+    if (!readControlLine(fd.get(), 10000, response)) {
+        err << "control command timed out or returned an oversized response\n";
+        return false;
+    }
+    return true;
+}
+
+int commandClipboardPull(const std::string& host, int port, const Bytes& initialReply, std::ostream& out,
+                         std::ostream& err) {
+    const auto metadata = parseControlFields(initialReply);
+    if (!startsWith(initialReply, "ok")) {
+        out << initialReply;
+        return 1;
+    }
+    if (metadata.find("pending") == metadata.end() || metadata.at("pending") != "1") {
+        out << initialReply;
+        return 0;
+    }
+
+    const std::string clipboardId = metadata.count("clipboardId") ? metadata.at("clipboardId") : std::string{};
+    const std::string type = metadata.count("type") ? metadata.at("type") : std::string{};
+    if (clipboardId.empty()) {
+        err << "clipboard pull response omitted clipboardId\n";
+        return 1;
+    }
+
+    auto requestChunk = [&](const std::string& request, const std::string& expectedType, std::uint64_t offset,
+                            std::uint64_t totalSize, Bytes* chunk) {
+        Bytes response;
+        if (!controlRoundTrip(host, port, request, &response, err))
+            return false;
+        std::string parseError;
+        if (!parseClipboardChunk(response, expectedType, clipboardId, offset, totalSize, chunk, &parseError)) {
+            err << parseError << "\n";
+            return false;
+        }
+        return true;
+    };
+
+    std::ostringstream result;
+    if (type == "text") {
+        std::uint64_t totalSize = 0;
+        if (!parseControlSize(metadata, "totalSize", kMaxClipboardTransferBytes, &totalSize)) {
+            err << "invalid clipboard text size\n";
+            return 1;
+        }
+        Bytes data;
+        data.reserve(static_cast<std::size_t>(totalSize));
+        for (std::uint64_t offset = 0; offset < totalSize;) {
+            const auto length = std::min<std::uint64_t>(kClipboardChunkBytes, totalSize - offset);
+            Bytes chunk;
+            const std::string request = "clipboard pull text-offset=" + std::to_string(offset) +
+                                        " length=" + std::to_string(length) + "\n";
+            if (!requestChunk(request, "text-chunk", offset, totalSize, &chunk))
+                return 1;
+            data += chunk;
+            offset += chunk.size();
+        }
+        result << "ok clipboard pending=1 type=text clipboardId=" << clipboardId << " format="
+               << (metadata.count("format") ? metadata.at("format") : std::string{}) << " hex=" << bytesToHex(data)
+               << "\n";
+    } else if (type == "file") {
+        if (!metadata.count("ready") || metadata.at("ready") != "1") {
+            out << initialReply;
+            return 0;
+        }
+        std::uint64_t count = 0;
+        if (!parseControlSize(metadata, "clipboardFileCount", 128, &count)) {
+            err << "invalid clipboard file count\n";
+            return 1;
+        }
+        struct PulledFile {
+            std::string nameHex;
+            std::string dataHex;
+            std::uint64_t size = 0;
+        };
+        std::vector<PulledFile> files;
+        files.reserve(static_cast<std::size_t>(count));
+        std::uint64_t totalBytes = 0;
+        for (std::size_t i = 0; i < static_cast<std::size_t>(count); ++i) {
+            const std::string prefix = "clipboardFile" + std::to_string(i);
+            if (!metadata.count(prefix + "NameHex")) {
+                err << "clipboard file metadata omitted a filename\n";
+                return 1;
+            }
+            PulledFile file;
+            file.nameHex = metadata.at(prefix + "NameHex");
+            Bytes decodedName;
+            if (!decodeControlHex(file.nameHex, &decodedName)) {
+                err << "invalid clipboard filename encoding\n";
+                return 1;
+            }
+            if (!parseControlSize(metadata, prefix + "Size", kMaxClipboardTransferBytes, &file.size) ||
+                file.size > kMaxClipboardTransferBytes - totalBytes) {
+                err << "clipboard file set exceeds size limit\n";
+                return 1;
+            }
+            totalBytes += file.size;
+            Bytes data;
+            data.reserve(static_cast<std::size_t>(file.size));
+            for (std::uint64_t offset = 0; offset < file.size;) {
+                const auto length = std::min<std::uint64_t>(kClipboardChunkBytes, file.size - offset);
+                Bytes chunk;
+                const std::string request = "clipboard pull file-index=" + std::to_string(i) +
+                                            " offset=" + std::to_string(offset) +
+                                            " length=" + std::to_string(length) + "\n";
+                if (!requestChunk(request, "file-chunk", offset, file.size, &chunk))
+                    return 1;
+                data += chunk;
+                offset += chunk.size();
+            }
+            file.dataHex = bytesToHex(data);
+            files.push_back(std::move(file));
+        }
+        result << "ok clipboard pending=1 type=file clipboardId=" << clipboardId << " clipboardFileCount="
+               << files.size();
+        for (std::size_t i = 0; i < files.size(); ++i)
+            result << " clipboardFile" << i << "NameHex=" << files[i].nameHex << " clipboardFile" << i
+                   << "Hex=" << files[i].dataHex;
+        result << "\n";
+    } else {
+        err << "unsupported clipboard pull response type: " << type << "\n";
+        return 1;
+    }
+
+    const std::string output = result.str();
+    out << output;
+    out.flush();
+    if (!out) {
+        err << "could not write clipboard data to stdout; update remains pending\n";
+        return 1;
+    }
+
+    Bytes ack;
+    if (!controlRoundTrip(host, port, makeClipboardAckRequest(clipboardId), &ack, err) ||
+        !isClipboardAckSuccess(ack)) {
+        err << "clipboard data was retrieved but could not be acknowledged\n";
+        return 1;
+    }
+    return 0;
+}
+
 }  // namespace
 
 bool queryControlStatus(const std::string& host, int port, Bytes* reply) {
@@ -36,15 +225,58 @@ bool queryControlStatus(const std::string& host, int port, Bytes* reply) {
         return false;
     if (!writeAll(fd.get(), "status\n"))
         return false;
-    std::array<char, 4096> buf{};
-    if (!fdReadable(fd.get(), 500))
-        return false;
-    const ssize_t n = recv(fd.get(), buf.data(), buf.size(), 0);
-    if (n <= 0)
+    Bytes response;
+    if (!readControlLine(fd.get(), 1000, &response))
         return false;
     if (reply)
-        reply->assign(buf.data(), static_cast<std::size_t>(n));
+        *reply = std::move(response);
     return true;
+}
+
+int commandStatus(const Args& args, std::ostream& out, std::ostream& err) {
+    StatusOptions options;
+    std::string optionError;
+    if (!parseStatusOptions(args, &options, &optionError)) {
+        err << optionError << "\n";
+        return 2;
+    }
+    if (options.help) {
+        (void)usageForTopic("status", out);
+        return 0;
+    }
+
+    if (!validIpOrAny(options.host)) {
+        err << "invalid --host/--port\n";
+        return 2;
+    }
+
+    bool first = true;
+    do {
+        Bytes response;
+        if (!queryControlStatus(options.host, options.port, &response) || !startsWith(response, "ok")) {
+            if (!options.watch) {
+                err << "could not reach daemon control at " << options.host << ":" << options.port
+                    << ". Start it with `logi-flow-cli daemon` or run `logi-flow-cli setup`.\n";
+                return 1;
+            }
+            if (!first)
+                out << "\n";
+            out << "Daemon: unavailable at " << options.host << ":" << options.port << "\n";
+        } else {
+            if (!first && options.watch)
+                out << "\n---\n";
+            if (options.raw)
+                out << response;
+            else
+                out << formatHumanStatus(response);
+        }
+        out.flush();
+        first = false;
+        if (!options.watch)
+            break;
+        sleepMs(options.intervalMs);
+    } while (true);
+    return 0;
 }
 
 int waitForAdvertiseCompletion(const std::string& host, int port, int timeoutMs, std::ostream& out) {
@@ -96,6 +328,7 @@ int commandControl(const Args& args, std::ostream& out, std::ostream& err) {
     std::string request;
     int advertiseBlockMs = 0;
     int responseTimeoutMs = 3000;
+    const bool clipboardPull = (mode == "clipboard" || mode == "clip") && hasArg(args, "--pull");
     if (mode == "status")
         request = "status\n";
     else if (mode == "advertise") {
@@ -295,14 +528,12 @@ int commandControl(const Args& args, std::ostream& out, std::ostream& err) {
         return 1;
     }
     Bytes reply;
-    std::array<char, 4096> buf{};
-    if (!fdReadable(fd.get(), responseTimeoutMs)) {
-        err << "control command timed out\n";
+    if (!readControlLine(fd.get(), responseTimeoutMs, &reply)) {
+        err << "control command timed out or returned an oversized response\n";
         return 1;
     }
-    ssize_t n = recv(fd.get(), buf.data(), buf.size(), 0);
-    if (n > 0)
-        reply.assign(buf.data(), std::size_t(n));
+    if (clipboardPull)
+        return commandClipboardPull(host, port, reply, out, err);
     out << reply;
     out.flush();
     if (!startsWith(reply, "ok"))

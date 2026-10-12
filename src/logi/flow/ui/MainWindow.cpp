@@ -1,5 +1,8 @@
 #include "logi/flow/ui/MainWindow.hpp"
 
+#include "logi/flow/ClipboardLimits.hpp"
+#include "logi/flow/ui/ClipboardUtils.hpp"
+#include "logi/flow/ui/DaemonManager.hpp"
 #include "logi/flow/ui/EdgeDetector.hpp"
 #include "logi/flow/ui/StatusLine.hpp"
 
@@ -9,6 +12,9 @@
 #include <QClipboard>
 #include <QCursor>
 #include <QDateTime>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFile>
 #include <QFrame>
 #include <QGridLayout>
 #include <QGuiApplication>
@@ -16,22 +22,30 @@
 #include <QHostInfo>
 #include <QLabel>
 #include <QMenu>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
 #include <QScreen>
+#include <QSaveFile>
+#include <QSet>
 #include <QSettings>
+#include <QStringList>
 #include <QSizePolicy>
+#include <QStandardPaths>
 #include <QStatusBar>
 #include <QStyle>
 #include <QTcpSocket>
 #include <QTextEdit>
+#include <QTemporaryDir>
 #include <QTimer>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <QVector>
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <functional>
 #include <limits>
 
@@ -40,12 +54,7 @@ namespace logi::flow::ui {
 namespace {
 
 constexpr const char* kPeerPlacementSettingKey = "flow/peerPlacement";
-
-QByteArray trimmedPlainTextClipboardBytes(QByteArray data) {
-    while (!data.isEmpty() && data.endsWith('\0'))
-        data.chop(1);
-    return data;
-}
+constexpr int kMaxControlResponseBytes = 2 * 1024 * 1024;
 
 class DraggableHostCard : public QFrame {
 public:
@@ -204,21 +213,32 @@ QString localHostDisplayName() {
 }  // namespace
 
 MainWindow::MainWindow(QWidget* parent)
-    : QMainWindow(parent), m_pollTimer(new QTimer(this)), m_edgeDetector(new EdgeDetector(this)) {
+    : QMainWindow(parent),
+      m_daemonManager(new DaemonManager(this)),
+      m_pollTimer(new QTimer(this)),
+      m_edgeDetector(new EdgeDetector(this)) {
     setupUi();
     loadPeerPlacementPreference();
+    // The edge-device choice is session-only.
+    m_edgeDetector->setPreferredDevice(QString());
 
-    // Poll fast enough that peer-return cursor placement happens before the
-    // handoff visibly lingers at the desktop's default position.
     m_pollTimer->setInterval(100);
     connect(m_pollTimer, &QTimer::timeout, this, &MainWindow::onPollStatus);
 
-    // Edge detector — uses /dev/input for Wayland/X11 compatibility
     connect(m_edgeDetector, &EdgeDetector::edgeTriggered, this, &MainWindow::onEdgeTriggered);
     connect(m_edgeDetector, &EdgeDetector::errorOccurred, this, &MainWindow::onEdgeDetectorError);
+    connect(m_edgeDetector, &EdgeDetector::statusMessage, this, &MainWindow::onEdgeDetectorStatus);
     connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, &MainWindow::onClipboardChanged);
 
-    // Start edge detection immediately (independent of daemon connection)
+    connect(m_daemonManager, &DaemonManager::daemonReachable, this, &MainWindow::onDaemonReachable);
+    connect(m_daemonManager, &DaemonManager::daemonStarted, this, &MainWindow::onDaemonStarted);
+    connect(m_daemonManager, &DaemonManager::daemonStopped, this, &MainWindow::onDaemonStopped);
+    connect(m_daemonManager, &DaemonManager::errorOccurred, this, &MainWindow::onDaemonError);
+    connect(m_daemonManager, &DaemonManager::hidDevicesEnumerated, this, &MainWindow::onHidDevicesEnumerated);
+    connect(m_daemonManager, &DaemonManager::configuredDevicesEnumerated, this,
+            &MainWindow::onConfiguredDevicesEnumerated);
+    connect(m_daemonManager, &DaemonManager::deviceCommandFinished, this, &MainWindow::onDeviceCommandFinished);
+
     if (m_edgeDetector->start()) {
         m_logView->append(
             QString("[%1] Edge detection started").arg(QDateTime::currentDateTime().toString("HH:mm:ss")));
@@ -229,10 +249,14 @@ MainWindow::MainWindow(QWidget* parent)
         m_edgeLabel->setText(tr("Edge detect: unavailable"));
     }
 
-    // Start polling daemon after event loop starts
+    populateInputDeviceCombo();
+
+    refreshHidDevices();
+
     QTimer::singleShot(500, this, [this]() {
+        m_daemonManager->ensureDaemonRunning();
         m_pollTimer->start();
-        onPollStatus();  // immediate first poll
+        onPollStatus();
     });
 }
 
@@ -240,6 +264,9 @@ MainWindow::~MainWindow() {
     if (m_edgeDetector)
         m_edgeDetector->stop();
     m_pollTimer->stop();
+    // Keep received files available to the desktop after shutdown.
+    for (auto& directory : m_receivedClipboardDirs)
+        directory->setAutoRemove(false);
 }
 
 void MainWindow::setupUi() {
@@ -322,6 +349,80 @@ void MainWindow::setupUi() {
     summaryLayout->setColumnStretch(1, 1);
     summaryLayout->setColumnStretch(2, 1);
     contentColumn->addWidget(summaryBand);
+
+    auto* inputDeviceRow = new QHBoxLayout;
+    inputDeviceRow->setSpacing(8);
+    inputDeviceRow->setContentsMargins(0, 0, 0, 0);
+    auto* inputDeviceLabel = new QLabel(tr("Mouse"));
+    inputDeviceLabel->setObjectName("metricMeta");
+    inputDeviceLabel->setMinimumWidth(140);
+    m_inputDeviceCombo = new QComboBox;
+    m_inputDeviceCombo->setObjectName("devicePicker");
+    m_inputDeviceCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_inputDeviceCombo->addItem(tr("Auto (probe)"), QString());
+    connect(m_inputDeviceCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            &MainWindow::onInputDeviceChanged);
+    inputDeviceRow->addWidget(inputDeviceLabel);
+    inputDeviceRow->addWidget(m_inputDeviceCombo, 1);
+    auto* inputDeviceBand = new QFrame;
+    inputDeviceBand->setObjectName("summaryBand");
+    auto* inputDeviceLayout = new QHBoxLayout(inputDeviceBand);
+    inputDeviceLayout->setContentsMargins(14, 6, 14, 6);
+    inputDeviceLayout->addLayout(inputDeviceRow);
+    contentColumn->addWidget(inputDeviceBand);
+
+    auto* flowDeviceBand = new QFrame;
+    flowDeviceBand->setObjectName("summaryBand");
+    auto* flowDeviceLayout = new QHBoxLayout(flowDeviceBand);
+    flowDeviceLayout->setContentsMargins(14, 6, 14, 6);
+    flowDeviceLayout->setSpacing(8);
+
+    auto* flowKeyboardLabel = new QLabel(tr("Keyboard"));
+    flowKeyboardLabel->setObjectName("metricMeta");
+    flowKeyboardLabel->setMinimumWidth(140);
+    m_flowKeyboardCombo = new QComboBox;
+    m_flowKeyboardCombo->setObjectName("devicePicker");
+    m_flowKeyboardCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_flowKeyboardCombo->addItem(tr("Not configured"), QString());
+    connect(m_flowKeyboardCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            &MainWindow::onFlowKeyboardChanged);
+    flowDeviceLayout->addWidget(flowKeyboardLabel);
+    flowDeviceLayout->addWidget(m_flowKeyboardCombo, 1);
+
+    m_refreshDevicesBtn = new QPushButton(tr("Rescan"));
+    m_refreshDevicesBtn->setObjectName("ghostButton");
+    connect(m_refreshDevicesBtn, &QPushButton::clicked, this, [this]() {
+        refreshHidDevices();
+        m_logView->append(
+            QString("[%1] Rescanning HID devices...").arg(QDateTime::currentDateTime().toString("HH:mm:ss")));
+    });
+    flowDeviceLayout->addWidget(m_refreshDevicesBtn);
+
+    contentColumn->addWidget(flowDeviceBand);
+
+    auto* daemonBand = new QFrame;
+    daemonBand->setObjectName("summaryBand");
+    auto* daemonLayout = new QHBoxLayout(daemonBand);
+    daemonLayout->setContentsMargins(14, 6, 14, 6);
+    daemonLayout->setSpacing(10);
+    auto* daemonLabel = new QLabel(tr("Daemon"));
+    daemonLabel->setObjectName("metricMeta");
+    daemonLabel->setMinimumWidth(100);
+    m_daemonStatusLabel = new QLabel(tr("Checking..."));
+    m_daemonStatusLabel->setObjectName("metricValue");
+    m_daemonToggleBtn = new QPushButton(tr("Start"));
+    m_daemonToggleBtn->setObjectName("ghostButton");
+    connect(m_daemonToggleBtn, &QPushButton::clicked, this, [this]() {
+        if (m_daemonManager->ownsDaemon()) {
+            m_daemonManager->stopDaemon();
+        } else {
+            m_daemonManager->ensureDaemonRunning();
+        }
+    });
+    daemonLayout->addWidget(daemonLabel);
+    daemonLayout->addWidget(m_daemonStatusLabel, 1);
+    daemonLayout->addWidget(m_daemonToggleBtn);
+    contentColumn->addWidget(daemonBand);
 
     auto* flowCanvas = new QFrame;
     flowCanvas->setObjectName("flowCanvas");
@@ -516,11 +617,15 @@ void MainWindow::setupUi() {
     statusBar()->showMessage(tr("Polling daemon on 127.0.0.1:59900..."));
 }
 
-// --- One-shot TCP command: connect, send, read response, close ---
 void MainWindow::sendControlCommand(const QString& command) {
+    // Avoid competing status requests while a device update is applied.
+    const bool isDeviceCommand = command.trimmed().startsWith("device");
+    if (isDeviceCommand && m_pollTimer)
+        m_pollTimer->stop();
+
     auto* sock = new QTcpSocket(this);
+    auto responseBuffer = std::make_shared<QByteArray>();
     sock->setProperty("command", command);
-    sock->setProperty("buffer", QByteArray());
 
     connect(sock, &QTcpSocket::connected, this, [sock]() {
         const QString cmd = sock->property("command").toString();
@@ -528,17 +633,31 @@ void MainWindow::sendControlCommand(const QString& command) {
         sock->flush();
     });
 
-    connect(sock, &QTcpSocket::readyRead, this, [sock]() {
-        QByteArray buffer = sock->property("buffer").toByteArray();
-        buffer.append(sock->readAll());
-        sock->setProperty("buffer", buffer);
+    connect(sock, &QTcpSocket::readyRead, this, [sock, responseBuffer]() {
+        const QByteArray incoming = sock->readAll();
+        if (incoming.size() > kMaxControlResponseBytes - responseBuffer->size()) {
+            sock->setProperty("responseOverflow", true);
+            sock->abort();
+            return;
+        }
+        responseBuffer->append(incoming);
     });
 
-    connect(sock, &QTcpSocket::disconnected, this, [this, sock]() {
+    connect(sock, &QTcpSocket::disconnected, this, [this, sock, responseBuffer, isDeviceCommand]() {
         const QString cmd = sock->property("command").toString();
-        const QString response = QString::fromUtf8(sock->property("buffer").toByteArray()).trimmed();
-        if (!response.isEmpty())
+        const bool responseOverflow = sock->property("responseOverflow").toBool();
+        const QString response = QString::fromUtf8(*responseBuffer).trimmed();
+        if (responseOverflow) {
+            m_logView->append(QString("[%1] Daemon response exceeded the control response limit")
+                                  .arg(QDateTime::currentDateTime().toString("HH:mm:ss")));
+            resetRemoteClipboardTransfer();
+        } else if (!response.isEmpty()) {
             handleControlResponse(cmd, response);
+        } else if (cmd.trimmed().startsWith("clipboard pull") || cmd.trimmed().startsWith("clipboard ack")) {
+            resetRemoteClipboardTransfer();
+        }
+        if (isDeviceCommand && m_pollTimer && !m_pollTimer->isActive())
+            m_pollTimer->start();
         sock->deleteLater();
     });
 
@@ -548,8 +667,6 @@ void MainWindow::sendControlCommand(const QString& command) {
 #else
     connect(sock, &QAbstractSocket::errorOccurred, this, [this, sock](QAbstractSocket::SocketError) {
 #endif
-                if (sock->property("command").toString().trimmed().startsWith("clipboard pull"))
-                    m_clipboardPullInFlight = false;
                 m_daemonConnected = false;
                 if (sock->property("command").toString().trimmed().startsWith("status")) {
                     m_statusPollInFlight = false;
@@ -559,21 +676,25 @@ void MainWindow::sendControlCommand(const QString& command) {
                         "padding: 8px 14px; color: #ffb7b7; font-weight: 700;");
                     statusBar()->showMessage(tr("Daemon disconnected"));
                 }
+                updateDaemonStatusDisplay();
             });
 
-    QTimer::singleShot(3000, sock, [this, sock]() {
+    // Device updates may wait for a protocol refresh.
+    const bool isStatus = command.trimmed().startsWith("status");
+    const int timeoutMs = isStatus ? 3000 : 10000;
+    QTimer::singleShot(timeoutMs, sock, [this, sock, isDeviceCommand]() {
         if (sock->state() == QAbstractSocket::UnconnectedState)
             return;
         const QString cmd = sock->property("command").toString();
         if (cmd.trimmed().startsWith("status"))
             m_statusPollInFlight = false;
-        if (cmd.trimmed().startsWith("clipboard pull"))
-            m_clipboardPullInFlight = false;
         if (!cmd.trimmed().startsWith("status")) {
             m_logView->append(QString("[%1] Daemon command timed out: %2")
                                   .arg(QDateTime::currentDateTime().toString("HH:mm:ss"))
                                   .arg(cmd.trimmed()));
         }
+        if (isDeviceCommand && m_pollTimer && !m_pollTimer->isActive())
+            m_pollTimer->start();
         sock->abort();
     });
 
@@ -584,30 +705,10 @@ void MainWindow::handleControlResponse(const QString& command, const QString& re
     const bool isStatus = command.trimmed().startsWith("status");
     if (isStatus)
         m_statusPollInFlight = false;
-    if (command.trimmed().startsWith("clipboard pull")) {
-        m_clipboardPullInFlight = false;
-        if (response.startsWith("ok ")) {
-            const auto map = parseStatusLine(response);
-            if (map.value("pending", "0") == "1") {
-                const QString clipboardId = map.value("clipboardId");
-                const QString requestId = map.value("requestId");
-                const QString formatName = map.value("format");
-                const QByteArray rawData = QByteArray::fromHex(map.value("hex").toUtf8());
-                const QByteArray textData = trimmedPlainTextClipboardBytes(rawData);
-                if (!clipboardId.isEmpty() && formatName.startsWith("text/plain")) {
-                    m_applyingRemoteClipboard = true;
-                    QGuiApplication::clipboard()->setText(QString::fromUtf8(textData));
-                    m_applyingRemoteClipboard = false;
-                    m_lastRemoteClipboardId = clipboardId;
-                    m_lastSentClipboardHex = QString::fromUtf8(textData.toHex());
-                    m_logView->append(QString("[%1] Applied remote clipboard clipboardId=%2 requestId=%3 bytes=%4")
-                                          .arg(QDateTime::currentDateTime().toString("HH:mm:ss"))
-                                          .arg(clipboardId, requestId)
-                                          .arg(textData.size()));
-                    return;
-                }
-            }
-        }
+
+    if (command.trimmed().startsWith("clipboard pull") || command.trimmed().startsWith("clipboard ack")) {
+        handleClipboardControlResponse(command, response);
+        return;
     }
 
     if (isStatus && (response.startsWith("ok ") || response == "ok")) {
@@ -620,6 +721,16 @@ void MainWindow::handleControlResponse(const QString& command, const QString& re
             "background: #163332; border: 1px solid #2ad7cd; border-radius: 16px; "
             "padding: 8px 14px; color: #9ff4ed; font-weight: 700;");
         statusBar()->showMessage(tr("Connected to daemon"));
+        updateDaemonStatusDisplay();
+        const auto statusFields = parseStatusLine(response);
+        const QString clipboardId = statusFields.value("clipboardId");
+        if (statusFields.value("clipboardPending") == "1" && !clipboardId.isEmpty() &&
+            clipboardId != m_lastRemoteClipboardId && clipboardId != m_clipboardTransferId &&
+            !m_clipboardPullInFlight && !m_clipboardAckInFlight) {
+            m_clipboardTransferId = clipboardId;
+            m_clipboardPullInFlight = true;
+            sendControlCommand("clipboard pull\n");
+        }
         return;
     }
 
@@ -635,6 +746,7 @@ void MainWindow::handleControlResponse(const QString& command, const QString& re
             "background: #352121; border: 1px solid #4d2d2d; border-radius: 16px; "
             "padding: 8px 14px; color: #ffb7b7; font-weight: 700;");
         statusBar()->showMessage(response);
+        updateDaemonStatusDisplay();
         return;
     }
 
@@ -655,18 +767,327 @@ void MainWindow::handleControlResponse(const QString& command, const QString& re
     m_logView->append(QString("[%1] Daemon: %2").arg(QDateTime::currentDateTime().toString("HH:mm:ss")).arg(response));
 }
 
+void MainWindow::resetRemoteClipboardTransfer() {
+    m_clipboardPullInFlight = false;
+    m_clipboardAckInFlight = false;
+    m_clipboardTransferId.clear();
+    m_clipboardTransferFormat.clear();
+    m_clipboardTransferData.clear();
+    m_clipboardTransferOffset = 0;
+    m_clipboardTransferFiles.clear();
+    m_clipboardTransferFileIndex = 0;
+    m_clipboardTransferFileOffset = 0;
+}
+
+void MainWindow::handleClipboardControlResponse(const QString& command, const QString& response) {
+    const QString trimmedCommand = command.trimmed();
+    if (trimmedCommand.startsWith("clipboard ack")) {
+        m_clipboardAckInFlight = false;
+        if (response.startsWith("ok")) {
+            m_lastRemoteClipboardId = m_clipboardTransferId;
+            resetRemoteClipboardTransfer();
+        } else {
+            m_logView->append(QString("[%1] Clipboard acknowledgement failed: %2")
+                                  .arg(QDateTime::currentDateTime().toString("HH:mm:ss"), response));
+            resetRemoteClipboardTransfer();
+        }
+        return;
+    }
+
+    m_clipboardPullInFlight = false;
+    if (!response.startsWith("ok ")) {
+        m_logView->append(QString("[%1] Clipboard transfer failed: %2")
+                              .arg(QDateTime::currentDateTime().toString("HH:mm:ss"), response));
+        resetRemoteClipboardTransfer();
+        return;
+    }
+
+    const auto fields = parseStatusLine(response);
+    if (fields.value("clipboardId") != m_clipboardTransferId) {
+        m_logView->append(QStringLiteral("Clipboard response belongs to a different update; retrying"));
+        resetRemoteClipboardTransfer();
+        return;
+    }
+
+    const QString type = fields.value("type");
+    if (type == "text") {
+        int totalSize = 0;
+        if (!parseBoundedInteger(fields.value("totalSize"), kMaxClipboardTransferBytes, &totalSize)) {
+            resetRemoteClipboardTransfer();
+            return;
+        }
+        m_clipboardTransferFormat = fields.value("format");
+        m_clipboardTransferData.resize(totalSize);
+        m_clipboardTransferOffset = 0;
+        if (totalSize == 0)
+            finishRemoteTextClipboard();
+        else
+            requestNextClipboardChunk();
+        return;
+    }
+
+    if (type == "file") {
+        if (clipboardFilePullNeedsRetry(fields)) {
+            // A descriptor list has arrived, but its file data is not complete
+            // yet. Let the next status poll retry the metadata pull.
+            resetRemoteClipboardTransfer();
+            return;
+        }
+        int fileCount = 0;
+        if (!parseBoundedInteger(fields.value("clipboardFileCount"), 128, &fileCount)) {
+            resetRemoteClipboardTransfer();
+            return;
+        }
+        m_clipboardTransferFiles.clear();
+        m_clipboardTransferFiles.reserve(fileCount);
+        std::uint64_t totalBytes = 0;
+        for (int i = 0; i < fileCount; ++i) {
+            const QString prefix = QStringLiteral("clipboardFile%1").arg(i);
+            QByteArray nameBytes;
+            int fileSize = 0;
+            if (!decodeHexField(fields.value(prefix + "NameHex"), &nameBytes) ||
+                !parseBoundedInteger(fields.value(prefix + "Size"), kMaxClipboardTransferBytes, &fileSize) ||
+                static_cast<std::uint64_t>(fileSize) >
+                    static_cast<std::uint64_t>(kMaxClipboardTransferBytes) - totalBytes) {
+                resetRemoteClipboardTransfer();
+                return;
+            }
+            totalBytes += static_cast<std::uint64_t>(fileSize);
+            PendingClipboardFile file;
+            file.name = QString::fromUtf8(nameBytes);
+            file.data.resize(fileSize);
+            m_clipboardTransferFiles.append(std::move(file));
+        }
+        m_clipboardTransferFileIndex = 0;
+        m_clipboardTransferFileOffset = 0;
+        if (m_clipboardTransferFiles.isEmpty())
+            finishRemoteFileClipboard();
+        else
+            requestNextClipboardChunk();
+        return;
+    }
+
+    QByteArray chunk;
+    if (!decodeHexField(fields.value("hex"), &chunk) || chunk.isEmpty() ||
+        static_cast<std::size_t>(chunk.size()) > kClipboardChunkBytes) {
+        resetRemoteClipboardTransfer();
+        return;
+    }
+
+    if (type == "text-chunk") {
+        int offset = 0;
+        int totalSize = 0;
+        if (!parseBoundedInteger(fields.value("offset"), kMaxClipboardTransferBytes, &offset) ||
+            !parseBoundedInteger(fields.value("totalSize"), kMaxClipboardTransferBytes, &totalSize) ||
+            totalSize != m_clipboardTransferData.size() || offset != m_clipboardTransferOffset ||
+            chunk.size() > totalSize - offset) {
+            resetRemoteClipboardTransfer();
+            return;
+        }
+        std::memcpy(m_clipboardTransferData.data() + offset, chunk.constData(),
+                    static_cast<std::size_t>(chunk.size()));
+        m_clipboardTransferOffset += chunk.size();
+        if (m_clipboardTransferOffset == totalSize)
+            finishRemoteTextClipboard();
+        else
+            requestNextClipboardChunk();
+        return;
+    }
+
+    if (type == "file-chunk") {
+        int fileIndex = 0;
+        int offset = 0;
+        int totalSize = 0;
+        if (!parseBoundedInteger(fields.value("fileIndex"), 127, &fileIndex) ||
+            !parseBoundedInteger(fields.value("offset"), kMaxClipboardTransferBytes, &offset) ||
+            !parseBoundedInteger(fields.value("totalSize"), kMaxClipboardTransferBytes, &totalSize) ||
+            fileIndex != m_clipboardTransferFileIndex || fileIndex >= m_clipboardTransferFiles.size() ||
+            offset != m_clipboardTransferFileOffset ||
+            totalSize != m_clipboardTransferFiles[fileIndex].data.size() ||
+            chunk.size() > totalSize - offset) {
+            resetRemoteClipboardTransfer();
+            return;
+        }
+        auto& file = m_clipboardTransferFiles[fileIndex];
+        std::memcpy(file.data.data() + offset, chunk.constData(), static_cast<std::size_t>(chunk.size()));
+        m_clipboardTransferFileOffset += chunk.size();
+        if (m_clipboardTransferFileOffset == totalSize) {
+            ++m_clipboardTransferFileIndex;
+            m_clipboardTransferFileOffset = 0;
+        }
+        requestNextClipboardChunk();
+        return;
+    }
+
+    resetRemoteClipboardTransfer();
+}
+
+void MainWindow::requestNextClipboardChunk() {
+    if (!m_clipboardTransferFormat.isEmpty()) {
+        const int totalSize = m_clipboardTransferData.size();
+        if (m_clipboardTransferOffset >= totalSize) {
+            finishRemoteTextClipboard();
+            return;
+        }
+        const int length = std::min(static_cast<int>(kClipboardChunkBytes), totalSize - m_clipboardTransferOffset);
+        m_clipboardPullInFlight = true;
+        sendControlCommand(QString("clipboard pull text-offset=%1 length=%2\n")
+                               .arg(m_clipboardTransferOffset)
+                               .arg(length));
+        return;
+    }
+
+    while (m_clipboardTransferFileIndex < m_clipboardTransferFiles.size() &&
+           m_clipboardTransferFileOffset >=
+               m_clipboardTransferFiles[m_clipboardTransferFileIndex].data.size()) {
+        ++m_clipboardTransferFileIndex;
+        m_clipboardTransferFileOffset = 0;
+    }
+    if (m_clipboardTransferFileIndex >= m_clipboardTransferFiles.size()) {
+        finishRemoteFileClipboard();
+        return;
+    }
+
+    const auto& file = m_clipboardTransferFiles[m_clipboardTransferFileIndex];
+    const int length = std::min(static_cast<int>(kClipboardChunkBytes),
+                                file.data.size() - m_clipboardTransferFileOffset);
+    m_clipboardPullInFlight = true;
+    sendControlCommand(QString("clipboard pull file-index=%1 offset=%2 length=%3\n")
+                           .arg(m_clipboardTransferFileIndex)
+                           .arg(m_clipboardTransferFileOffset)
+                           .arg(length));
+}
+
+void MainWindow::finishRemoteTextClipboard() {
+    if (m_clipboardTransferFormat.startsWith("text/plain")) {
+        const QByteArray textBytes = trimmedPlainTextClipboardBytes(m_clipboardTransferData);
+        const QString text = QString::fromUtf8(textBytes);
+        m_receivedClipboardDirs.clear();
+        m_applyingRemoteClipboard = true;
+        QGuiApplication::clipboard()->setText(text);
+        m_applyingRemoteClipboard = false;
+        m_lastSentClipboardHex = QString::fromLatin1(textBytes.toHex());
+        m_logView->append(QString("[%1] Applied remote clipboard format=%2 bytes=%3")
+                              .arg(QDateTime::currentDateTime().toString("HH:mm:ss"))
+                              .arg(m_clipboardTransferFormat)
+                              .arg(textBytes.size()));
+    } else {
+        m_logView->append(QString("[%1] Unsupported remote clipboard format: %2")
+                              .arg(QDateTime::currentDateTime().toString("HH:mm:ss"), m_clipboardTransferFormat));
+    }
+    m_clipboardAckInFlight = true;
+    sendControlCommand(QString("clipboard ack clipboardId=%1\n").arg(m_clipboardTransferId));
+}
+
+void MainWindow::finishRemoteFileClipboard() {
+    auto tempDir = std::make_unique<QTemporaryDir>(QDir::tempPath() + QStringLiteral("/logi-flow-XXXXXX"));
+    QList<QUrl> urls;
+    QSet<QString> usedNames;
+    QByteArray gnomeCopiedFiles("copy\n");
+    if (!tempDir->isValid()) {
+        m_logView->append(QStringLiteral("[%1] Could not create temporary directory for received files")
+                              .arg(QDateTime::currentDateTime().toString("HH:mm:ss")));
+    } else {
+        for (const auto& remoteFile : m_clipboardTransferFiles) {
+            QString fileName = safeReceivedFileName(remoteFile.name);
+            const QString baseName = fileName;
+            int duplicate = 1;
+            while (usedNames.contains(fileName))
+                fileName = baseName + QStringLiteral("_%1").arg(duplicate++);
+            usedNames.insert(fileName);
+
+            const QString savePath = QDir(tempDir->path()).filePath(fileName);
+            QSaveFile file(savePath);
+            if (!file.open(QIODevice::WriteOnly) || file.write(remoteFile.data) != remoteFile.data.size() ||
+                !file.commit()) {
+                m_logView->append(QStringLiteral("[%1] Failed to save received file: %2")
+                                      .arg(QDateTime::currentDateTime().toString("HH:mm:ss"), savePath));
+                continue;
+            }
+            const QUrl fileUrl = QUrl::fromLocalFile(savePath);
+            urls.append(fileUrl);
+            gnomeCopiedFiles.append(fileUrl.toString(QUrl::FullyEncoded).toUtf8());
+            gnomeCopiedFiles.append('\n');
+            m_logView->append(QStringLiteral("[%1] Received file: %2 (%3 bytes)")
+                                  .arg(QDateTime::currentDateTime().toString("HH:mm:ss"), fileName)
+                                  .arg(remoteFile.data.size()));
+        }
+    }
+
+    if (!urls.isEmpty()) {
+        auto* mimeData = new QMimeData;
+        mimeData->setUrls(urls);
+        mimeData->setData(QStringLiteral("x-special/gnome-copied-files"), gnomeCopiedFiles);
+        m_lastSentClipboardHex = clipboardFileSignature(urls);
+        m_applyingRemoteClipboard = true;
+        m_receivedClipboardDirs.clear();
+        QGuiApplication::clipboard()->setMimeData(mimeData);
+        m_applyingRemoteClipboard = false;
+        m_receivedClipboardDirs.push_back(std::move(tempDir));
+        m_clipboardLabel->setText(tr("Received %1 file(s)").arg(urls.size()));
+    } else if (m_clipboardTransferFiles.isEmpty()) {
+        m_logView->append(QStringLiteral("[%1] Remote clipboard contains no supported regular files")
+                              .arg(QDateTime::currentDateTime().toString("HH:mm:ss")));
+    }
+
+    m_clipboardAckInFlight = true;
+    sendControlCommand(QString("clipboard ack clipboardId=%1\n").arg(m_clipboardTransferId));
+}
+
 void MainWindow::onClipboardChanged() {
     if (m_applyingRemoteClipboard || !m_daemonConnected || !m_flowConnected)
         return;
 
+    const auto* mimeData = QGuiApplication::clipboard()->mimeData();
+    if (mimeData->hasUrls() || mimeData->hasFormat("text/uri-list") ||
+        mimeData->hasFormat("x-special/gnome-copied-files")) {
+        // Do not send file URLs as text.
+        if (!mimeData->hasUrls())
+            return;
+        const auto urls = mimeData->urls();
+        if (urls.isEmpty())
+            return;
+
+        QString command = QStringLiteral("clipboard format=file");
+        QStringList localPaths;
+        for (const auto& url : urls) {
+            if (url.isLocalFile()) {
+                localPaths.append(url.toLocalFile());
+                command += QStringLiteral(" file-hex=") + QString::fromLatin1(url.toLocalFile().toUtf8().toHex());
+            }
+        }
+        if (localPaths.isEmpty())
+            return;
+
+        const QString fileSig = clipboardFileSignature(urls);
+        if (fileSig == m_lastSentClipboardHex)
+            return;
+        m_receivedClipboardDirs.clear();
+        m_lastSentClipboardHex = fileSig;
+
+        sendControlCommand(command + "\n");
+        const int fileCount = localPaths.size();
+        m_logView->append(QString("[%1] Sent local clipboard files=%2")
+                              .arg(QDateTime::currentDateTime().toString("HH:mm:ss"))
+                              .arg(fileCount));
+        return;
+    }
+
     const QByteArray text = QGuiApplication::clipboard()->text().toUtf8();
-    if (text.isEmpty())
+    if (text.isEmpty()) {
+        m_receivedClipboardDirs.clear();
+        return;
+    }
+
+    // Skip error messages from failed paste operations
+    if (text == "Operation not supported")
         return;
 
     const QString hex = QString::fromUtf8(text.toHex());
     if (hex == m_lastSentClipboardHex)
         return;
 
+    m_receivedClipboardDirs.clear();
     m_lastSentClipboardHex = hex;
     sendControlCommand(QString("clipboard format=text/plain hex=%1\n").arg(hex));
     m_logView->append(QString("[%1] Sent local clipboard bytes=%2")
@@ -794,6 +1215,11 @@ void MainWindow::onEdgeDetectorError(const QString& message) {
     m_logView->append(
         QString("[%1] Edge detector error: %2").arg(QDateTime::currentDateTime().toString("HH:mm:ss")).arg(message));
     m_edgeLabel->setText(tr("Edge detect: error"));
+}
+
+void MainWindow::onEdgeDetectorStatus(const QString& message) {
+    m_logView->append(
+        QString("[%1] Edge detector: %2").arg(QDateTime::currentDateTime().toString("HH:mm:ss")).arg(message));
 }
 
 void MainWindow::positionCursorFromPeerFlow(int direction, double pos) {
@@ -989,6 +1415,228 @@ void MainWindow::loadPeerPlacementPreference() {
     applyPeerPlacement(resolvedPeerPlacementSide(), false);
 }
 
+void MainWindow::populateInputDeviceCombo() {
+    if (m_inputDeviceCombo == nullptr || m_edgeDetector == nullptr)
+        return;
+    const QVector<EdgeDetector::MouseCandidate> candidates = m_edgeDetector->deviceCandidates();
+
+    const QSignalBlocker blocker(m_inputDeviceCombo);
+    while (m_inputDeviceCombo->count() > 1)
+        m_inputDeviceCombo->removeItem(1);
+    for (const EdgeDetector::MouseCandidate& c : candidates) {
+        if (c.name.toLower().contains(QStringLiteral("receiver")))
+            continue;
+        QString label = c.name.isEmpty() ? c.path : QStringLiteral("%1 (%2)").arg(c.name, c.path);
+        if (!c.hidrawPath.isEmpty())
+            label += QStringLiteral(" → %1").arg(c.hidrawPath);
+        m_inputDeviceCombo->addItem(label, c.path);
+    }
+    int selectedIndex = 0;
+    for (int i = 0; i < m_inputDeviceCombo->count(); ++i) {
+        if (!m_selectedInputDevicePath.isEmpty() &&
+            m_inputDeviceCombo->itemData(i).toString() == m_selectedInputDevicePath) {
+            selectedIndex = i;
+            break;
+        }
+    }
+    if (selectedIndex == 0)
+        m_selectedInputDevicePath.clear();
+    m_inputDeviceCombo->setCurrentIndex(selectedIndex);
+}
+
+void MainWindow::onInputDeviceChanged(int index) {
+    if (m_inputDeviceCombo == nullptr || m_edgeDetector == nullptr || index < 0)
+        return;
+    const QString path = m_inputDeviceCombo->itemData(index).toString();
+    m_selectedInputDevicePath = path;
+    m_edgeDetector->stop();
+    m_edgeDetector->setPreferredDevice(path);
+    if (m_edgeDetector->start()) {
+        m_logView->append(QString("[%1] Mouse → %2")
+                              .arg(QDateTime::currentDateTime().toString("HH:mm:ss"))
+                              .arg(index == 0 ? QStringLiteral("Auto (probe)") : path));
+        m_edgeLabel->setText(tr("Edge detect: active"));
+    } else {
+        m_logView->append(
+            QString("[%1] Edge detection unavailable").arg(QDateTime::currentDateTime().toString("HH:mm:ss")));
+        m_edgeLabel->setText(tr("Edge detect: unavailable"));
+    }
+    populateInputDeviceCombo();
+
+    // Auto affects edge detection only; it leaves the CLI-owned mouse unchanged.
+    if (path.isEmpty())
+        return;
+
+    QString hidrawPath;
+    for (const auto& c : m_edgeDetector->deviceCandidates()) {
+        if (c.path == path) {
+            hidrawPath = c.hidrawPath;
+            break;
+        }
+    }
+    if (hidrawPath.isEmpty()) {
+        m_logView->append(QStringLiteral("Selected input device has no HID raw device; Flow mouse was not changed"));
+        return;
+    }
+    m_daemonManager->addDevice(QStringLiteral("mouse"), hidrawPath);
+}
+
+void MainWindow::refreshHidDevices() {
+    if (m_daemonManager) {
+        m_daemonManager->enumerateHidDevices();
+        m_daemonManager->queryConfiguredDevices();
+    }
+}
+
+void MainWindow::populateFlowDeviceCombos() {
+    if (m_flowKeyboardCombo == nullptr)
+        return;
+
+    {
+        const QSignalBlocker blocker(m_flowKeyboardCombo);
+        while (m_flowKeyboardCombo->count() > 1)
+            m_flowKeyboardCombo->removeItem(1);
+        for (const auto& dev : m_hidDevices) {
+            if (!dev.isLogitech)
+                continue;
+            if (!dev.isKeyboard)
+                continue;
+            QString label = dev.name;
+            label += QStringLiteral(" (%1)").arg(dev.path);
+            m_flowKeyboardCombo->addItem(label, dev.path);
+        }
+        int selectedIdx = 0;
+        for (int i = 1; i < m_flowKeyboardCombo->count(); ++i) {
+            if (m_flowKeyboardCombo->itemData(i).toString() == m_configuredKeyboardDevicePath) {
+                selectedIdx = i;
+                break;
+            }
+        }
+        m_flowKeyboardCombo->setCurrentIndex(selectedIdx);
+    }
+}
+
+void MainWindow::onFlowKeyboardChanged(int index) {
+    if (m_flowKeyboardCombo == nullptr)
+        return;
+    if (!m_flowKeyboardComboReady)
+        return;
+
+    const QString path = m_flowKeyboardCombo->itemData(index).toString();
+    if (path.isEmpty()) {
+        m_daemonManager->removeDevice(QStringLiteral("keyboard"));
+    } else {
+        m_daemonManager->addDevice(QStringLiteral("keyboard"), path);
+    }
+}
+
+void MainWindow::onDaemonReachable(bool reachable) {
+    updateDaemonStatusDisplay();
+    if (reachable) {
+        refreshHidDevices();
+    }
+}
+
+void MainWindow::onDaemonStarted() {
+    m_logView->append(QString("[%1] Daemon started").arg(QDateTime::currentDateTime().toString("HH:mm:ss")));
+    updateDaemonStatusDisplay();
+    QTimer::singleShot(1500, this, [this]() { refreshHidDevices(); });
+}
+
+void MainWindow::onDaemonStopped() {
+    m_logView->append(QString("[%1] Daemon stopped").arg(QDateTime::currentDateTime().toString("HH:mm:ss")));
+    updateDaemonStatusDisplay();
+    if (m_restartManagedDaemonAfterMouseChange) {
+        m_restartManagedDaemonAfterMouseChange = false;
+        QTimer::singleShot(150, this, [this]() { m_daemonManager->ensureDaemonRunning(); });
+    }
+}
+
+void MainWindow::onDaemonError(const QString& message) {
+    m_logView->append(
+        QString("[%1] Daemon error: %2").arg(QDateTime::currentDateTime().toString("HH:mm:ss")).arg(message));
+    updateDaemonStatusDisplay();
+}
+
+void MainWindow::onHidDevicesEnumerated(const QVector<DaemonManager::HidDevice>& devices) {
+    m_hidDevices = devices;
+    m_flowKeyboardComboReady = false;
+    populateFlowDeviceCombos();
+    m_flowKeyboardComboReady = true;
+
+    const int logiCount = std::count_if(devices.begin(), devices.end(), [](const auto& d) { return d.isLogitech; });
+    m_logView->append(QString("[%1] Found %2 HID device(s), %3 Logitech")
+                          .arg(QDateTime::currentDateTime().toString("HH:mm:ss"))
+                          .arg(devices.size())
+                          .arg(logiCount));
+}
+
+void MainWindow::onConfiguredDevicesEnumerated(const QString& flowMousePath, const QString& keyboardPath) {
+    m_configuredFlowDevicePath = flowMousePath;
+    m_configuredKeyboardDevicePath = keyboardPath;
+    if (m_inputDeviceCombo != nullptr)
+        m_inputDeviceCombo->setToolTip(flowMousePath.isEmpty()
+                                           ? tr("Flow mouse: not configured in logi-flow-cli")
+                                           : tr("Flow mouse configured by logi-flow-cli: %1").arg(flowMousePath));
+
+    m_flowKeyboardComboReady = false;
+    populateFlowDeviceCombos();
+    m_flowKeyboardComboReady = true;
+}
+
+void MainWindow::onDeviceCommandFinished(const QString& action, const QString& kind, const QString& path,
+                                         bool success, const QString& output) {
+    const QString detail = output.isEmpty() ? (success ? tr("saved") : tr("command failed")) : output;
+    if (!success) {
+        m_logView->append(QString("[%1] Device configuration failed: %2")
+                              .arg(QDateTime::currentDateTime().toString("HH:mm:ss"), detail));
+        m_daemonManager->queryConfiguredDevices();
+        return;
+    }
+
+    m_logView->append(QString("[%1] Device configuration: %2")
+                          .arg(QDateTime::currentDateTime().toString("HH:mm:ss"), detail));
+    m_daemonManager->queryConfiguredDevices();
+
+    if (kind != QStringLiteral("mouse") || action != QStringLiteral("add"))
+        return;
+
+    if (m_daemonManager->ownsDaemon()) {
+        // Apply the new mouse configuration captured at daemon startup.
+        m_restartManagedDaemonAfterMouseChange = true;
+        m_daemonManager->stopDaemon();
+        m_logView->append(QString("[%1] Restarting managed daemon after mouse configuration: %2")
+                              .arg(QDateTime::currentDateTime().toString("HH:mm:ss"), path));
+    } else if (m_daemonConnected) {
+        m_logView->append(QString("[%1] Mouse saved by the CLI; restart the external daemon to apply it")
+                              .arg(QDateTime::currentDateTime().toString("HH:mm:ss")));
+    } else {
+        m_daemonManager->ensureDaemonRunning();
+    }
+}
+
+void MainWindow::updateDaemonStatusDisplay() {
+    if (m_daemonStatusLabel == nullptr || m_daemonToggleBtn == nullptr)
+        return;
+
+    if (m_daemonManager && m_daemonManager->ownsDaemon()) {
+        m_daemonStatusLabel->setText(tr("Running (managed)"));
+        m_daemonStatusLabel->setStyleSheet("color: #9ff4ed; font-weight: 700;");
+        m_daemonToggleBtn->setText(tr("Stop"));
+        m_daemonToggleBtn->setEnabled(true);
+    } else if (m_daemonConnected) {
+        m_daemonStatusLabel->setText(tr("Running (external)"));
+        m_daemonStatusLabel->setStyleSheet("color: #9ff4ed; font-weight: 700;");
+        m_daemonToggleBtn->setText(tr("Stop"));
+        m_daemonToggleBtn->setEnabled(false);
+    } else {
+        m_daemonStatusLabel->setText(tr("Stopped"));
+        m_daemonStatusLabel->setStyleSheet("color: #ffb7b7; font-weight: 700;");
+        m_daemonToggleBtn->setText(tr("Start"));
+        m_daemonToggleBtn->setEnabled(true);
+    }
+}
+
 void MainWindow::updatePeerDragFeedback(const QPoint& globalPos) {
     if (m_peerCardFrame == nullptr || m_localCardFrame == nullptr || centralWidget() == nullptr ||
         m_peerCardsLayout == nullptr)
@@ -1112,7 +1760,6 @@ void MainWindow::updateStatusDisplay() {
     const bool firstStatus = !m_seenStatus;
     m_seenStatus = true;
 
-    // Flow status
     m_flowConnected = map.value("connected", "0") == "1";
     m_flowPaired = map.value("paired", "0") == "1";
     if (m_flowConnected) {
@@ -1123,7 +1770,6 @@ void MainWindow::updateStatusDisplay() {
         m_connectedLabel->setText(tr("Disconnected"));
     }
 
-    // Peer
     m_knownPeers.clear();
     bool peerCountOk = false;
     const int peerCount = map.value("peerCount", "0").toInt(&peerCountOk);
@@ -1171,18 +1817,16 @@ void MainWindow::updateStatusDisplay() {
     if (peerCardTitle.isEmpty() || peerCardTitle == "—")
         peerCardTitle = !m_peerAddress.isEmpty() ? m_peerAddress : tr("No paired peer");
 
-    // Flow channel
     m_flowChannel = map.value("flowChannel", "—");
     m_flowChannelLabel->setText(tr("Flow channel %1").arg(m_flowChannel));
 
-    // Advertising
     m_advertising = map.value("advertising", "0") == "1";
     m_clipboardPending = map.value("clipboardPending", "0") == "1";
+    const QString clipboardFormat = map.value("clipboardFormat");
     m_advertiseRemainingMs = map.value("advertiseRemainingMs", "0").toInt();
     m_advertisingLabel->setText(m_advertising ? tr("Advertising for %1s").arg(m_advertiseRemainingMs / 1000)
                                               : tr("Advertising idle"));
 
-    // Enabled
     m_enabled = map.value("flowEnabled", "1") == "1";
     m_peerEnabled = map.value("peerEnabled", map.value("enabled", "true")) == "true";
     if (m_pendingEnabledState.has_value() && m_enabled == m_pendingEnabledState.value())
@@ -1194,12 +1838,16 @@ void MainWindow::updateStatusDisplay() {
     m_flowToggleBtn->blockSignals(false);
     m_flowToggleBtn->setEnabled(!m_pendingEnabledState.has_value());
 
-    // Session frames
     m_sessionFrames = map.value("sessionFrames", "0").toInt();
     m_sessionFramesLabel->setText(tr("Session frames %1").arg(m_sessionFrames));
 
     m_sessionKeyId = map.value("sessionKeyId", "");
-    m_clipboardLabel->setText(m_clipboardPending ? tr("Clipboard update pending") : tr("Clipboard in sync"));
+    if (m_clipboardPending && clipboardFormat == "file")
+        m_clipboardLabel->setText(tr("Receiving files…"));
+    else if (m_clipboardPending)
+        m_clipboardLabel->setText(tr("Clipboard update pending"));
+    else
+        m_clipboardLabel->setText(tr("Clipboard in sync"));
     m_localCardTitleLabel->setText(localHostDisplayName());
     if (m_flowConnected) {
         m_localCardDetailLabel->setText(QString());
@@ -1332,13 +1980,6 @@ void MainWindow::updateStatusDisplay() {
         m_edgeLabel->setText(tr("Peer appears on the %1 edge").arg(directionName));
     } else {
         m_edgeLabel->setText(tr("Edge detection active"));
-    }
-
-    const QString clipboardId = map.value("clipboardId");
-    if (m_clipboardPending && !clipboardId.isEmpty() && clipboardId != m_lastRemoteClipboardId &&
-        !m_clipboardPullInFlight) {
-        m_clipboardPullInFlight = true;
-        sendControlCommand("clipboard pull\n");
     }
 }
 

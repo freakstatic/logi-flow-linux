@@ -2,13 +2,26 @@
 
 #include "logi/flow/cli/CliTypes.hpp"
 #include "logi/flow/lib/ClipboardInflate.hpp"
+#include "logi/flow/lib/FlowProtocol.hpp"
 
 #include <cstdint>
+#include <map>
 #include <string>
+#include <vector>
 
 namespace logi::flow::cli {
 
 struct ClipboardSyncState {
+    struct RemoteFileTransfer {
+        logi::flow::lib::FileDescriptor descriptor;
+        std::string requestId;
+        std::uint64_t totalSize = 0;
+        Bytes data;
+        std::map<std::uint64_t, std::uint64_t> receivedRanges;
+        bool initialized = false;
+        bool complete = false;
+    };
+
     std::string localClipboardId;
     std::string localFormat = "text/plain";
     Bytes localData;
@@ -21,6 +34,19 @@ struct ClipboardSyncState {
     std::string remoteFormat;
     Bytes remoteData;
 
+    // File clipboard state (remote → local)
+    std::vector<logi::flow::lib::FileDescriptor> remoteFileDescriptors;
+    std::string remoteFileClipboardId;
+    std::string remoteFileRequestId;
+    std::vector<RemoteFileTransfer> remoteFiles;
+    bool remoteFilePending = false;
+
+    // File clipboard state (local → remote)
+    // When the local user copies a file, we store its path here so we
+    // can reply to GetFileDescriptorsPacket / GetFileDataPacket.
+    std::vector<logi::flow::lib::FileDescriptor> localFileDescriptors;
+    std::string localFileClipboardId;
+
     void rememberLocal(std::string clipboardId, std::string format, Bytes data) {
         localClipboardId = std::move(clipboardId);
         localFormat = std::move(format);
@@ -32,15 +58,9 @@ struct ClipboardSyncState {
         remoteClipboardId = std::move(clipboardId);
         remoteRequestId = std::move(requestId);
         remoteFormat = std::move(format);
-        // Windows Logi Options+ FormatDataPacket text payloads arrive
-        // zlib-compressed.  parseFormatDataPayloadResult() in lib already
-        // inflates, but keep this as a safety net for data that arrives
-        // through other paths.
-        if (remoteFormat == "text/plain" || remoteFormat.starts_with("text/")) {
-            Bytes inflated = logi::flow::lib::inflateClipboardPayload(data);
-            if (!inflated.empty())
-                data = std::move(inflated);
-        }
+        // parseFormatDataPayloadResult() validates and inflates text before
+        // it reaches this state. Do not guess based on a byte prefix here:
+        // valid clipboard text can coincidentally begin with zlib magic.
         remoteData = std::move(data);
     }
 

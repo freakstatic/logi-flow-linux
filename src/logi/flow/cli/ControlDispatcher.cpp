@@ -18,6 +18,14 @@ namespace {
 constexpr std::int64_t kMaxManualAdvertiseMs = 30000;
 constexpr std::int64_t kPairAdvertiseDiscoveryPreferMs = 3000;
 constexpr std::int64_t kDefaultControlScanMs = 3000;
+
+void clearRemoteClipboardFiles(ClipboardSyncState& state) {
+    state.remoteFilePending = false;
+    state.remoteFileDescriptors.clear();
+    state.remoteFiles.clear();
+    state.remoteFileClipboardId.clear();
+    state.remoteFileRequestId.clear();
+}
 }  // namespace
 
 Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens, bool isConnected,
@@ -30,6 +38,7 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
             isConnected ? (!peerHostName.empty() ? peerHostName : peerState.peerHostName) : peerState.peerHostName;
         const bool statusPeerChannelKnown = peerChannelKnown || peerState.valid;
         const std::uint32_t statusPeerChannel = peerChannelKnown ? peerChannel : peerState.peerChannel;
+        const bool fileClipboardActive = !clipboardState.remoteFileClipboardId.empty();
         std::ostringstream r;
         r << "ok connected=" << (isConnected ? 1 : 0) << " paired=" << (paired ? 1 : 0)
           << " advertising=" << (adState.advertisingActive(daemonStart) ? 1 : 0)
@@ -40,9 +49,12 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
           << " enabled=" << (peerState.enabled ? "true" : "false") << " flowChannel=" << localChannel
           << " flowSlot=" << flowSlotFromLocalChannel(std::uint32_t(localChannel)) << " sessionFrames=" << sessionFrames
           << " sessionKeyId=" << bytesToHex(logi::flow::cli::left(sessionKeyId, 8))
-          << " clipboardPending=" << (clipboardState.remotePending ? 1 : 0)
-          << " clipboardId=" << clipboardState.remoteClipboardId
-          << " clipboardFormat=" << (clipboardState.remotePending ? clipboardState.remoteFormat : "");
+          << " clipboardPending=" << (clipboardState.remotePending || fileClipboardActive ? 1 : 0)
+          << " clipboardId=" << (fileClipboardActive ? clipboardState.remoteFileClipboardId
+                                                       : clipboardState.remoteClipboardId)
+          << " clipboardFormat=" << (fileClipboardActive ? "file"
+                                                          : (clipboardState.remotePending ? clipboardState.remoteFormat
+                                                                                          : ""));
         if (peerFlow.seen)
             r << " peerFlow.seq=" << peerFlow.seq << " peerFlow.direction=" << peerFlow.direction
               << " peerFlow.position=" << logi::flow::cli::fmtFloat(peerFlow.position, 6);
@@ -245,31 +257,94 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
     if (tokens[0] == "clipboard" || tokens[0] == "clip") {
         if (std::find(tokens.begin() + 1, tokens.end(), "pull") != tokens.end()) {
             std::ostringstream r;
+            const std::string fileIndexValue = logi::flow::cli::tokenValue(tokens, "file-index");
+            const std::string textOffsetValue = logi::flow::cli::tokenValue(tokens, "text-offset");
+            const std::string lengthValue = logi::flow::cli::tokenValue(tokens, "length");
+            const bool fileClipboardActive = !clipboardState.remoteFileClipboardId.empty();
+
+            if (!fileIndexValue.empty() || !textOffsetValue.empty()) {
+                const auto offset = logi::flow::cli::parseInt(fileIndexValue.empty() ? textOffsetValue
+                                                                                     : logi::flow::cli::tokenValue(
+                                                                                           tokens, "offset"));
+                const auto length = logi::flow::cli::parseInt(lengthValue);
+                if (!offset || *offset < 0 || !length || *length <= 0 ||
+                    *length > static_cast<int>(logi::flow::kClipboardChunkBytes))
+                    return Bytes("error invalid clipboard chunk range\n");
+
+                if (!fileIndexValue.empty()) {
+                    const auto fileIndex = logi::flow::cli::parseInt(fileIndexValue);
+                    if (!fileIndex || *fileIndex < 0 || !fileClipboardActive || !clipboardState.remoteFilePending ||
+                        static_cast<std::size_t>(*fileIndex) >= clipboardState.remoteFiles.size())
+                        return Bytes("error clipboard file is not ready\n");
+                    const auto& file = clipboardState.remoteFiles[static_cast<std::size_t>(*fileIndex)];
+                    const auto fileSize = static_cast<std::uint64_t>(file.data.size());
+                    if (static_cast<std::uint64_t>(*offset) > fileSize ||
+                        static_cast<std::uint64_t>(*length) > fileSize - static_cast<std::uint64_t>(*offset))
+                        return Bytes("error clipboard file chunk is out of range\n");
+                    const Bytes chunk = file.data.substr(static_cast<std::size_t>(*offset),
+                                                         static_cast<std::size_t>(*length));
+                    r << "ok clipboard pending=1 type=file-chunk clipboardId=" << clipboardState.remoteFileClipboardId
+                      << " fileIndex=" << *fileIndex << " offset=" << *offset << " totalSize=" << fileSize
+                      << " hex=" << bytesToHex(chunk) << "\n";
+                    return r.str();
+                }
+
+                if (!clipboardState.remotePending)
+                    return Bytes("error clipboard text is not ready\n");
+                const auto totalSize = static_cast<std::uint64_t>(clipboardState.remoteData.size());
+                if (static_cast<std::uint64_t>(*offset) > totalSize ||
+                    static_cast<std::uint64_t>(*length) > totalSize - static_cast<std::uint64_t>(*offset))
+                    return Bytes("error clipboard text chunk is out of range\n");
+                const Bytes chunk = clipboardState.remoteData.substr(static_cast<std::size_t>(*offset),
+                                                                      static_cast<std::size_t>(*length));
+                r << "ok clipboard pending=1 type=text-chunk clipboardId=" << clipboardState.remoteClipboardId
+                  << " format=" << clipboardState.remoteFormat << " offset=" << *offset << " totalSize=" << totalSize
+                  << " hex=" << bytesToHex(chunk) << "\n";
+                return r.str();
+            }
+
+            if (fileClipboardActive) {
+                r << "ok clipboard pending=1 type=file clipboardId=" << clipboardState.remoteFileClipboardId
+                  << " ready=" << (clipboardState.remoteFilePending ? 1 : 0);
+                if (clipboardState.remoteFilePending) {
+                    r << " clipboardFileCount=" << clipboardState.remoteFiles.size();
+                    for (std::size_t i = 0; i < clipboardState.remoteFiles.size(); ++i) {
+                        const auto& file = clipboardState.remoteFiles[i];
+                        r << " clipboardFile" << i << "NameHex=" << bytesToHex(file.descriptor.fileName)
+                          << " clipboardFile" << i << "Size=" << file.data.size();
+                    }
+                }
+                r << "\n";
+                return r.str();
+            }
+
             r << "ok clipboard pending=" << (clipboardState.remotePending ? 1 : 0);
             if (clipboardState.remotePending) {
-                r << " clipboardId=" << clipboardState.remoteClipboardId << " format=" << clipboardState.remoteFormat
-                  << " hex=" << bytesToHex(clipboardState.remoteData);
-                // remoteData is already decompressed by rememberRemote() for
-                // text/* formats; expose it directly so the UI can paste it
-                // verbatim.  Echo the decoded text when printable.
-                if (!clipboardState.remoteData.empty()) {
-                    bool printable = true;
-                    for (char c : clipboardState.remoteData) {
-                        const auto u = static_cast<unsigned char>(c);
-                        if (u < 0x09 || (u > 0x0d && u < 0x20 && u != 0x1b)) {
-                            printable = false;
-                            break;
-                        }
-                    }
-                    if (printable)
-                        r << " text=\""
-                          << std::string(clipboardState.remoteData.begin(), clipboardState.remoteData.end()) << "\"";
-                }
-                clipboardState.clearRemotePending();
+                r << " type=text clipboardId=" << clipboardState.remoteClipboardId << " format="
+                  << clipboardState.remoteFormat << " totalSize=" << clipboardState.remoteData.size();
             }
             r << "\n";
             return r.str();
         }
+        if (std::find(tokens.begin() + 1, tokens.end(), "ack") != tokens.end()) {
+            const std::string clipboardId = logi::flow::cli::tokenValue(tokens, "clipboardId");
+            if (clipboardId.empty())
+                return Bytes("error clipboard ack requires clipboardId\n");
+            if (clipboardState.remotePending && clipboardState.remoteClipboardId == clipboardId) {
+                clipboardState.clearRemotePending();
+                return Bytes("ok clipboard acknowledged\n");
+            }
+            if (!clipboardState.remoteFileClipboardId.empty() &&
+                clipboardState.remoteFileClipboardId == clipboardId && clipboardState.remoteFilePending) {
+                clearRemoteClipboardFiles(clipboardState);
+                return Bytes("ok clipboard acknowledged\n");
+            }
+            return Bytes("error clipboard id is not ready to acknowledge\n");
+        }
+        // Check for file clipboard (format=file file=<path>)
+        const std::string formatVal = logi::flow::cli::tokenValue(tokens, "format");
+        if (formatVal == "file")
+            return Bytes("defer:clipboard-file\n");
         return Bytes("defer:clipboard\n");
     }
     if (tokens[0] == "switch")

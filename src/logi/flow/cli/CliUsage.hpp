@@ -21,6 +21,9 @@ namespace logi::flow::cli {
 /// Print the top-level CLI usage banner to `out`.
 void usage(std::ostream& out);
 
+/// Print help for a command topic. Returns false when the topic is unknown.
+[[nodiscard]] bool usageForTopic(std::string_view topic, std::ostream& out);
+
 /// Reject the (now removed) `--local-channel` argument with a friendly message.
 /// Returns `true` when the argument was present (caller should return exit code 2).
 [[nodiscard]] bool rejectRemovedLocalChannel(const Args& args, std::ostream& err);
