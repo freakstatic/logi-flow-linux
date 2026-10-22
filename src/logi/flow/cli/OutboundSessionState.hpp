@@ -2,6 +2,8 @@
 #pragma once
 
 #include "logi/flow/cli/CliTypes.hpp"
+#include "logi/flow/cli/HidSwitchPolicy.hpp"
+#include "logi/flow/cli/SessionReadiness.hpp"
 
 #include <openssl/crypto.h>
 
@@ -22,17 +24,22 @@ struct OutboundSessionState {
         int count = 1;
         bool adaptiveRetry = false;
         bool suppressOptimisticSwitch = false;
+        HidSwitchPolicy hidPolicy;
         std::optional<logi::flow::cli::Clock::time_point> notBefore;
     };
 
     bool active = false;
-    bool switchReady = false;
-    bool lastReady = false;
+    SessionReadiness readiness{SessionReadiness::Mode::OutboundSaved};
+    bool lastHandoffCompleted = false;
     bool lastPaired = false;
+    bool unpairRequested = false;
+    bool pendingInitiateFlow = false;
+    HidSwitchPolicy pendingHidPolicy;
 
     std::string peerHostName;
     bool peerChannelKnown = false;
     std::uint32_t peerChannel = 0;
+    std::uint32_t peerKeyboardChannel = lib::unsetSettingsKeyboardChannel();
     std::uint32_t lastSettingsCounter = 0;
 
     int frames = 0;
@@ -42,13 +49,17 @@ struct OutboundSessionState {
     std::optional<PendingSwitchRequest> pendingSwitchRequest;
 
     void clear() {
-        // Preserve lastReady/lastPaired; callers use those result flags after
+        // Preserve lastHandoffCompleted/lastPaired; callers use those result flags after
         // clearing per-connection handles and key material.
         active = false;
-        switchReady = false;
+        readiness.reset();
+        unpairRequested = false;
+        pendingInitiateFlow = false;
+        pendingHidPolicy = {};
         peerHostName.clear();
         peerChannelKnown = false;
         peerChannel = 0;
+        peerKeyboardChannel = lib::unsetSettingsKeyboardChannel();
         lastSettingsCounter = 0;
         frames = 0;
         // Securely wipe key material before clearing.

@@ -2,11 +2,8 @@
 //
 // ClipboardInflate.hpp — zlib decompression helper for clipboard payloads.
 //
-// Windows Logi Options+ FormatDataPacket text payloads are zlib-compressed
-// (with the standard 78 9c / 78 da header and 4-byte Adler32 trailer).
-// Use inflateClipboardPayload() to inflate them back to the original
-// UTF-8 text.  Returns an empty Bytes if the input doesn't look like
-// zlib or decompression fails.
+// All native FormatDataPacket and FileDataPacket payloads are zlib-compressed,
+// independently of format. Only a complete, single zlib stream is accepted.
 
 #pragma once
 
@@ -29,11 +26,11 @@ namespace logi::flow::lib {
 
 /// Checked form of inflateClipboardPayload(). Unlike the legacy helpers,
 /// distinguishes a valid empty stream from an invalid or over-limit stream.
+/// Rejects trailing bytes, concatenated streams, raw DEFLATE and invalid checksums.
 [[nodiscard]] std::optional<Bytes> inflateClipboardPayloadChecked(const Bytes& data, std::size_t maxOutputBytes);
 
 /// Deflate (zlib-compress) a clipboard payload for sending to the
-/// Windows peer, which expects text/* FormatDataPacket payloads to
-/// be zlib-compressed (78 9c header + Adler32 trailer).
+/// Windows peer. Empty input produces a valid compressed empty stream.
 /// Returns empty Bytes on compression failure.
 [[nodiscard]] Bytes deflateClipboardPayload(const Bytes& data);
 

@@ -15,8 +15,93 @@
 #include <iostream>
 #include <memory>
 #include <poll.h>
+#include <stdexcept>
+#include <unordered_map>
 
 namespace logi::flow::cli {
+
+namespace {
+thread_local std::unordered_map<int, AsyncSessionWriter*> sessionWriters;
+constexpr int sendFlags = MSG_DONTWAIT | MSG_NOSIGNAL;
+}  // namespace
+
+AsyncSessionWriter::AsyncSessionWriter(int fd) : AsyncSessionWriter(fd, Limits{}) {}
+
+AsyncSessionWriter::AsyncSessionWriter(int fd, Limits limits) : fd_(fd), limits_(limits) {
+    if (fd < 0 || limits.maxQueuedBytes == 0 || limits.frameTimeout.count() <= 0 ||
+        limits.maxFlushBytes == 0 || limits.maxFlushTime.count() <= 0)
+        throw std::invalid_argument("invalid session writer descriptor or limits");
+    if (!sessionWriters.emplace(fd, this).second)
+        throw std::logic_error("session writer already registered for descriptor");
+}
+
+AsyncSessionWriter::~AsyncSessionWriter() {
+    sessionWriters.erase(fd_);
+    // Abandoning a queued (possibly partially transmitted) frame must never
+    // allow subsequent direct writes to continue the corrupted stream.
+    if (pending())
+        fail();
+}
+
+bool AsyncSessionWriter::fail() noexcept {
+    failed_ = true;
+    shutdown(fd_, SHUT_RDWR);
+    frames_.clear();
+    queuedBytes_ = 0;
+    offset_ = 0;
+    return false;
+}
+
+bool AsyncSessionWriter::enqueue(const Bytes& data) {
+    if (failed_)
+        return false;
+    const auto now = Clock::now();
+    if ((!frames_.empty() && now >= frames_.front().deadline) ||
+        data.size() > limits_.maxQueuedBytes - queuedBytes_)
+        return fail();
+    if (data.empty())
+        return true;
+    try {
+        frames_.push_back({data, now + limits_.frameTimeout});
+    } catch (const std::bad_alloc&) {
+        return fail();
+    }
+    queuedBytes_ += data.size();
+    // Small control/handshake writes retain immediate error reporting. Larger
+    // frames get only the same bounded nonblocking flush as an event-loop tick.
+    return !limits_.flushOnEnqueue || flush();
+}
+
+bool AsyncSessionWriter::flush() {
+    if (failed_)
+        return false;
+    const auto end = Clock::now() + limits_.maxFlushTime;
+    std::size_t sent = 0;
+    while (!frames_.empty()) {
+        const auto now = Clock::now();
+        auto& frame = frames_.front();
+        if (now >= frame.deadline)
+            return fail();
+        if (sent >= limits_.maxFlushBytes || now >= end)
+            break;
+        const auto count = std::min(frame.bytes.size() - offset_, limits_.maxFlushBytes - sent);
+        const auto n = send(fd_, frame.bytes.data() + offset_, count, sendFlags);
+        if (n < 0 && errno == EINTR)
+            continue;  // Time and frame deadline are checked on every retry.
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            break;
+        if (n <= 0)
+            return fail();
+        offset_ += static_cast<std::size_t>(n);
+        sent += static_cast<std::size_t>(n);
+        if (offset_ == frame.bytes.size()) {
+            queuedBytes_ -= frame.bytes.size();
+            frames_.pop_front();
+            offset_ = 0;
+        }
+    }
+    return true;
+}
 
 bool parseIp(const std::string& ip, in_addr* out) {
     return inet_pton(AF_INET, ip.c_str(), out) == 1;
@@ -191,23 +276,56 @@ bool fdWritable(int fd, int timeoutMs) {
     return poll(&pfd, 1, timeoutMs) > 0 && (pfd.revents & POLLOUT) != 0;
 }
 
+bool queueSessionFrame(int fd, const Bytes& data) {
+    if (const auto it = sessionWriters.find(fd); it != sessionWriters.end())
+        return it->second->enqueue(data);
+    return writeAll(fd, data);
+}
+
 bool writeAll(int fd, const Bytes& data, int timeoutMs) {
+    AsyncSessionWriter* writer = nullptr;
+    if (const auto it = sessionWriters.find(fd); it != sessionWriters.end()) {
+        writer = it->second;
+        if (writer->failed_)
+            return false;
+        if (data.size() > writer->limits_.maxQueuedBytes)
+            return writer->fail();
+        // Preserve synchronous success/failure for small control/handshake
+        // transactions when no bulk frame precedes them. Behind a partial bulk
+        // frame every message must join its FIFO instead of corrupting framing.
+        if (writer->pending() || !writer->limits_.flushOnEnqueue)
+            return writer->enqueue(data);
+    }
+    const auto failure = [&] { return writer ? writer->fail() : false; };
+
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::milliseconds(std::max(0, timeoutMs));
     std::size_t off = 0;
+    bool attempted = false;
     while (off < data.size()) {
-        int flags = 0;
-#ifdef MSG_NOSIGNAL
-        flags |= MSG_NOSIGNAL;
-#endif
-        ssize_t n = send(fd, data.data() + off, data.size() - off, flags);
+        // Allow one immediate attempt even for a zero timeout. Every subsequent
+        // send/poll/EINTR retry shares the original absolute deadline.
+        if (attempted && Clock::now() >= deadline)
+            return failure();
+        attempted = true;
+        ssize_t n = send(fd, data.data() + off, data.size() - off, sendFlags);
         if (n < 0 && errno == EINTR)
             continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            if (!fdWritable(fd, timeoutMs))
-                return false;
+            const auto remaining = deadline - Clock::now();
+            if (remaining <= Clock::duration::zero())
+                return failure();
+            const auto waitMs = std::chrono::ceil<std::chrono::milliseconds>(remaining).count();
+            pollfd pfd{fd, POLLOUT, 0};
+            const int ready = poll(&pfd, 1, static_cast<int>(waitMs));
+            if (ready < 0 && errno == EINTR)
+                continue;
+            if (ready <= 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) || !(pfd.revents & POLLOUT))
+                return failure();
             continue;
         }
         if (n <= 0)
-            return false;
+            return failure();
         off += static_cast<std::size_t>(n);
     }
     return true;

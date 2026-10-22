@@ -10,7 +10,9 @@ namespace logi::flow::lib {
 using Bytes = std::string;
 // AES-GCM standard nonce length (12 bytes / 96 bits) used by parsed
 // Marconi frames produced by the current Logitech/thekogans stack.
-inline constexpr int kAesGcmNonceBytes = 12;
+inline constexpr std::uint16_t kAesGcmNonceBytes = 12;
+// AES-GCM authentication tag length (16 bytes / 128 bits) used by Marconi.
+inline constexpr std::uint16_t kAesGcmTagBytes = 16;
 
 struct Frame {
     Bytes keyId;

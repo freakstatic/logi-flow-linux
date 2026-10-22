@@ -1,6 +1,7 @@
 #pragma once
 
 #include "logi/flow/ui/DaemonManager.hpp"
+#include "logi/flow/ui/ClipboardUtils.hpp"
 
 #include <QBoxLayout>
 #include <QByteArray>
@@ -31,7 +32,8 @@ public:
     ~MainWindow() override;
 
     // Public for TrayIcon — one-shot command to daemon
-    void sendControlCommand(const QString& command);
+    void sendControlCommand(const QString& command, quint64 uploadToken = 0,
+                            const QList<QUrl>& uploadUrls = {});
 
 signals:
     void statusUpdated(bool connected, const QString& peer, const QString& statusLine);
@@ -71,11 +73,6 @@ private:
         bool connected = false;
     };
 
-    struct PendingClipboardFile {
-        QString name;
-        QByteArray data;
-    };
-
     void setupUi();
     void updateStatusDisplay();
     void handleControlResponse(const QString& command, const QString& response);
@@ -84,6 +81,7 @@ private:
     void finishRemoteTextClipboard();
     void finishRemoteFileClipboard();
     void resetRemoteClipboardTransfer();
+    void pruneReceivedClipboardDirectories();
     std::optional<int> expectedEdgeSide() const;
     std::optional<int> expectedEdgeDirection() const;
     std::optional<int> resolvedPeerPlacementSide() const;
@@ -171,18 +169,19 @@ private:
     QString m_sessionKeyId;
     quint64 m_lastPeerFlowSeq = 0;
     quint64 m_lastLocalFlowAckSeq = 0;
-    QString m_lastRemoteClipboardId;
     bool m_seenStatus = false;
     bool m_waitingForSwitchAck = false;
     bool m_dragPreviewActive = false;
     bool m_applyingRemoteClipboard = false;
-    bool m_clipboardPullInFlight = false;
-    bool m_clipboardAckInFlight = false;
+    ClipboardTransferState m_clipboardState;
+    bool m_clipboardUploadInFlight = false;
+    bool m_clipboardUploadQueued = false;
+    QString m_pendingStatusClipboardId;
     QString m_clipboardTransferId;
     QString m_clipboardTransferFormat;
     QByteArray m_clipboardTransferData;
     int m_clipboardTransferOffset = 0;
-    QVector<PendingClipboardFile> m_clipboardTransferFiles;
+    QVector<ReceivedClipboardFile> m_clipboardTransferFiles;
     int m_clipboardTransferFileIndex = 0;
     int m_clipboardTransferFileOffset = 0;
     std::optional<int> m_appliedPeerPlacementSide;
@@ -190,7 +189,8 @@ private:
     QPoint m_dragGrabOffset;
     std::optional<int> m_userPeerPlacementSide;
     std::optional<int> m_peerPlacementDirection;
-    QString m_lastSentClipboardHex;
+    QList<QUrl> m_currentClipboardUrls;
+    QList<QUrl> m_advertisedClipboardUrls;
     std::vector<std::unique_ptr<QTemporaryDir>> m_receivedClipboardDirs;
 
     EdgeDetector* m_edgeDetector = nullptr;

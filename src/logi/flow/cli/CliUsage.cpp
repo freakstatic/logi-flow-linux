@@ -58,7 +58,9 @@ bool usageForTopic(std::string_view topic, std::ostream& out) {
         out << "Usage:\n"
             << "  logi-flow-cli daemon [--flow-channel N] [serve-peer options...]\n\n"
             << "Uses saved device settings when available, resolves saved devices by serial/uniq, and infers the\n"
-            << "Flow channel from the configured mouse. Run `logi-flow-cli setup` to configure devices first.\n";
+            << "Flow channel from the configured mouse. Run `logi-flow-cli setup` to configure devices first.\n"
+            << "Attempts saved-peer reconnect on startup unless --no-reconnect or a removal guard is active.\n"
+            << "Default manual advertising controls fresh pairing, not saved-peer reconnect.\n";
         return true;
     }
     if (topic == "device") {

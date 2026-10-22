@@ -1,15 +1,30 @@
 #include "logi/flow/cli/CliCommandOptions.hpp"
 #include "logi/flow/cli/CliControlProtocol.hpp"
+#include "logi/flow/cli/CliClipboard.hpp"
 #include "logi/flow/cli/CliOptionParser.hpp"
 #include "logi/flow/cli/CliSetup.hpp"
+#include "logi/flow/cli/AdvertisingState.hpp"
+#include "logi/flow/cli/ControlDispatcher.hpp"
 #include "logi/flow/cli/DeviceIdentity.hpp"
+#include "logi/flow/cli/PeerState.hpp"
+#include "logi/flow/cli/PreSessionControlHandler.hpp"
+#include "logi/flow/cli/SessionReadiness.hpp"
 #include "logi/flow/cli/SetupDeviceSelection.hpp"
+#include "logi/flow/cli/UdpSender.hpp"
+#include "logi/flow/lib/PlaintextPacket.hpp"
 
+#include <chrono>
+#include <array>
+#include <cerrno>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include <sys/socket.h>
 
 namespace logi::flow::cli {
 
@@ -33,6 +48,271 @@ namespace cli = logi::flow::cli;
 void require(bool condition, const std::string& message) {
     if (!condition)
         throw std::runtime_error(message);
+}
+
+std::array<cli::UniqueFd, 2> socketPair() {
+    int fds[2];
+    require(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) == 0, "socketpair failed");
+    return {cli::UniqueFd(fds[0]), cli::UniqueFd(fds[1])};
+}
+
+std::string readAvailable(int fd) {
+    std::string result;
+    std::array<char, 4096> buffer{};
+    for (;;) {
+        const ssize_t n = recv(fd, buffer.data(), buffer.size(), MSG_DONTWAIT);
+        if (n > 0)
+            result.append(buffer.data(), static_cast<std::size_t>(n));
+        else if (n < 0 && errno == EINTR)
+            continue;
+        else
+            return result;
+    }
+}
+
+cli::Bytes clipboardPayload(const cli::Bytes& wire, const cli::Bytes& key, const std::string& expectedClass) {
+    namespace flow = logi::flow::lib;
+    flow::Frame frame;
+    std::string error;
+    require(flow::parseMarconiFrame(wire, &frame, &error), "clipboard frame parse failed: " + error);
+    cli::Bytes plaintext;
+    require(flow::decryptAesGcm(frame, key, &plaintext, &error), "clipboard frame decrypt failed: " + error);
+    const auto packet = flow::parsePlaintextFarsPacket(plaintext);
+    require(packet.klass() == "GlobalDataPacket", "clipboard frame outer class mismatch");
+    std::string innerClass;
+    cli::Bytes payload;
+    require(flow::parseGlobalDataPayload(packet.payload(), &innerClass, &payload), "clipboard envelope parse failed");
+    require(innerClass == expectedClass, "clipboard frame inner class mismatch");
+    return payload;
+}
+
+void testNonblockingControlInput() {
+    cli::ControlInput input;
+    const auto now = cli::ControlInput::Clock::now();
+    std::vector<std::string> commands;
+    const auto dispatch = [&](const std::string& command) {
+        commands.push_back(command);
+        return cli::Bytes("ok test\n");
+    };
+    auto fragmented = socketPair();
+    require(input.addClient(std::move(fragmented[0]), now), "failed to add fragmented client");
+    require(cli::writeAll(fragmented[1].get(), "clipboard hex=68"), "failed to write first fragment");
+    input.process(-1, dispatch, now);
+    require(commands.empty() && readAvailable(fragmented[1].get()).empty(),
+            "partial control command was dispatched");
+
+    // A stalled client must not hold up a different client's complete request.
+    auto complete = socketPair();
+    require(input.addClient(std::move(complete[0]), now), "failed to add complete client");
+    require(cli::writeAll(complete[1].get(), "status\n"), "failed to write complete request");
+    input.process(-1, dispatch, now);
+    require(commands == std::vector<std::string>{"status"}, "stalled client blocked a complete request");
+    require(readAvailable(complete[1].get()) == "ok test\n", "complete request reply mismatch");
+
+    require(cli::writeAll(fragmented[1].get(), "69\n"), "failed to write final fragment");
+    input.process(-1, dispatch, now);
+    require(commands.back() == "clipboard hex=6869" && commands.size() == 2,
+            "fragmented request was truncated or dispatched more than once");
+    require(readAvailable(fragmented[1].get()) == "ok test\n", "fragmented request reply mismatch");
+
+    auto incomplete = socketPair();
+    require(input.addClient(std::move(incomplete[0]), now), "failed to add incomplete client");
+    require(cli::writeAll(incomplete[1].get(), "clipboard hex=68"), "failed to write incomplete request");
+    require(shutdown(incomplete[1].get(), SHUT_WR) == 0, "failed to terminate incomplete request");
+    input.process(-1, dispatch, now);
+    require(commands.size() == 2 && readAvailable(incomplete[1].get()) == "error incomplete control request\n",
+            "EOF without newline executed a partial command");
+
+    auto stalled = socketPair();
+    require(input.addClient(std::move(stalled[0]), now), "failed to add stalled client");
+    input.process(-1, dispatch, now + std::chrono::seconds(2));
+    require(commands.size() == 2 && readAvailable(stalled[1].get()) == "error incomplete control request\n",
+            "stalled control request was not rejected");
+
+    auto oversized = socketPair();
+    require(input.addClient(std::move(oversized[0]), now), "failed to add oversized client");
+    const std::string block(4096, 'x');
+    for (std::size_t offset = 0; offset < cli::ControlInput::kMaxRequestBytes; offset += block.size()) {
+        require(cli::writeAll(oversized[1].get(), block), "failed to write oversized request fragment");
+        input.process(-1, dispatch, now);
+    }
+    require(commands.size() == 2 && readAvailable(oversized[1].get()) == "error control request too large\n",
+            "oversized command was silently truncated or dispatched");
+
+    // Exactly the cap, including the newline, remains a complete valid line.
+    auto maximum = socketPair();
+    require(input.addClient(std::move(maximum[0]), now), "failed to add maximum-sized client");
+    for (std::size_t offset = 0; offset < cli::ControlInput::kMaxRequestBytes; offset += block.size()) {
+        std::string fragment = block;
+        if (offset + fragment.size() == cli::ControlInput::kMaxRequestBytes)
+            fragment.back() = '\n';
+        require(cli::writeAll(maximum[1].get(), fragment), "failed to write maximum request fragment");
+        input.process(-1, dispatch, now);
+    }
+    require(commands.size() == 3 && commands.back().size() == cli::ControlInput::kMaxRequestBytes - 1,
+            "maximum-sized complete command was truncated or rejected");
+    require(readAvailable(maximum[1].get()) == "ok test\n", "maximum request reply mismatch");
+
+    auto multiple = socketPair();
+    require(input.addClient(std::move(multiple[0]), now), "failed to add multi-command client");
+    require(cli::writeAll(multiple[1].get(), "status\nclipboard hex=68\n"), "failed to write multiple commands");
+    input.process(-1, dispatch, now);
+    require(commands.size() == 3 && readAvailable(multiple[1].get()) == "error expected one control command\n",
+            "multiple commands were silently truncated");
+}
+
+void testClipboardAdvertisementCommitAndRequests() {
+    const cli::Bytes keyId(32, 'i');
+    const cli::Bytes key(32, 'k');
+    cli::ClipboardSyncState state;
+    state.rememberLocal("old-text", "text/plain", "old private text");
+    state.localFileClipboardId = "old-files";
+    state.localFileDescriptors.emplace_back();
+    std::string message;
+    const cli::Args command{"clipboard", "hex=736563726574"};
+    const auto unchanged = [&] {
+        require(state.localClipboardId == "old-text" && state.localData == "old private text" &&
+                    state.localFileClipboardId == "old-files" && state.localFileDescriptors.size() == 1,
+                "failed clipboard advertisement replaced previous state");
+    };
+    require(cli::sendClipboardControlFrames(-1, keyId, key, "test-host", state, command, &message).starts_with("error"),
+            "clipboard accepted an inactive session");
+    unchanged();
+    auto sockets = socketPair();
+    require(cli::sendClipboardControlFrames(sockets[0].get(), keyId, cli::Bytes(1, 'x'), "test-host", state,
+                                             command, &message).starts_with("error"),
+            "clipboard advertisement accepted an invalid encryption key");
+    unchanged();
+    auto failed = socketPair();
+    failed[1].reset();
+    require(cli::sendClipboardControlFrames(failed[0].get(), keyId, key, "test-host", state, command,
+                                             &message).starts_with("error"),
+            "clipboard advertisement accepted a failed write");
+    unchanged();
+
+    const auto reply = cli::sendClipboardControlFrames(sockets[0].get(), keyId, key, "test-host", state, command,
+                                                        &message);
+    require(reply.starts_with("ok") && state.localData == "secret" && state.localClipboardId.starts_with("test-host"),
+            "successful advertisement did not commit local text: " + reply);
+    require(state.localFileClipboardId.empty() && state.localFileDescriptors.empty(),
+            "successful text advertisement retained previous files");
+    require(reply.find("dataHex=") == std::string::npos && reply.find("736563726574") == std::string::npos &&
+                message.find("secret") == std::string::npos,
+            "clipboard success exposed raw text");
+    logi::flow::lib::ClipboardUpdatePayload advertisement;
+    require(logi::flow::lib::parseClipboardUpdatePayload(
+                clipboardPayload(readAvailable(sockets[1].get()), key, "ClipboardUpdatePacket"), &advertisement) &&
+                advertisement.clipboardId == state.localClipboardId &&
+                advertisement.formats == std::vector<std::string>{"text/plain"},
+            "text advertisement frame did not match committed state");
+    for (const auto& [id, format] : std::vector<std::pair<std::string, std::string>>{
+             {"wrong-id", "text/plain"}, {state.localClipboardId, "text/html"}, {state.localClipboardId, ""}}) {
+        require(cli::sendClipboardFormatDataReply(sockets[0].get(), keyId, key, "test-host", state, id, "request",
+                                                  format, &message).starts_with("error"),
+                "unadvertised clipboard ID or format received local text");
+        require(readAvailable(sockets[1].get()).empty(), "unadvertised request wrote a response frame");
+    }
+    const auto dataReply = cli::sendClipboardFormatDataReply(sockets[0].get(), keyId, key, "test-host", state,
+                                                             state.localClipboardId, "request", "text/plain", &message);
+    require(dataReply.starts_with("ok") && dataReply.find("dataHex=") == std::string::npos &&
+                dataReply.find("736563726574") == std::string::npos,
+            "valid format response failed or exposed raw text");
+    logi::flow::lib::FormatDataPayload formatData;
+    require(logi::flow::lib::parseFormatDataPayload(
+                clipboardPayload(readAvailable(sockets[1].get()), key, "FormatDataPacket"), &formatData) &&
+                formatData.data == "secret" && formatData.clipboardId == state.localClipboardId,
+            "valid format response frame had incorrect text or clipboard ID");
+
+    std::string requestId = "stale";
+    require(cli::sendClipboardGetFormatDataFrame(-1, keyId, key, "test-host", "remote", "text/plain", &message,
+                                                 &requestId).starts_with("error") && requestId.empty(),
+            "failed text request left an output request ID");
+    require(cli::sendClipboardGetFormatDataFrame(sockets[0].get(), keyId, key, "test-host", "remote", "text/plain",
+                                                 &message, &requestId).starts_with("ok") && requestId.size() == 32,
+            "successful text request did not return its request ID");
+    logi::flow::lib::GetFormatDataPayload request;
+    require(logi::flow::lib::parseGetFormatDataPayload(
+                clipboardPayload(readAvailable(sockets[1].get()), key, "GetFormatDataPacket"), &request) &&
+                request.requestId == requestId,
+            "output text request ID did not match the wire request ID");
+    require(cli::sendGetFileDescriptorsFrame(-1, keyId, key, "test-host", "remote", &message,
+                                             &requestId).starts_with("error") && requestId.empty(),
+            "failed descriptor request left an output request ID");
+    require(cli::sendGetFileDescriptorsFrame(sockets[0].get(), keyId, key, "test-host", "remote", &message,
+                                             &requestId).starts_with("ok") && requestId.size() == 32,
+            "successful descriptor request did not return its request ID");
+}
+
+void testSessionReadinessTransitions() {
+    using Readiness = cli::SessionReadiness;
+    for (const auto mode : {Readiness::Mode::Inbound, Readiness::Mode::OutboundSaved,
+                            Readiness::Mode::OutboundPairing}) {
+        // Compare every prerequisite combination with the pre-refactor rules.
+        for (unsigned mask = 0; mask < 128; ++mask) {
+            const bool connected = mask & 1;
+            cli::PersistedPeerState peer;
+            peer.valid = mask & 2;
+            peer.confirmed = mask & 4;
+            const bool channelKnown = mask & 8;
+            const bool settingsFinalized = mask & 16;
+            const bool ownerHandshake = mask & 32;
+            const bool removed = mask & 64;
+            Readiness readiness(mode);
+            readiness.finalizeSettings(settingsFinalized);
+            if (ownerHandshake)
+                readiness.noteOwnerHandshake();
+            if (removed)
+                readiness.remove();
+            readiness.refresh(connected, peer, channelKnown);
+            const bool expected = connected && peer.valid && peer.confirmed && ownerHandshake && !removed &&
+                (mode == Readiness::Mode::OutboundSaved || settingsFinalized) &&
+                (mode != Readiness::Mode::Inbound || channelKnown);
+            require(readiness.ready() == expected, "readiness prerequisite rule changed");
+            const std::string fields = std::string("ready=") + (expected ? "1" : "0") +
+                " paired=" + (peer.valid && peer.confirmed ? "1" : "0");
+            require(readiness.describe(connected, peer) == fields, "readiness log disagrees with control flags");
+            const bool handoff = mode != Readiness::Mode::Inbound && ownerHandshake && peer.valid &&
+                (mode != Readiness::Mode::OutboundSaved || peer.confirmed) && !removed;
+            require(readiness.outboundHandoffCompleted(peer, false) == handoff,
+                    "outbound handoff result changed");
+            require(!readiness.outboundHandoffCompleted(peer, true), "unpair retained outbound handoff result");
+        }
+    }
+
+    cli::PersistedPeerState peer;
+    peer.valid = true;
+    peer.confirmed = false;
+    Readiness saved(Readiness::Mode::OutboundSaved);
+    saved.noteHeartbeatEchoed();
+    saved.refresh(true, peer, true);
+    require(saved.ownerHandshakeObserved() && !saved.ready() && saved.describe(true, peer) == "ready=0 paired=0",
+            "provisional heartbeat was described as ready");
+    peer.confirmed = true;
+    require(!saved.ready(), "confirmation bypassed the existing explicit readiness refresh point");
+    saved.refresh(true, peer, true);
+    require(saved.ready(), "confirmed saved session did not become ready");
+    require(saved.describe(false, peer) == "ready=0 paired=1", "disconnected session was described as ready");
+    saved.remove();
+    saved.noteOwnerHandshake();
+    saved.finalizeSettings();
+    saved.refresh(true, peer, true);
+    require(!saved.ready() && !saved.ownerHandshakeObserved() && !saved.settingsFinalized(),
+            "late owner/Settings revived removed readiness");
+    saved.reset();
+    require(!saved.ready() && !saved.ownerHandshakeObserved() && !saved.settingsFinalized(),
+            "new connection retained readiness facts");
+
+    Readiness inbound(Readiness::Mode::Inbound);
+    inbound.finalizeSettings();
+    inbound.noteHeartbeatEchoed();
+    inbound.refresh(true, peer, true);
+    require(!inbound.ready(), "inbound heartbeat substituted for a sent owner frame");
+    inbound.noteOwnerHandshake();
+    inbound.refresh(true, peer, true);
+    require(inbound.ready(), "inbound owner/Settings did not finalize readiness");
+    inbound.awaitOwnerHandshake();
+    inbound.refresh(true, peer, true);
+    require(!inbound.ready(), "awaiting owner retained refreshed readiness");
 }
 
 cli::HidRawDeviceInfo hidDevice(std::string path, std::string name, bool logitech = true) {
@@ -289,10 +569,15 @@ void testControlProtocolHelpers() {
         "Clipboard: pending text/plain (id clip-1)\n"
         "Session: 12 frame(s), key key-1\n";
     const auto human = cli::formatHumanStatus(
-        "ok connected=1 paired=true peer=desktop peerAddress=192.168.1.20 flowChannel=2 flowSlot=3 peerChannel=1 "
+        "ok connected=1 ready=1 paired=true peer=desktop peerAddress=192.168.1.20 flowChannel=2 flowSlot=3 peerChannel=1 "
         "advertising=1 pairing=1 clipboardPending=1 clipboardFormat=text/plain clipboardId=clip-1 "
         "sessionFrames=12 sessionKeyId=key-1\n");
     require(human == expectedStatus, "human-readable status formatting mismatch");
+
+    const auto handshaking = cli::formatHumanStatus("ok connected=1 ready=0 paired=false\n");
+    require(handshaking.find("Flow: handshaking\n") != std::string::npos &&
+                handshaking.find("Pairing: not paired\n") != std::string::npos,
+            "incomplete Flow handshake was reported as connected or paired");
 
     std::uint64_t size = 0;
     require(cli::parseControlSize({{"size", "67108864"}}, "size", 64ULL * 1024 * 1024, &size) &&
@@ -337,14 +622,232 @@ void testControlProtocolHelpers() {
             "clipboard chunk larger than the chunk bound was accepted");
 }
 
+void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
+    const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto root = std::filesystem::temp_directory_path() /
+                      ("logi-flow-cli-unpair-test-" + std::to_string(unique));
+    std::filesystem::create_directories(root);
+    const auto stateFile = (root / "paired-peer.conf").string();
+    const auto lastPeerFile = stateFile + ".last";
+    const auto removeGuardFile = stateFile + ".remove-pending";
+
+    cli::PersistedPeerState peer;
+    peer.valid = true;
+    peer.peerAddress = "192.0.2.172";
+    peer.peerHostName = "windows-peer";
+    peer.localHostName = "linux-peer";
+    peer.localChannel = 0;
+    peer.peerChannel = 1;
+    require(cli::savePeerState(stateFile, peer), "failed to create test peer state");
+    require(cli::savePeerState(lastPeerFile, peer), "failed to create test last-peer snapshot");
+
+    cli::PersistedPeerState provisional = peer;
+    provisional.peerChannel = 2;
+    provisional.peerAddress = "192.0.2.173";
+    provisional.confirmed = false;
+    const auto provisionalFile = (root / "provisional-peer.conf").string();
+    require(cli::savePeerState(provisionalFile, provisional), "failed to save provisional peer state");
+    const auto loadedProvisional = cli::loadPeerState(provisionalFile);
+    require(loadedProvisional.valid && !loadedProvisional.confirmed,
+            "provisional pairing state was restored as a confirmed peer");
+
+    const auto legacyFile = (root / "legacy-peer.conf").string();
+    {
+        std::ofstream legacy(legacyFile);
+        legacy << "peerAddress=192.0.2.174\npeerHostName=legacy-peer\nlocalHostName=linux-peer\n"
+                  "localChannel=0\npeerChannel=1\nsettingsCounter=10\nenabled=true\n";
+    }
+    const auto loadedLegacy = cli::loadPeerState(legacyFile);
+    require(loadedLegacy.valid && loadedLegacy.confirmed,
+            "legacy saved-peer state without a confirmation field was not treated as paired");
+
+    cli::AdvertisingState advertising;
+    advertising.untilMs = cli::AdvertisingState::kForever;
+    advertising.pairAdvertise = true;
+    advertising.pairOutboundAttempted = true;
+    cli::PeerFlowState peerFlow;
+    cli::ClipboardSyncState clipboardState;
+    int localChannel = 0;
+    cli::Bytes bootstrapKeyId;
+    cli::Bytes bootstrapKey;
+    std::string error;
+    const std::string localHostName = "linux-peer";
+    const std::string broadcastAddress = "192.0.2.255";
+    const std::string configuredPeerAddress = "192.0.2.172";
+    std::string advertisePeerAddress = configuredPeerAddress;
+    std::string pendingOutboundPeer = configuredPeerAddress;
+    bool queuedSavedPeerOutbound = true;
+    bool flowServiceEnabled = true;
+    bool savedPeerPresenceEnabled = true;
+    bool savedPeerReconnectEnabled = true;
+    bool reconnectEnabled = true;
+    const bool manualAdvertise = true;
+    const bool noReconnect = false;
+    std::ostringstream output;
+    cli::UdpSender udp{localChannel, bootstrapKeyId, bootstrapKey, error, localHostName, broadcastAddress};
+    const auto daemonStart = cli::Clock::now();
+    cli::ControlDispatcher dispatcher{
+        .peerState = peer,
+        .adState = advertising,
+        .peerFlow = peerFlow,
+        .clipboardState = clipboardState,
+        .udp = udp,
+        .daemonStart = daemonStart,
+        .localChannel = localChannel,
+        .removeGuardFile = removeGuardFile,
+        .stateFile = stateFile,
+        .lastPeerFile = lastPeerFile,
+        .peerAddress = configuredPeerAddress,
+        .broadcastAddress = broadcastAddress,
+        .flowServiceEnabled = flowServiceEnabled,
+        .savedPeerPresenceEnabled = savedPeerPresenceEnabled,
+        .savedPeerReconnectEnabled = savedPeerReconnectEnabled,
+        .reconnectEnabled = reconnectEnabled,
+        .manualAdvertise = manualAdvertise,
+        .noReconnect = noReconnect,
+        .advertisePeerAddress = advertisePeerAddress,
+        .pendingOutboundPeer = pendingOutboundPeer,
+        .queuedSavedPeerOutbound = queuedSavedPeerOutbound,
+        .out = output,
+        .scanFromDaemon = {},
+        .reloadDeviceSettings = {},
+        .handleDeviceSettings = {},
+    };
+
+    // Exercise the real outbound deferred-command branch without a daemon,
+    // network peer, HID access, or the host clipboard.
+    const auto clipboardPath = root / "advertised clipboard file.txt";
+    {
+        std::ofstream file(clipboardPath);
+        file << "test file contents";
+    }
+    auto flowSockets = socketPair();
+    bool outboundActive = true;
+    bool outboundUnpair = false;
+    int outboundSocket = flowSockets[0].get();
+    cli::Bytes sessionKeyId(32, 'i');
+    cli::Bytes sessionKey(32, 'k');
+    cli::SessionReadiness readiness(cli::SessionReadiness::Mode::OutboundSaved);
+    bool pendingInitiateFlow = false;
+    cli::HidSwitchPolicy pendingHidPolicy;
+    int sessionFrames = 0;
+    std::string peerHostName = peer.peerHostName;
+    bool peerChannelKnown = true;
+    std::uint32_t peerChannel = peer.peerChannel;
+    std::uint32_t peerKeyboardChannel = 2;
+    std::uint32_t settingsCounter = 1;
+    std::optional<cli::OutboundSessionState::PendingSwitchRequest> pendingSwitch;
+    const std::uint32_t keyboardChannel = 0;
+    const cli::Bytes keyboardTail;
+    const std::int64_t retryMs = 100;
+    std::ostringstream errors;
+    cli::PreSessionControlHandler handler{
+        .controlFd = -1,
+        .controlEnabled = flowServiceEnabled,
+        .outSessionActive = outboundActive,
+        .outUnpairRequested = outboundUnpair,
+        .outSessionSockFd = outboundSocket,
+        .outSessionKeyId = sessionKeyId,
+        .outSessionKey = sessionKey,
+        .readiness = readiness,
+        .outPendingInitiateFlow = pendingInitiateFlow,
+        .outPendingHidPolicy = pendingHidPolicy,
+        .outSessionFrames = sessionFrames,
+        .outPeerHostName = peerHostName,
+        .outPeerChannelKnown = peerChannelKnown,
+        .outPeerChannelSt = peerChannel,
+        .outPeerKeyboardChannel = peerKeyboardChannel,
+        .outLastSettingsCounterSt = settingsCounter,
+        .outPendingSwitchRequest = pendingSwitch,
+        .peerState = peer,
+        .dispatcher = dispatcher,
+        .localChannel = localChannel,
+        .localKeyboardChannel = keyboardChannel,
+        .keyboardLinkTail = keyboardTail,
+        .localHostName = localHostName,
+        .bootstrapKeyId = bootstrapKeyId,
+        .bootstrapKey = bootstrapKey,
+        .initiateFlowRetryMs = retryMs,
+        .clipboardState = clipboardState,
+        .out = output,
+        .err = errors,
+        .saveKnownPeerState = {},
+        .optimisticSwitchToPeerSlot = {},
+        .controlInput = {},
+    };
+    auto fileControl = socketPair();
+    require(handler.controlInput.addClient(std::move(fileControl[0])), "failed to add outbound control client");
+    const std::string fileCommand = "clipboard format=file file-hex=" +
+                                    logi::flow::lib::bytesToHex(clipboardPath.string());
+    require(cli::writeAll(fileControl[1].get(), fileCommand), "failed to write outbound file control");
+    handler.process();
+    require(clipboardState.localFileDescriptors.empty(), "outbound partial command changed advertised files");
+    require(cli::writeAll(fileControl[1].get(), "\n"), "failed to complete outbound file control");
+    handler.process();
+    const auto fileReply = readAvailable(fileControl[1].get());
+    require(fileReply.starts_with("ok ") && clipboardState.localFormat == "file" &&
+                clipboardState.localFileDescriptors.size() == 1 && !clipboardState.localFileClipboardId.empty(),
+            "outbound file control was routed to text instead of file advertisement: " + fileReply);
+    logi::flow::lib::ClipboardUpdatePayload fileAdvertisement;
+    require(logi::flow::lib::parseClipboardUpdatePayload(
+                clipboardPayload(readAvailable(flowSockets[1].get()), sessionKey, "ClipboardUpdatePacket"),
+                &fileAdvertisement) && fileAdvertisement.formats == std::vector<std::string>{"file"} &&
+                fileAdvertisement.clipboardId == clipboardState.localFileClipboardId,
+            "outbound file control advertised the wrong wire format or clipboard ID");
+
+    auto textControl = socketPair();
+    require(handler.controlInput.addClient(std::move(textControl[0])), "failed to add outbound text control client");
+    const std::string largeText(10000, 'z');
+    require(cli::writeAll(textControl[1].get(), "clipboard hex=" + logi::flow::lib::bytesToHex(largeText) + "\n"),
+            "failed to write large outbound text control");
+    handler.process();
+    require(readAvailable(textControl[1].get()).starts_with("ok ") && clipboardState.localData == largeText &&
+                clipboardState.localFileDescriptors.empty() && clipboardState.localFileClipboardId.empty(),
+            "outbound control request larger than 4096 bytes was truncated");
+    require(!readAvailable(flowSockets[1].get()).empty(), "outbound text control sent no Flow frame");
+
+    bool removalSent = false;
+    const cli::Bytes reply = dispatcher.handleServerControl(
+        {"unpair"}, true, true, peer.peerHostName, true, peer.peerChannel, 3, {}, [] { return cli::Bytes{}; },
+        [&](std::string* message) {
+            removalSent = true;
+            if (message)
+                *message = "sent test removal frame";
+            return true;
+        });
+
+    require(removalSent, "active unpair did not invoke the removal sender");
+    require(reply == "defer:unpair\n", "active unpair did not defer session teardown");
+    require(!peer.valid, "unpair retained the active peer state");
+    require(!savedPeerPresenceEnabled && !savedPeerReconnectEnabled && !reconnectEnabled,
+            "unpair left saved-peer discovery/reconnect enabled");
+    require(advertising.untilMs == 0 && !advertising.pairAdvertise,
+            "unpair left the advertisement window active");
+    require(advertisePeerAddress.empty() && pendingOutboundPeer.empty() && !queuedSavedPeerOutbound,
+            "unpair did not cancel queued outbound reconnect work");
+    require(!std::filesystem::exists(stateFile) && !std::filesystem::exists(lastPeerFile),
+            "unpair retained a persisted or forensic peer snapshot");
+    require(std::filesystem::exists(removeGuardFile), "unpair did not leave a reconnect-suppression guard");
+    require(advertising.removePendingGuardActive(daemonStart, removeGuardFile),
+            "the remove guard was not recognized by inbound reconnect policy");
+    const auto restartedAdvertising = cli::AdvertisingState::makeInitial(false, removeGuardFile);
+    require(restartedAdvertising.removePendingGuardActive(cli::Clock::now(), removeGuardFile),
+            "a persisted remove guard was not recognized after daemon restart");
+    std::filesystem::remove_all(root);
+}
+
 }  // namespace
 
 int main() {
     try {
         testOptionParsing();
+        testSessionReadinessTransitions();
         testSetupDeviceSelectionAndIdentity();
         testSetupWorkflowWithoutHardware();
         testControlProtocolHelpers();
+        testNonblockingControlInput();
+        testClipboardAdvertisementCommitAndRequests();
+        testControlUnpairCancelsReconnectAndRemovesPeerSnapshots();
     } catch (const std::exception& exception) {
         std::cerr << "CLI behavior test failed: " << exception.what() << "\n";
         return 1;

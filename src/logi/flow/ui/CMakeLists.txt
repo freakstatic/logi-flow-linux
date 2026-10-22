@@ -47,6 +47,10 @@ if(LOGI_FLOW_LOG_LEVEL)
     )
 endif()
 
+if(NOT BUILD_TESTING)
+    return()
+endif()
+
 add_executable(logi-flow-ui-clipboard-tests
     ${PROJECT_SOURCE_DIR}/tests/UiClipboardUtilsTest.cpp
     ClipboardUtils.cpp

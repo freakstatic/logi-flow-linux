@@ -330,9 +330,10 @@ DeviceCommandResult handleDeviceSettingsCommand(const Args& rawArgs,
 
         std::string hidMessage;
         std::optional<int> flowChannel;
-        if (role == DeviceRole::Mouse) {
-            flowChannel = inferFlowChannelFromHidDevice(device->path, 1000, &validationErrors, &hidMessage);
-            if (!flowChannel.has_value()) {
+        {
+            flowChannel = inferFlowChannelFromHidDevice(device->path, role == DeviceRole::Mouse ? 1000 : 250,
+                                                         &validationErrors, &hidMessage);
+            if (role == DeviceRole::Mouse && !flowChannel.has_value()) {
                 return {.reply = Bytes("error failed to infer Flow channel from " + device->path + ": " + hidMessage +
                                        "\n")};
             }

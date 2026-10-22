@@ -9,6 +9,9 @@ namespace logi::flow::cli {
 
 struct PersistedPeerState {
     bool valid = false;
+    // A valid address/channel can be used to finish a saved-peer handshake,
+    // but it is not a paired peer until Settings confirms both rows.
+    bool confirmed = true;
     std::string peerAddress;
     std::string peerHostName;
     std::string localHostName;
@@ -25,6 +28,10 @@ struct PersistedPeersState {
 
 [[nodiscard]] std::string defaultPeerStateFilePath();
 [[nodiscard]] PersistedPeersState loadPeerStates(const std::string& path);
+// Single-writer snapshot replacement: write/fsync/close a private sibling file,
+// then rename atomically. A failure preserves the previous destination. This
+// does not make multiple snapshots one transaction or guarantee directory
+// durability across power loss.
 [[nodiscard]] bool savePeerStates(const std::string& path, const PersistedPeersState& state);
 [[nodiscard]] PersistedPeerState loadPeerState(const std::string& path);
 [[nodiscard]] bool savePeerState(const std::string& path, const PersistedPeerState& state);

@@ -1,13 +1,11 @@
 #include "logi/flow/lib/FlowProtocol.hpp"
 #include "logi/flow/lib/ClipboardInflate.hpp"
 #include "logi/flow/lib/PlaintextPacket.hpp"
+#include "fixtures/SettingsCounterEvidence.hpp"
 
-#include <filesystem>
-#include <fstream>
 #include <iostream>
-#include <map>
 #include <optional>
-#include <regex>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -17,14 +15,6 @@ namespace {
 namespace flow = logi::flow::lib;
 using flow::Bytes;
 using flow::Frame;
-
-struct SummaryEntry {
-    int frame = 0;
-    int plaintextLength = 0;
-    int packetOffset = -1;
-    std::string packetClass;
-    std::filesystem::path plaintextPath;
-};
 
 struct ExpectedSettingsRow {
     bool isCompact = false;
@@ -39,91 +29,80 @@ struct ScopedConfiguredDeviceIdentity {
     ~ScopedConfiguredDeviceIdentity() { flow::clearConfiguredDeviceIdentity(); }
 };
 
-std::string readFileText(const std::filesystem::path& path) {
-    std::ifstream in(path);
-    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-}
-
-Bytes readFileBytes(const std::filesystem::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-}
-
-std::optional<std::string> stringField(std::string_view object, std::string_view name) {
-    const std::regex pattern("\"" + std::string(name) + "\"\\s*:\\s*\"([^\"]*)\"");
-    std::match_results<std::string_view::const_iterator> match;
-    if (!std::regex_search(object.begin(), object.end(), match, pattern))
-        return std::nullopt;
-    return std::string(match[1].first, match[1].second);
-}
-
-std::optional<int> intField(std::string_view object, std::string_view name) {
-    const std::regex pattern("\"" + std::string(name) + "\"\\s*:\\s*(-?\\d+)");
-    std::match_results<std::string_view::const_iterator> match;
-    if (!std::regex_search(object.begin(), object.end(), match, pattern))
-        return std::nullopt;
-    return std::stoi(std::string(match[1].first, match[1].second));
-}
-
-bool boolField(std::string_view object, std::string_view name) {
-    const std::regex pattern("\"" + std::string(name) + "\"\\s*:\\s*true");
-    return std::regex_search(object.begin(), object.end(), pattern);
-}
-
-std::filesystem::path normalizedRelativePath(std::string value) {
-    for (char& c : value) {
-        if (c == '\\')
-            c = '/';
-    }
-    return std::filesystem::path(value);
-}
-
-std::filesystem::path resolveExtractedRoot() {
-    namespace fs = std::filesystem;
-    const fs::path configuredRoot = LOGI_EXTRACTED_ROOT;
-    for (const fs::path& candidate : {configuredRoot, configuredRoot / "ReverseEngineering"}) {
-        if (fs::exists(candidate / "decrypted/flow172_to_27_actions_20260525_1631/summary.json"))
-            return candidate;
-    }
-    return configuredRoot;
-}
-
-std::vector<SummaryEntry> loadSummary(const std::filesystem::path& summaryPath) {
-    const std::string summary = readFileText(summaryPath);
-    std::vector<SummaryEntry> entries;
-
-    std::size_t cursor = 0;
-    while ((cursor = summary.find('{', cursor)) != std::string::npos) {
-        const auto end = summary.find("\n  }", cursor);
-        if (end == std::string::npos)
-            break;
-        const std::string_view object(summary.data() + cursor, end - cursor + 4);
-        cursor = end + 4;
-
-        if (!boolField(object, "decrypted"))
-            continue;
-
-        auto frame = intField(object, "frame");
-        auto plaintextLength = intField(object, "plaintextLength");
-        auto packetOffset = intField(object, "packetOffset");
-        auto packetClass = stringField(object, "packetClass");
-        auto plaintextPath = stringField(object, "plaintextPath");
-        if (!frame || !plaintextLength || !packetOffset || !packetClass || !plaintextPath)
-            continue;
-
-        entries.push_back(SummaryEntry{.frame = *frame,
-                                       .plaintextLength = *plaintextLength,
-                                       .packetOffset = *packetOffset,
-                                       .packetClass = *packetClass,
-                                       .plaintextPath = normalizedRelativePath(*plaintextPath)});
-    }
-
-    return entries;
-}
-
 void require(bool condition, const std::string& message) {
     if (!condition)
         throw std::runtime_error(message);
+}
+
+void writeBe16(Bytes& bytes, std::size_t offset, std::uint16_t value) {
+    bytes[offset] = static_cast<char>((value >> 8) & 0xff);
+    bytes[offset + 1] = static_cast<char>(value & 0xff);
+}
+
+void writeBe32(Bytes& bytes, std::size_t offset, std::uint32_t value) {
+    bytes[offset] = static_cast<char>((value >> 24) & 0xff);
+    bytes[offset + 1] = static_cast<char>((value >> 16) & 0xff);
+    bytes[offset + 2] = static_cast<char>((value >> 8) & 0xff);
+    bytes[offset + 3] = static_cast<char>(value & 0xff);
+}
+
+Bytes makeSyntheticMarconiFrame(std::uint32_t framePayloadLength, std::uint16_t ivLength,
+                                std::uint32_t ciphertextLength, std::uint16_t macLength) {
+    constexpr std::size_t kFrameHeaderSize = 36;  // 32-byte keyId + 4-byte payload length
+    Bytes payload(kFrameHeaderSize + framePayloadLength, '\0');
+    writeBe32(payload, 32, framePayloadLength);
+    writeBe16(payload, kFrameHeaderSize, ivLength);
+    writeBe32(payload, kFrameHeaderSize + 2, ciphertextLength);
+    writeBe16(payload, kFrameHeaderSize + 6, macLength);
+    return payload;
+}
+
+void testMarconiFrameRejectsInvalidLengths() {
+    std::string error;
+    Frame frame;
+    const Bytes valid = makeSyntheticMarconiFrame(37, flow::kAesGcmNonceBytes, 1, flow::kAesGcmTagBytes);
+    require(flow::parseMarconiFrame(valid, &frame, &error), "valid synthetic Marconi frame was rejected: " + error);
+    require(frame.nonce.size() == flow::kAesGcmNonceBytes && frame.ciphertext.size() == 1 &&
+                frame.tag.size() == flow::kAesGcmTagBytes,
+            "valid synthetic Marconi frame lengths were not preserved");
+
+    Frame directDecryptFrame = frame;
+    directDecryptFrame.macLength = 1;
+    directDecryptFrame.tag.resize(1);
+    Bytes plaintext;
+    require(!flow::decryptAesGcm(directDecryptFrame, Bytes(32, '\0'), &plaintext, &error),
+            "decryptAesGcm accepted a non-protocol tag length");
+
+    const Bytes shortNonce = makeSyntheticMarconiFrame(36, flow::kAesGcmNonceBytes - 1, 1, flow::kAesGcmTagBytes);
+    require(!flow::parseMarconiFrame(shortNonce, &frame, &error), "short AES-GCM nonce was accepted");
+
+    const Bytes shortTag = makeSyntheticMarconiFrame(22, flow::kAesGcmNonceBytes, 1, 1);
+    require(!flow::parseMarconiFrame(shortTag, &frame, &error), "short AES-GCM tag was accepted");
+
+    // The field lengths sum to 2^32 + 27, which wraps to 27 in the upstream
+    // CiphertextHeader::GetTotalLength() implementation. The actual frame has
+    // only 27 content bytes after its CiphertextHeader.
+    const Bytes overflowingLength = makeSyntheticMarconiFrame(35, flow::kAesGcmNonceBytes, 0xffffffffu,
+                                                                flow::kAesGcmTagBytes);
+    require(!flow::parseMarconiFrame(overflowingLength, &frame, &error),
+            "overflowing AES-GCM ciphertext length was accepted");
+}
+
+void testStreamFrameBoundaries() {
+    std::string error;
+    const Bytes frame = flow::makeHeartbeatFrame(0, 7, Bytes(32, 'I'), Bytes(32, 'K'), &error);
+    require(!frame.empty(), "stream test frame build failed: " + error);
+    for (std::size_t split = 0; split < frame.size(); ++split) {
+        Bytes pending = frame.substr(0, split);
+        Bytes extracted;
+        require(!flow::takeOneFrame(&pending, &extracted), "partial stream frame was accepted");
+        require(pending == frame.substr(0, split), "partial stream frame was consumed");
+        pending += frame.substr(split) + frame + frame.substr(0, 17);
+        require(flow::takeOneFrame(&pending, &extracted) && extracted == frame, "first coalesced frame changed");
+        require(flow::takeOneFrame(&pending, &extracted) && extracted == frame, "second coalesced frame changed");
+        require(!flow::takeOneFrame(&pending, &extracted) && pending == frame.substr(0, 17),
+                "trailing incomplete frame was lost");
+    }
 }
 
 void requireSettingsRow(const flow::SettingsRow& row, const ExpectedSettingsRow& expected, const std::string& label) {
@@ -307,8 +286,8 @@ void testClipboardFrameRoundTrips() {
 
 void testFileClipboardPayloadRoundTrips() {
     flow::FileDescriptor descriptor;
-    descriptor.flags = 0;
-    descriptor.hasEntry = 1;
+    descriptor.fileSystem = flow::FileDescriptor::Windows;
+    descriptor.entryType = flow::FileDescriptor::File;
     descriptor.fileName = "report final.txt";
     descriptor.filePath = "/tmp/report final.txt";
     descriptor.fileSize = 13;
@@ -332,7 +311,7 @@ void testFileClipboardPayloadRoundTrips() {
     auto getData = flow::parseGetFileDataPayloadResult(getDataPacket.value().payload);
     require(static_cast<bool>(getData), "GetFileDataPacket payload did not parse");
     require(getData.value().filePath == descriptor.filePath, "GetFileDataPacket path mismatch");
-    require(getData.value().offset == 0 && getData.value().totalSize == descriptor.fileSize,
+    require(getData.value().offset == 0 && getData.value().requestedCount == descriptor.fileSize,
             "GetFileDataPacket range mismatch");
 
     const Bytes content = "hello file data";
@@ -353,7 +332,7 @@ void testFileClipboardPayloadRoundTrips() {
     require(static_cast<bool>(chunkPacket), "chunked FileDataPacket body did not parse");
     const auto chunk = flow::parseFileDataPayloadResult(chunkPacket.value().payload);
     require(static_cast<bool>(chunk), "chunked FileDataPacket payload did not parse");
-    require(chunk.value().offset == chunkOffset && chunk.value().totalSize == content.size(),
+    require(chunk.value().offset == chunkOffset && chunk.value().requestedCount == chunkData.size(),
             "chunked FileDataPacket range mismatch");
     require(chunk.value().data == chunkData, "chunked FileDataPacket data mismatch");
 
@@ -421,9 +400,9 @@ void testSettingsPacketPreservesExplicitKeyboardChannels() {
 
     const auto& localRow = rows[0];
     require(localRow.hostName == "desktop-pc", "SettingsPacket local host mismatch");
-    require(localRow.isCompact, "SettingsPacket local row should be compact");
+    require(!localRow.isCompact, "SettingsPacket local row must include channel fields");
     require(localRow.channel == 0, "SettingsPacket local channel mismatch");
-    require(localRow.keyboardChannel == 0, "SettingsPacket local keyboard channel mismatch");
+    require(localRow.keyboardChannel == 1, "SettingsPacket local keyboard channel mismatch");
 
     const auto& gapRow = rows[1];
     require(gapRow.hostName.empty(), "SettingsPacket gap row host mismatch");
@@ -443,19 +422,47 @@ void testSettingsPacketDefaultsLocalKeyboardChannelForPeerZero() {
     require(static_cast<bool>(packet), "default SettingsPacket body did not parse");
 
     const std::string payloadHex = flow::bytesToHex(packet.value().payload);
-    require(payloadHex.find("0100010100010006b35b42c457360000000000000000") != std::string::npos,
+    require(payloadHex.find("0100010100010006b35b42c457360000000000000001") != std::string::npos,
             "default SettingsPacket state blob did not encode local keyboard channel");
 
     const auto rows = flow::parseSettingsRows(packet.value().payload);
     require(rows.size() == 3, "default SettingsPacket rows count mismatch");
-    require(rows[0].isCompact, "default SettingsPacket local row should be compact");
+    require(!rows[0].isCompact, "default SettingsPacket local row should be full");
     require(rows[0].channel == 0, "default SettingsPacket local channel mismatch");
-    require(rows[0].keyboardChannel == 0, "default SettingsPacket local keyboard channel mismatch");
+    require(rows[0].keyboardChannel == 1, "default SettingsPacket local keyboard channel mismatch");
     require(rows[1].hostName.empty(), "default SettingsPacket gap row host mismatch");
     require(rows[1].channel == 1, "default SettingsPacket gap row channel mismatch");
     require(rows[1].keyboardChannel == 0xffffffffu, "default SettingsPacket gap row keyboard channel mismatch");
     require(rows[2].channel == 2, "default SettingsPacket peer channel mismatch");
     require(rows[2].keyboardChannel == 2, "default SettingsPacket peer keyboard channel mismatch");
+}
+
+void testRemoveFromFlowSettingsPacketIsRecognized() {
+    constexpr const char* marker = "--remove-from-flow";
+    constexpr std::uint32_t removalCounter = 15992;
+    const Bytes body = flow::makeRemoveFromFlowSettingsBody(0, 1, removalCounter);
+    const auto packet = flow::parseFarsPacketResult(body);
+    require(static_cast<bool>(packet), "remove-from-flow SettingsPacket body did not parse");
+    require(packet.value().klass == "SettingsPacket", "remove-from-flow packet class mismatch");
+    require(flow::settingsCounterFromPayload(packet.value().payload, 0) == removalCounter,
+            "remove-from-flow SettingsPacket counter mismatch");
+
+    const auto rows = flow::parseSettingsRows(packet.value().payload);
+    require(rows.size() == 3, "remove-from-flow SettingsPacket should preserve all three captured slots");
+    require(!rows[0].isCompact && rows[0].channel == 0 && rows[0].keyboardChannel == 0xffffffffu,
+            "remove-from-flow full channel-0 row shape mismatch");
+    require(rows[0].hostName == marker, "remove-from-flow compact local marker mismatch");
+    require(!rows[1].isCompact && rows[1].channel == 1 &&
+                rows[1].keyboardChannel == flow::unsetSettingsKeyboardChannel(),
+            "remove-from-flow channel-1 row shape mismatch");
+    require(rows[1].hostName == marker, "remove-from-flow peer marker mismatch");
+    require(!rows[2].isCompact && rows[2].channel == 2 &&
+                rows[2].keyboardChannel == flow::unsetSettingsKeyboardChannel() && rows[2].hostName.empty(),
+            "remove-from-flow trailing empty slot shape mismatch");
+
+    const auto plan = flow::analyzeSettingsReplyPlan(rows, "desktop-pc", 0, "DESKTOP-BHSEAP9", 1);
+    require(plan.action == flow::SettingsReplyPlan::Action::RemoveFromFlow,
+            "remove-from-flow SettingsPacket was not classified as peer removal");
 }
 
 void testPlaceholderSettingsPacketParsesCompactAndFullRows() {
@@ -472,9 +479,9 @@ void testPlaceholderSettingsPacketParsesCompactAndFullRows() {
     const auto rows = flow::parseSettingsRows(payload);
     require(rows.size() == 3, "placeholder SettingsPacket rows count mismatch");
 
-    require(rows[0].isCompact, "placeholder SettingsPacket local row should be compact");
+    require(!rows[0].isCompact, "placeholder SettingsPacket local row should be full");
     require(rows[0].channel == 0, "placeholder SettingsPacket compact row channel mismatch");
-    require(rows[0].keyboardChannel == 0, "placeholder SettingsPacket compact row keyboard mismatch");
+    require(rows[0].keyboardChannel == 0xffffffffu, "placeholder SettingsPacket first row keyboard mismatch");
     require(rows[0].hostName == "desktop-pc", "placeholder SettingsPacket compact row host mismatch");
 
     require(!rows[1].isCompact, "placeholder SettingsPacket middle row should be full");
@@ -494,6 +501,136 @@ void testPlaceholderSettingsPacketParsesCompactAndFullRows() {
     require(plan.localKeyboardChannel.value() == 1, "placeholder SettingsPacket reply local keyboard mismatch");
     require(plan.peerChannel.value() == 2, "placeholder SettingsPacket reply peer channel mismatch");
     require(plan.peerKeyboardChannel.value() == 2, "placeholder SettingsPacket reply peer keyboard mismatch");
+}
+
+void testSettingsReplyAcceptsVacantThirdFlowSlot() {
+    const std::vector<flow::SettingsRow> observedRows{
+        {.isCompact = false, .channel = 0, .keyboardChannel = 0xffffffffu, .hostName = "desktop-pc", .enabled = 1},
+        {.isCompact = false, .channel = 1, .keyboardChannel = 0xffffffffu,
+         .hostName = "DESKTOP-BHSEAP9", .enabled = 1},
+        {.isCompact = false, .channel = 2, .keyboardChannel = 0xffffffffu, .hostName = "", .enabled = 1},
+    };
+    // Row topology observed from Windows on 2026-10-18, not a captured payload.
+    const auto body = flow::makeSettingsBodyFromTemplateRows(
+        observedRows, "desktop-pc", 0, 0xffffffffu, "DESKTOP-BHSEAP9", 1, 0xffffffffu, 15999, true, true);
+    const auto packet = flow::parseFarsPacketResult(body);
+    require(static_cast<bool>(packet), "vacant-slot Settings body did not parse");
+    const auto rows = flow::parseSettingsRows(packet.value().payload);
+    require(rows.size() == observedRows.size(), "vacant-slot Settings row count changed");
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const auto& expected = observedRows[i];
+        requireSettingsRow(rows[i],
+                           {.isCompact = expected.isCompact, .channel = expected.channel,
+                            .keyboardChannel = expected.keyboardChannel, .hostName = expected.hostName,
+                            .enabled = expected.enabled},
+                           "vacant-slot Settings row " + std::to_string(i));
+    }
+    const auto plan = flow::analyzeSettingsReplyPlan(rows, "desktop-pc", 0, "DESKTOP-BHSEAP9", 1);
+    require(plan.action == flow::SettingsReplyPlan::Action::Reply && plan.peerRowConfirmed &&
+                !plan.duplicateLocalRows,
+            "vacant third Flow slot blocked the two occupied peer rows");
+    require(plan.localChannel.value() == 0 && plan.peerChannel.value() == 1,
+            "vacant-slot reply changed occupied Flow channels");
+    require(plan.localKeyboardChannel.value() == 1 && plan.peerKeyboardChannel.value() == 1,
+            "vacant-slot reply changed existing keyboard channel conversion");
+
+    auto requireIncomplete = [&](const std::vector<flow::SettingsRow>& incomplete, const std::string& label) {
+        const auto rejected = flow::analyzeSettingsReplyPlan(incomplete, "desktop-pc", 0, "DESKTOP-BHSEAP9", 1);
+        require(rejected.action == flow::SettingsReplyPlan::Action::Defer, label + " should remain incomplete");
+    };
+    auto incomplete = rows;
+    incomplete[0].hostName = "";
+    requireIncomplete(incomplete, "missing local host");
+    incomplete = rows;
+    incomplete[1].hostName = "";
+    requireIncomplete(incomplete, "missing peer host");
+    incomplete = rows;
+    incomplete[1].channel = 2;
+    requireIncomplete(incomplete, "peer in the wrong channel");
+    incomplete = rows;
+    incomplete[1].hostName = "unexpected-host";
+    requireIncomplete(incomplete, "wrong peer host");
+    incomplete = rows;
+    incomplete[2].channel = 1;
+    requireIncomplete(incomplete, "blank slot overlapping the peer");
+    incomplete = rows;
+    incomplete[2].channel = 0xffffffffu;
+    requireIncomplete(incomplete, "unset blank slot channel");
+    incomplete = rows;
+    incomplete[2].channel = 3;
+    requireIncomplete(incomplete, "blank slot outside the three Flow channels");
+    incomplete = rows;
+    incomplete[2].keyboardChannel = 2;
+    requireIncomplete(incomplete, "blank slot with an assigned keyboard");
+    incomplete = rows;
+    incomplete[1].hostName = "--remove";
+    requireIncomplete(incomplete, "partial removal marker");
+    incomplete = rows;
+    incomplete.push_back(rows[0]);
+    requireIncomplete(incomplete, "duplicate local row with a blank slot");
+}
+
+void testObservedSettingsCounterExchanges() {
+    auto decode = [](const auto& packets) {
+        std::vector<std::vector<flow::SettingsRow>> result;
+        for (const auto& packet : packets) {
+            bool ok = false;
+            const auto payload = flow::hexToBytes(packet.payloadHex, &ok);
+            require(ok, "Settings counter evidence hex failed");
+            require(flow::settingsCounterFromPayload(payload, 0) == packet.counter &&
+                        flow::readU32BeAt(payload, 8) == packet.channel,
+                    "Settings counter evidence header mismatch");
+            result.push_back(flow::parseSettingsRows(payload));
+        }
+        return result;
+    };
+    const auto corrected = decode(settings_evidence::reconciliation);
+    for (const auto& rows : corrected)
+        require(rows.size() == 3 && rows[0].channel == 0 && rows[0].hostName.empty() &&
+                    rows[1].channel == 1 && rows[2].channel == 2 &&
+                    rows[1].hostName == "DESKTOP-BHSEAP9" && rows[2].hostName == "dinm1H85271XBC",
+                "Settings correction evidence topology changed");
+    require(corrected[0][1].keyboardChannel == 1 && corrected[0][2].keyboardChannel == 0xffffffffu &&
+                corrected[1][1].keyboardChannel == 0xffffffffu && corrected[1][2].keyboardChannel == 2,
+            "initial same-counter Settings replies lost their asymmetric keyboard rows");
+    for (std::size_t i = 2; i < corrected.size(); ++i)
+        require(corrected[i][1].keyboardChannel == 1 && corrected[i][2].keyboardChannel == 2,
+                "corrected Settings follow-up did not converge occupied rows");
+    const auto& observed = settings_evidence::reconciliation;
+    require(observed[0].counter == observed[1].counter && observed[2].counter == observed[3].counter &&
+                observed[2].counter == observed[0].counter + 1,
+            "observed 1017/1017/1018/1018 sequence changed");
+
+    const auto incremented = decode(settings_evidence::increment);
+    for (const auto& rows : incremented)
+        require(rows.size() == 3 && !rows[0].isCompact && rows[0].channel == 0 &&
+                    rows[0].hostName == "DESKTOP-6JKCGN0" && rows[1].channel == 1 &&
+                    rows[1].hostName == "DESKTOP-BHSEAP9" && rows[2].hostName.empty(),
+                "incrementing Settings exchange lost its vacant third slot");
+    require(incremented[0][1].keyboardChannel == 0xffffffffu && incremented[1][1].keyboardChannel == 1 &&
+                settings_evidence::increment[1].counter == settings_evidence::increment[0].counter + 1,
+            "observed 15706/15707 response and keyboard correction changed");
+
+    const auto nonAdjacent = decode(settings_evidence::nonAdjacent);
+    require(nonAdjacent[0].size() == 3 && nonAdjacent[1].size() == 3,
+            "nonadjacent-counter evidence rows missing");
+    for (std::size_t i = 0; i < nonAdjacent[0].size(); ++i) {
+        const auto& a = nonAdjacent[0][i];
+        const auto& b = nonAdjacent[1][i];
+        require(a.isCompact == b.isCompact && a.channel == b.channel && a.keyboardChannel == b.keyboardChannel &&
+                    a.hostName == b.hostName && a.enabled == b.enabled,
+                "nonadjacent-counter evidence topology differs between request and response");
+    }
+    require(settings_evidence::nonAdjacent[1].counter != settings_evidence::nonAdjacent[0].counter &&
+                settings_evidence::nonAdjacent[1].counter != settings_evidence::nonAdjacent[0].counter + 1,
+            "observed Windows response was incorrectly reduced to an echo/+1 rule");
+    const auto lower = flow::hexToBytes(settings_evidence::nonAdjacent[0].payloadHex);
+    const auto higher = flow::hexToBytes(settings_evidence::nonAdjacent[1].payloadHex);
+    require(lower.size() == higher.size(), "nonadjacent-counter payload sizes differ");
+    for (std::size_t i = 0; i < lower.size(); ++i) {
+        if (i < 8 || i >= 16)
+            require(lower[i] == higher[i], "nonadjacent-counter payload differs beyond sender channel/counter");
+    }
 }
 
 void testX25519RejectsSmallOrderSharedSecret() {
@@ -547,7 +684,7 @@ void testTemplateReplyPreservesChannelZeroTopology() {
     require(static_cast<bool>(packet), "channel-zero template SettingsPacket body did not parse");
     const auto replyRows = flow::parseSettingsRows(packet.value().payload);
     require(replyRows.size() == 3, "channel-zero template reply rows count mismatch");
-    require(replyRows[0].isCompact && replyRows[0].hostName == "desktop-pc",
+    require(!replyRows[0].isCompact && replyRows[0].keyboardChannel == 1 && replyRows[0].hostName == "desktop-pc",
             "channel-zero template compact local row mismatch");
     require(replyRows[1].channel == 1 && replyRows[1].hostName.empty() && replyRows[1].keyboardChannel == 0xffffffffu,
             "channel-zero template gap row mismatch");
@@ -580,7 +717,7 @@ void testTemplateReplyPreservesNoKeyboardPlaceholder() {
 
     const auto replyRows = flow::parseSettingsRows(packet.value().payload);
     require(replyRows.size() == 3, "no-keyboard template reply rows count mismatch");
-    require(replyRows[0].isCompact && replyRows[0].hostName == "desktop-pc",
+    require(!replyRows[0].isCompact && replyRows[0].keyboardChannel == 0xffffffffu && replyRows[0].hostName == "desktop-pc",
             "no-keyboard template compact local row mismatch");
     require(replyRows[1].channel == 1 && replyRows[1].hostName.empty() && replyRows[1].keyboardChannel == 0xffffffffu,
             "no-keyboard template gap row mismatch");
@@ -608,7 +745,7 @@ void testTemplateReplyPreservesChannelOneTopology() {
     require(static_cast<bool>(packet), "channel-one template SettingsPacket body did not parse");
     const auto replyRows = flow::parseSettingsRows(packet.value().payload);
     require(replyRows.size() == 3, "channel-one template reply rows count mismatch");
-    require(replyRows[0].isCompact && replyRows[0].hostName == "DESKTOP-6JKCGN0",
+    require(!replyRows[0].isCompact && replyRows[0].hostName == "DESKTOP-6JKCGN0",
             "channel-one template compact peer0 row mismatch");
     require(
         replyRows[1].channel == 1 && replyRows[1].hostName == "DESKTOP-BHSEAP9" && replyRows[1].keyboardChannel == 1,
@@ -646,7 +783,7 @@ void testSettledChannelZeroPairingFixture() {
     require(replyRows.size() == 3, "settled channel-zero reply rows count mismatch");
     requireSettingsRow(
         replyRows[0],
-        {.isCompact = true, .channel = 0, .keyboardChannel = 0, .hostName = "DESKTOP-6JKCGN0", .enabled = 1},
+        {.isCompact = false, .channel = 0, .keyboardChannel = 1, .hostName = "DESKTOP-6JKCGN0", .enabled = 1},
         "settled channel-zero local row");
     requireSettingsRow(replyRows[1],
                        {.isCompact = false, .channel = 1, .keyboardChannel = 0xffffffffu, .hostName = "", .enabled = 1},
@@ -681,8 +818,9 @@ void testMixedChannelZeroPlaceholderPeerFixture() {
 }
 
 void testTemplateReplyPreservesChannelTwoTopology() {
+    // Preserve the existing one-based channel namespace, but not the old,
+    // invalid four-row construction. Native version 1 always has three rows.
     const std::vector<flow::SettingsRow> templateRows{
-        {.isCompact = true, .channel = 0, .keyboardChannel = 0, .hostName = "DESKTOP-6JKCGN0", .enabled = 1},
         {.isCompact = false, .channel = 1, .keyboardChannel = 0xffffffffu, .hostName = "", .enabled = 1},
         {.isCompact = false, .channel = 2, .keyboardChannel = 2, .hostName = "desktop-pc", .enabled = 1},
         {.isCompact = false, .channel = 3, .keyboardChannel = 0xffffffffu, .hostName = "dinm1H85271XBC", .enabled = 1},
@@ -693,19 +831,15 @@ void testTemplateReplyPreservesChannelTwoTopology() {
     const auto packet = flow::parseFarsPacketResult(body);
     require(static_cast<bool>(packet), "channel-two template SettingsPacket body did not parse");
     const auto replyRows = flow::parseSettingsRows(packet.value().payload);
-    require(replyRows.size() == 4, "channel-two template reply rows count mismatch");
-    requireSettingsRow(
-        replyRows[0],
-        {.isCompact = true, .channel = 0, .keyboardChannel = 0, .hostName = "DESKTOP-6JKCGN0", .enabled = 1},
-        "channel-two template compact row");
-    requireSettingsRow(replyRows[1],
+    require(replyRows.size() == 3, "channel-two template reply rows count mismatch");
+    requireSettingsRow(replyRows[0],
                        {.isCompact = false, .channel = 1, .keyboardChannel = 0xffffffffu, .hostName = "", .enabled = 1},
                        "channel-two template gap row");
-    requireSettingsRow(replyRows[2],
+    requireSettingsRow(replyRows[1],
                        {.isCompact = false, .channel = 2, .keyboardChannel = 2, .hostName = "desktop-pc", .enabled = 1},
                        "channel-two template local row");
     requireSettingsRow(
-        replyRows[3],
+        replyRows[2],
         {.isCompact = false, .channel = 3, .keyboardChannel = 0xffffffffu, .hostName = "dinm1H85271XBC", .enabled = 1},
         "channel-two template peer row");
 }
@@ -713,12 +847,14 @@ void testTemplateReplyPreservesChannelTwoTopology() {
 }  // namespace
 
 int main() {
-    namespace fs = std::filesystem;
+    flow::setConfiguredKeyboardIdentity(flow::hexToBytes("0006b35b42c45736")); // Explicit historical fixture.
     bool defaultIdentityOk = false;
     const Bytes defaultIdentity = flow::hexToBytes("0006b0234c477493", &defaultIdentityOk);
     require(defaultIdentityOk, "default identity decode failed");
     ScopedConfiguredDeviceIdentity configuredIdentity(defaultIdentity);
 
+    testMarconiFrameRejectsInvalidLengths();
+    testStreamFrameBoundaries();
     testDeviceIdentityFromUniqAndOverride();
     testClipboardPayloadRoundTrips();
     testClipboardFrameRoundTrips();
@@ -726,7 +862,10 @@ int main() {
     testDeviceDataInnerFrameRoundTrip();
     testSettingsPacketPreservesExplicitKeyboardChannels();
     testSettingsPacketDefaultsLocalKeyboardChannelForPeerZero();
+    testRemoveFromFlowSettingsPacketIsRecognized();
     testPlaceholderSettingsPacketParsesCompactAndFullRows();
+    testSettingsReplyAcceptsVacantThirdFlowSlot();
+    testObservedSettingsCounterExchanges();
     testX25519RejectsSmallOrderSharedSecret();
     testDiscoveryDatagramParsesObservation();
     testTemplateReplyPreservesChannelZeroTopology();
@@ -735,87 +874,6 @@ int main() {
     testSettledChannelZeroPairingFixture();
     testMixedChannelZeroPlaceholderPeerFixture();
     testTemplateReplyPreservesChannelTwoTopology();
-
-    const fs::path extractedRoot = resolveExtractedRoot();
-    const fs::path summaryPath = extractedRoot / "decrypted/flow172_to_27_actions_20260525_1631/summary.json";
-    require(fs::exists(summaryPath), "missing extracted packet summary: " + summaryPath.string());
-
-    const auto entries = loadSummary(summaryPath);
-    require(!entries.empty(), "summary did not contain decrypted plaintext entries");
-
-    std::map<std::string, int> classCounts;
-    std::map<std::string, int> globalInnerClassCounts;
-    int checked = 0;
-    for (const auto& entry : entries) {
-        const fs::path plaintextPath = extractedRoot / entry.plaintextPath;
-        require(fs::exists(plaintextPath), "missing plaintext fixture: " + plaintextPath.string());
-
-        const Bytes plaintext = readFileBytes(plaintextPath);
-        require(static_cast<int>(plaintext.size()) == entry.plaintextLength,
-                "plaintext length mismatch for frame " + std::to_string(entry.frame));
-        require(flow::plaintextPacketOffset(plaintext) == entry.packetOffset,
-                "packet offset mismatch for frame " + std::to_string(entry.frame));
-
-        const Bytes body = plaintext.substr(static_cast<std::size_t>(entry.packetOffset));
-        auto result = flow::parseFarsPacketResult(body);
-        require(static_cast<bool>(result), "parseFarsPacketResult failed for frame " + std::to_string(entry.frame));
-        require(result.value().klass == entry.packetClass,
-                "packet class mismatch for frame " + std::to_string(entry.frame));
-
-        std::string legacyClass;
-        Bytes legacyPayload;
-        require(flow::parseFarsPacket(body, &legacyClass, &legacyPayload),
-                "legacy parseFarsPacket failed for frame " + std::to_string(entry.frame));
-        require(legacyClass == result.value().klass && legacyPayload == result.value().payload,
-                "legacy parseFarsPacket wrapper diverged for frame " + std::to_string(entry.frame));
-
-        if (result.value().klass == "GlobalDataPacket") {
-            auto globalResult = flow::parseGlobalDataPayloadResult(result.value().payload);
-            require(static_cast<bool>(globalResult),
-                    "parseGlobalDataPayloadResult failed for frame " + std::to_string(entry.frame));
-
-            std::string legacyInnerClass;
-            Bytes legacyInnerPayload;
-            std::string legacyOwnerHost;
-            require(flow::parseGlobalDataPayload(result.value().payload, &legacyInnerClass, &legacyInnerPayload,
-                                                 &legacyOwnerHost),
-                    "legacy parseGlobalDataPayload failed for frame " + std::to_string(entry.frame));
-            require(legacyOwnerHost == globalResult.value().ownerHostName &&
-                        legacyInnerClass == globalResult.value().inner.klass &&
-                        legacyInnerPayload == globalResult.value().inner.payload,
-                    "legacy parseGlobalDataPayload wrapper diverged for frame " + std::to_string(entry.frame));
-            ++globalInnerClassCounts[globalResult.value().inner.klass];
-        }
-
-        ++classCounts[result.value().klass];
-        ++checked;
-    }
-
-    require(checked >= 20, "too few extracted packets checked");
-    require(classCounts["HeartbeatPacket"] > 0, "HeartbeatPacket fixture coverage missing");
-    require(classCounts["DeviceDataPacket"] > 0, "DeviceDataPacket fixture coverage missing");
-    require(classCounts["GlobalDataPacket"] > 0, "GlobalDataPacket fixture coverage missing");
-    require(globalInnerClassCounts["SetOwnerPacket"] > 0, "GlobalData SetOwnerPacket fixture coverage missing");
-
-    bool ok = false;
-    std::string error;
-    const Bytes keyId = flow::hexToBytes(flow::kBootstrapKeyIdHex, &ok, &error);
-    require(ok && keyId.size() == 32, "bootstrap key id fixture decode failed: " + error);
-    const Bytes key = flow::hexToBytes(flow::kBootstrapKeyHex, &ok, &error);
-    require(ok && key.size() == 32, "bootstrap key fixture decode failed: " + error);
-
-    const Bytes samplePlaintext = readFileBytes(extractedRoot / entries.front().plaintextPath);
-    const Bytes frameBytes = flow::buildMarconiFrame(keyId, key, samplePlaintext, &error);
-    require(!frameBytes.empty(), "buildMarconiFrame failed: " + error);
-
-    Frame frame;
-    require(flow::parseMarconiFrame(frameBytes, &frame, &error), "parseMarconiFrame failed: " + error);
-    require(frame.nonce.size() == flow::kAesGcmNonceBytes, "unexpected Marconi frame nonce length");
-    Bytes decrypted;
-    require(flow::decryptAesGcm(frame, key, &decrypted, &error), "decryptAesGcm failed: " + error);
-    require(decrypted == samplePlaintext, "Marconi frame round trip changed plaintext");
-
-    std::cout << "checked " << checked << " extracted plaintext packets across " << classCounts.size()
-              << " packet classes\n";
+    std::cout << "self-contained protocol tests passed\n";
     return 0;
 }

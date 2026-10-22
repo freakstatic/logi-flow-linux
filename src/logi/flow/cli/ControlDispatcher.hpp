@@ -52,16 +52,17 @@ struct ControlDispatcher {
     std::function<std::vector<logi::flow::cli::Peer>(int, bool)> scanFromDaemon;
     std::function<Bytes()> reloadDeviceSettings;
     std::function<DeviceCommandResult(const Args&)> handleDeviceSettings;
+    std::function<void(bool)> setFlowServiceEnabled{};
 
     // Main entry point.  The per-session args
-    // (isConnected, peerHostName, peerChannelKnown, peerChannel,
-    // sessionFrames, sessionKeyId, sendSwitch) stay as parameters
+    // (isConnected, sessionReadyForUnpair, peerHostName, peerChannelKnown,
+    // peerChannel, sessionFrames, sessionKeyId, sendSwitch) stay as parameters
     // because they vary between the two call sites
     // (processPreSessionControl vs. processControl) and don't belong
     // in the struct's long-lived state.
     //
     // Returns either a status/advertise/scan/etc. payload or one of:
-    //   "defer:unpair\n"     -> caller drops the session
+    //   "defer:unpair\n"     -> caller closes the session after sending peer removal
     //   "defer:disable\n"    -> caller sends a Settings disable frame
     //   "defer:enable\n"     -> caller sends a Settings enable frame
     //   "defer:peer-disable\n" -> caller sends a Settings disable frame
@@ -69,9 +70,11 @@ struct ControlDispatcher {
     //   "defer:clipboard\n"  -> caller sends a clipboard frame
     //   "defer:refresh-devices\n" -> caller reloads device settings and sends a Settings frame
     // The actual "send switch" work is delegated to `sendSwitch`.
-    Bytes handleServerControl(const logi::flow::cli::Args& tokens, bool isConnected, const std::string& peerHostName,
-                              bool peerChannelKnown, std::uint32_t peerChannel, int sessionFrames,
-                              const Bytes& sessionKeyId, const std::function<Bytes()>& sendSwitch);
+    Bytes handleServerControl(const logi::flow::cli::Args& tokens, bool isConnected, bool sessionReadyForUnpair,
+                              const std::string& peerHostName, bool peerChannelKnown, std::uint32_t peerChannel,
+                              int sessionFrames,
+                              const Bytes& sessionKeyId, const std::function<Bytes()>& sendSwitch,
+                              const std::function<bool(std::string*)>& sendUnpair);
 };
 
 }  // namespace logi::flow::cli

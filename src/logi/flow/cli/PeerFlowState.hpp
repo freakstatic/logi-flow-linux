@@ -2,6 +2,7 @@
 #pragma once
 
 #include "logi/flow/lib/MarconiCrypto.hpp"  // Bytes
+#include "logi/flow/cli/FlowOwnership.hpp"
 
 #include <cstdint>
 #include <iosfwd>
@@ -18,6 +19,7 @@ using logi::flow::lib::Bytes;
 // log) and the outbound handshake (per-InitiateFlow log + per-SetCurrentHost
 // ack).
 struct PeerFlowState {
+    FlowOwnership ownership;
     // --- latest peer InitiateFlow ---
     std::uint32_t direction = 0;  // 0 = forward, 1 = reverse (Logitech convention)
     float position = 0.0f;        // 0.0..1.0

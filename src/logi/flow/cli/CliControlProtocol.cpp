@@ -59,9 +59,12 @@ bool decodeControlHex(const std::string& hex, Bytes* data) {
 
 std::string formatHumanStatus(const Bytes& response) {
     const auto fields = parseControlFields(response);
+    const bool connected = controlFlag(fields, "connected");
+    const bool hasReady = fields.find("ready") != fields.end();
+    const bool ready = hasReady ? controlFlag(fields, "ready") : connected;
     std::ostringstream out;
     out << "Daemon: running\n"
-        << "Flow: " << (controlFlag(fields, "connected") ? "connected" : "waiting for peer") << "\n"
+        << "Flow: " << (!connected ? "waiting for peer" : (ready ? "connected" : "handshaking")) << "\n"
         << "Pairing: " << (controlFlag(fields, "paired") ? "paired" : "not paired") << "\n";
 
     const std::string peer = controlField(fields, "peer", "");

@@ -1,6 +1,7 @@
 #include "logi/flow/cli/CliClipboard.hpp"
 
 #include "logi/flow/cli/CliCommon.hpp"
+#include "logi/flow/cli/ClipboardSourceIdentity.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
 
 #include <fcntl.h>
@@ -8,6 +9,8 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <algorithm>
+#include <set>
 
 namespace logi::flow::cli {
 
@@ -23,10 +26,14 @@ using logi::flow::lib::randomBytes;
 
 namespace {
 
-std::string makeClipboardToken() {
-    std::string error;
-    const Bytes tokenBytes = randomBytes(16, &error);
-    return tokenBytes.size() == 16 ? bytesToHex(tokenBytes) : std::string(32, '0');
+std::string makeClipboardToken(std::string* error) {
+    const Bytes tokenBytes = randomBytes(16, error);
+    if (tokenBytes.size() != 16) {
+        if (error && error->empty())
+            *error = "random generator returned an invalid token length";
+        return {};
+    }
+    return bytesToHex(tokenBytes);
 }
 
 }  // namespace
@@ -37,15 +44,13 @@ std::optional<std::string> preferredClipboardFormat(const std::vector<std::strin
             return format;
     }
     for (const auto& format : formats) {
-        if (startsWith(format, "text/plain"))
+        if (startsWith(format, "text/plain;"))
             return format;
     }
     for (const auto& format : formats) {
         if (format == "file")
             return format;
     }
-    if (!formats.empty())
-        return formats.front();
     return std::nullopt;
 }
 
@@ -64,18 +69,17 @@ Bytes sendClipboardControlFrames(int sock, const Bytes& sessionKeyId, const Byte
     if (format.find(' ') != std::string::npos)
         return {"error clipboard format must not contain spaces\n"};
 
-    const Bytes data = hexToBytes(hex);
-    clipboardState.localFileDescriptors.clear();
-    clipboardState.localFileClipboardId.clear();
-    // Windows Logi Options+ expects the clipboardId to be prefixed with
-    // the local hostname (e.g. "desktop-pcAe8e4729...").
-    const std::string clipboardId = localHostName + makeClipboardToken();
-    clipboardState.rememberLocal(clipboardId, format, data);
-
     if (sock < 0 || sessionKeyId.empty() || sessionKey.empty())
         return {"error no active Flow session\n"};
 
+    const Bytes data = hexToBytes(hex);
+    // Windows Logi Options+ expects the clipboardId to be prefixed with
+    // the local hostname (e.g. "desktop-pcAe8e4729...").
     std::string error;
+    const std::string token = makeClipboardToken(&error);
+    if (token.empty())
+        return {"error clipboard ID generation failed: " + error + "\n"};
+    const std::string clipboardId = localHostName + token;
     const Bytes updateFrame =
         makeClipboardUpdateFrame(localHostName, clipboardId, {format}, sessionKeyId, sessionKey, &error);
     if (updateFrame.empty())
@@ -83,9 +87,13 @@ Bytes sendClipboardControlFrames(int sock, const Bytes& sessionKeyId, const Byte
     if (!writeAll(sock, updateFrame))
         return {"error ClipboardUpdate write failed\n"};
 
+    clipboardState.localFileDescriptors.clear();
+    clipboardState.localFileClipboardId.clear();
+    clipboardState.rememberLocal(clipboardId, format, data);
+
     if (message)
         *message = "sent ClipboardUpdatePacket clipboardId=" + clipboardId + " format=" + format +
-                   " bytes=" + std::to_string(data.size()) + " dataHex=" + bytesToHex(data) +
+                   " bytes=" + std::to_string(data.size()) +
                    "; waiting for GetFormatDataPacket";
     return {"ok " + (message ? *message : std::string("clipboard sent")) + "\n"};
 }
@@ -120,8 +128,11 @@ Bytes sendClipboardFileControlFrames(int sock, const Bytes& sessionKeyId, const 
 
     // Build FileDescriptor structs from the file paths
     std::vector<logi::flow::lib::FileDescriptor> descriptors;
+    std::set<std::string> uniquePaths;
     std::uint64_t totalFileSize = 0;
     for (const auto& path : filePaths) {
+        if (path.empty() || path.size() > 4096 || path.find('\0') != std::string::npos || !uniquePaths.insert(path).second)
+            return {"error invalid or duplicate clipboard file path\n"};
         struct stat st;
         UniqueFd source(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
         if (!source || fstat(source.get(), &st) != 0)
@@ -133,27 +144,29 @@ Bytes sendClipboardFileControlFrames(int sock, const Bytes& sessionKeyId, const 
             return {"error clipboard file set exceeds size limit\n"};
         totalFileSize += static_cast<std::uint64_t>(st.st_size);
         logi::flow::lib::FileDescriptor desc;
-        desc.flags = 0;
-        desc.hasEntry = 1;
+        desc.fileSystem = logi::flow::lib::FileDescriptor::POSIX;
+        desc.entryType = logi::flow::lib::FileDescriptor::File;
+        desc.mode = static_cast<std::int32_t>(st.st_mode);
         // Extract just the filename from the path
         const auto lastSlash = path.find_last_of('/');
         desc.fileName = lastSlash != std::string::npos ? path.substr(lastSlash + 1) : path;
         if (desc.fileName.empty() || desc.fileName == "." || desc.fileName == "..")
             return {"error invalid clipboard file name\n"};
         desc.filePath = path;
-        desc.attributes = 0x20;  // FILE_ATTRIBUTE_ARCHIVE
-        desc.creationTime = static_cast<std::uint64_t>(st.st_ctim.tv_sec);
-        desc.lastWriteTime = static_cast<std::uint64_t>(st.st_mtim.tv_sec);
-        desc.lastAccessTime = static_cast<std::uint64_t>(st.st_atim.tv_sec);
+        desc.lastStatusTime = static_cast<std::int64_t>(st.st_ctim.tv_sec);
+        desc.lastWriteTime = static_cast<std::int64_t>(st.st_mtim.tv_sec);
+        desc.lastAccessTime = static_cast<std::int64_t>(st.st_atim.tv_sec);
         desc.fileSize = static_cast<std::uint64_t>(st.st_size);
-        desc.sourceDevice = static_cast<std::uint64_t>(st.st_dev);
-        desc.sourceInode = static_cast<std::uint64_t>(st.st_ino);
+        rememberClipboardSource(desc, st);
         descriptors.push_back(desc);
     }
 
     // Send ClipboardUpdatePacket(format=file) to the peer
-    const std::string clipboardId = localHostName + makeClipboardToken();
     std::string error;
+    const std::string token = makeClipboardToken(&error);
+    if (token.empty())
+        return {"error clipboard ID generation failed: " + error + "\n"};
+    const std::string clipboardId = localHostName + token;
     const Bytes updateFrame = makeClipboardUpdateFrame(localHostName, clipboardId, {"file"}, sessionKeyId, sessionKey,
                                                        &error);
     if (updateFrame.empty())
@@ -164,6 +177,7 @@ Bytes sendClipboardFileControlFrames(int sock, const Bytes& sessionKeyId, const 
     // Commit state only after the update was sent successfully.
     clipboardState.localFileDescriptors = std::move(descriptors);
     clipboardState.localFileClipboardId = clipboardId;
+    clipboardState.localClipboardId.clear();
     clipboardState.localFormat = "file";
     clipboardState.localData.clear();
 
@@ -175,12 +189,16 @@ Bytes sendClipboardFileControlFrames(int sock, const Bytes& sessionKeyId, const 
 
 Bytes sendClipboardGetFormatDataFrame(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
                                       const std::string& localHostName, const std::string& clipboardId,
-                                      const std::string& formatName, std::string* message) {
+                                      const std::string& formatName, std::string* message, std::string* requestIdOut) {
+    if (requestIdOut)
+        requestIdOut->clear();
     if (sock < 0 || sessionKeyId.empty() || sessionKey.empty())
         return {"error no active Flow session\n"};
 
-    const std::string requestId = makeClipboardToken();
     std::string error;
+    const std::string requestId = makeClipboardToken(&error);
+    if (requestId.empty())
+        return {"error clipboard request ID generation failed: " + error + "\n"};
     const Bytes frame =
         makeGetFormatDataFrame(localHostName, clipboardId, requestId, formatName, sessionKeyId, sessionKey, &error);
     if (frame.empty())
@@ -188,6 +206,8 @@ Bytes sendClipboardGetFormatDataFrame(int sock, const Bytes& sessionKeyId, const
     if (!writeAll(sock, frame))
         return {"error GetFormatData write failed\n"};
 
+    if (requestIdOut)
+        *requestIdOut = requestId;
     if (message)
         *message =
             "sent GetFormatDataPacket clipboardId=" + clipboardId + " requestId=" + requestId + " format=" + formatName;
@@ -201,7 +221,11 @@ Bytes sendClipboardFormatDataReply(int sock, const Bytes& sessionKeyId, const By
     if (sock < 0 || sessionKeyId.empty() || sessionKey.empty())
         return {"error no active Flow session\n"};
 
-    const std::string replyFormat = !clipboardState.localFormat.empty() ? clipboardState.localFormat : formatName;
+    if (clipboardId.empty() || clipboardState.localClipboardId != clipboardId ||
+        formatName.empty() || clipboardState.localFormat != formatName)
+        return {"error clipboard ID or format was not advertised\n"};
+
+    const std::string& replyFormat = clipboardState.localFormat;
     std::string error;
     const Bytes frame = makeFormatDataFrame(localHostName, clipboardId, requestId, replyFormat,
                                             clipboardState.localData, sessionKeyId, sessionKey, &error);
@@ -212,19 +236,22 @@ Bytes sendClipboardFormatDataReply(int sock, const Bytes& sessionKeyId, const By
 
     if (message)
         *message = "sent FormatDataPacket clipboardId=" + clipboardId + " requestId=" + requestId +
-                   " format=" + replyFormat + " bytes=" + std::to_string(clipboardState.localData.size()) +
-                   " dataHex=" + bytesToHex(clipboardState.localData);
+                   " format=" + replyFormat + " bytes=" + std::to_string(clipboardState.localData.size());
     return {"ok " + (message ? *message : std::string("clipboard response sent")) + "\n"};
 }
 
 Bytes sendGetFileDescriptorsFrame(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
                                   const std::string& localHostName, const std::string& clipboardId,
-                                  std::string* message) {
+                                  std::string* message, std::string* requestIdOut) {
+    if (requestIdOut)
+        requestIdOut->clear();
     if (sock < 0 || sessionKeyId.empty() || sessionKey.empty())
         return {"error no active Flow session\n"};
 
-    const std::string requestId = makeClipboardToken();
     std::string error;
+    const std::string requestId = makeClipboardToken(&error);
+    if (requestId.empty())
+        return {"error clipboard request ID generation failed: " + error + "\n"};
     const Bytes frame =
         makeGetFileDescriptorsFrame(localHostName, clipboardId, requestId, sessionKeyId, sessionKey, &error);
     if (frame.empty())
@@ -232,6 +259,8 @@ Bytes sendGetFileDescriptorsFrame(int sock, const Bytes& sessionKeyId, const Byt
     if (!writeAll(sock, frame))
         return {"error GetFileDescriptors write failed\n"};
 
+    if (requestIdOut)
+        *requestIdOut = requestId;
     if (message)
         *message = "sent GetFileDescriptorsPacket clipboardId=" + clipboardId + " requestId=" + requestId;
     return {"ok " + (message ? *message : std::string("file descriptors request sent")) + "\n"};
@@ -239,15 +268,17 @@ Bytes sendGetFileDescriptorsFrame(int sock, const Bytes& sessionKeyId, const Byt
 
 Bytes sendGetFileDataFrame(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
                            const std::string& localHostName, const std::string& clipboardId,
-                           const std::string& filePath, const logi::flow::lib::FileDescriptor& descriptor,
-                           std::string* message, std::string* requestIdOut) {
+                            const std::string& filePath, const logi::flow::lib::FileDescriptor& descriptor,
+                            std::string* message, std::string* requestIdOut) {
+    if (requestIdOut)
+        requestIdOut->clear();
     if (sock < 0 || sessionKeyId.empty() || sessionKey.empty())
         return {"error no active Flow session\n"};
 
-    const std::string requestId = makeClipboardToken();
-    if (requestIdOut)
-        *requestIdOut = requestId;
     std::string error;
+    const std::string requestId = makeClipboardToken(&error);
+    if (requestId.empty())
+        return {"error clipboard request ID generation failed: " + error + "\n"};
     const Bytes frame = makeGetFileDataFrame(localHostName, clipboardId, requestId, filePath, descriptor, sessionKeyId,
                                              sessionKey, &error);
     if (frame.empty())
@@ -255,6 +286,8 @@ Bytes sendGetFileDataFrame(int sock, const Bytes& sessionKeyId, const Bytes& ses
     if (!writeAll(sock, frame))
         return {"error GetFileData write failed\n"};
 
+    if (requestIdOut)
+        *requestIdOut = requestId;
     if (message)
         *message = "sent GetFileDataPacket clipboardId=" + clipboardId + " requestId=" + requestId +
                    " file=" + descriptor.fileName;
@@ -282,13 +315,14 @@ Bytes sendFileDescriptorsReply(int sock, const Bytes& sessionKeyId, const Bytes&
 }
 
 Bytes sendFileDataReply(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey, const std::string& localHostName,
-                        const std::string& clipboardId, const std::string& requestId, const std::string& filePath,
-                        const logi::flow::lib::FileDescriptor& descriptor, std::string* message,
-                        std::uint64_t startOffset) {
+                         const std::string& clipboardId, const std::string& requestId, const std::string& filePath,
+                         const logi::flow::lib::FileDescriptor& descriptor, std::string* message,
+                         std::uint64_t startOffset, std::optional<std::uint32_t> requestedCount) {
     if (sock < 0 || sessionKeyId.empty() || sessionKey.empty())
         return {"error no active Flow session\n"};
 
-    if (filePath.empty() || descriptor.flags != 0 || descriptor.fileSize > logi::flow::lib::kMaxClipboardFileSize)
+    if (filePath.empty() || descriptor.entryType != logi::flow::lib::FileDescriptor::File ||
+        descriptor.fileSize > logi::flow::lib::kMaxClipboardFileSize)
         return {"error invalid local clipboard file request\n"};
 
     // Re-open without following a replacement symlink, then verify the inode
@@ -300,12 +334,15 @@ Bytes sendFileDataReply(int sock, const Bytes& sessionKeyId, const Bytes& sessio
     if (st.st_size < 0 || static_cast<std::uint64_t>(st.st_size) > logi::flow::lib::kMaxClipboardFileSize)
         return {"error clipboard file size is invalid or exceeds limit\n"};
     const std::uint64_t size = static_cast<std::uint64_t>(st.st_size);
-    if (size != descriptor.fileSize || static_cast<std::uint64_t>(st.st_dev) != descriptor.sourceDevice ||
-        static_cast<std::uint64_t>(st.st_ino) != descriptor.sourceInode)
+    if (!clipboardSourceUnchanged(descriptor, st))
         return {"error clipboard file changed after it was advertised\n"};
     if (startOffset > size)
         return {"error requested clipboard file offset is out of range\n"};
-    Bytes data(static_cast<std::size_t>(size - startOffset), '\0');
+    const auto count = requestedCount.value_or(static_cast<std::uint32_t>(std::min<std::uint64_t>(
+        logi::flow::lib::kDefaultClipboardRequestedCount, size - startOffset)));
+    if (count > logi::flow::lib::kDefaultClipboardRequestedCount)
+        return {"error requested clipboard file range exceeds limit\n"};
+    Bytes data(static_cast<std::size_t>(std::min<std::uint64_t>(count, size - startOffset)), '\0');
     std::size_t bytesRead = 0;
     while (bytesRead < data.size()) {
         const ssize_t readBytes = pread(source.get(), data.data() + bytesRead, data.size() - bytesRead,
@@ -317,9 +354,11 @@ Bytes sendFileDataReply(int sock, const Bytes& sessionKeyId, const Bytes& sessio
         bytesRead += static_cast<std::size_t>(readBytes);
     }
 
+    if (fstat(source.get(), &st) != 0 || !clipboardSourceUnchanged(descriptor, st))
+        return {"error clipboard file changed while it was read\n"};
     std::string error;
     const Bytes frame = makeFileDataFrame(localHostName, clipboardId, requestId, filePath, descriptor, data,
-                                          sessionKeyId, sessionKey, &error, startOffset);
+                                          startOffset, count, sessionKeyId, sessionKey, &error);
     if (frame.empty())
         return {"error FileData build/encrypt: " + error + "\n"};
     if (!writeAll(sock, frame))

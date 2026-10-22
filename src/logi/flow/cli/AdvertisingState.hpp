@@ -11,6 +11,8 @@
 
 namespace logi::flow::cli {
 
+inline constexpr std::int64_t kPairAfterRemoveTimeoutMs = 30000;
+
 // Per-session advertising window state.  Used by commandServePeer to
 // track the "we are currently advertising our presence" decision
 // together with the related pairing-mode sub-states (force-pair,
@@ -60,6 +62,11 @@ struct AdvertisingState {
     // that saw remove-from-flow) we honor it by opening the
     // post-remove grace window to kForever too.
     static AdvertisingState makeInitial(bool manualAdvertise, const std::string& removeGuardFile);
+
+    // A removed peer must not be allowed to recreate saved state through an
+    // inbound TCP handshake until an explicit pairing action clears the guard.
+    bool removePendingGuardActive(logi::flow::cli::Clock::time_point daemonStart,
+                                  const std::string& removeGuardFile) const;
 
     // True when the window is still open (== forever OR daemonStart + duration not yet hit).
     bool advertisingActive(logi::flow::cli::Clock::time_point daemonStart) const;

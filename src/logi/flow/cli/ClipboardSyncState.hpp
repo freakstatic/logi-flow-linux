@@ -1,10 +1,13 @@
 #pragma once
 
 #include "logi/flow/cli/CliTypes.hpp"
+#include "logi/flow/cli/ClipboardTaskWorker.hpp"
 #include "logi/flow/lib/ClipboardInflate.hpp"
 #include "logi/flow/lib/FlowProtocol.hpp"
 
 #include <cstdint>
+#include <chrono>
+#include <memory>
 #include <map>
 #include <string>
 #include <vector>
@@ -20,6 +23,8 @@ struct ClipboardSyncState {
         std::map<std::uint64_t, std::uint64_t> receivedRanges;
         bool initialized = false;
         bool complete = false;
+        std::uint64_t requestedOffset = 0;
+        std::uint32_t requestedCount = 0;
     };
 
     std::string localClipboardId;
@@ -28,6 +33,13 @@ struct ClipboardSyncState {
 
     std::string lastRequestedRemoteClipboardId;
     std::string lastRequestedRemoteRequestId;
+    std::string requestedRemoteFormat;
+    std::string requestedRemoteHost;
+    std::chrono::steady_clock::time_point requestDeadline{};
+    unsigned requestAttempts = 0;
+    bool requestActive = false;
+    bool clipboardSessionFailed = false;
+    std::shared_ptr<ClipboardTaskWorker> fileWorker;
     bool remotePending = false;
     std::string remoteClipboardId;
     std::string remoteRequestId;

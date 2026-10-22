@@ -73,8 +73,12 @@ Bytes makeKeyboardLinkTail(const std::string& deviceUuid, const std::string& dev
 }
 
 Bytes makeDeviceDataPlaintextForInnerBody(const Bytes& innerBody, std::uint32_t outerChannel, int innerRandomLength,
-                                          int outerRandomLength, const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
-                                          std::string* error) {
+                                           int outerRandomLength, const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
+                                           std::string* error) {
+    if (innerBody.empty()) {
+        setFlowProtocolError(error, "cannot wrap an empty inner packet");
+        return {};
+    }
     const Bytes innerPlaintext = wrapPacketBody(innerBody, innerRandomLength, error);
     if (innerPlaintext.empty())
         return {};
@@ -87,8 +91,12 @@ Bytes makeDeviceDataPlaintextForInnerBody(const Bytes& innerBody, std::uint32_t 
 }
 
 Bytes makeDeviceDataPlaintextForInnerBody(const Bytes& innerBody, std::uint32_t outerChannel, int innerRandomLength,
-                                          int outerRandomLength, const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
-                                          const Bytes& kbdLinkTail, std::string* error) {
+                                           int outerRandomLength, const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
+                                           const Bytes& kbdLinkTail, std::string* error) {
+    if (innerBody.empty()) {
+        setFlowProtocolError(error, "cannot wrap an empty inner packet");
+        return {};
+    }
     const Bytes innerPlaintext = wrapPacketBody(innerBody, innerRandomLength, error);
     if (innerPlaintext.empty())
         return {};
@@ -196,6 +204,20 @@ Bytes makeSettingsDeviceDataFrame(const std::string& localHostName, std::uint32_
     const Bytes plaintext = makeSettingsDeviceDataPlaintext(
         localHostName, localChannel, localKeyboardChannel, peerHostName, peerChannel, peerKeyboardChannel,
         settingsCounter, peerEnabled, localEnabled, bootstrapKeyId, bootstrapKey, kbdLinkTail, error);
+    if (plaintext.empty())
+        return {};
+    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
+}
+
+Bytes makeRemoveFromFlowSettingsDeviceDataFrame(std::uint32_t localChannel, std::uint32_t peerChannel,
+                                                std::uint32_t settingsCounter, const Bytes& bootstrapKeyId,
+                                                const Bytes& bootstrapKey, const Bytes& kbdLinkTail,
+                                                const Bytes& sessionKeyId, const Bytes& sessionKey,
+                                                std::string* error) {
+    const Bytes plaintext = makeDeviceDataPlaintextForInnerBody(
+        makeRemoveFromFlowSettingsBody(localChannel, peerChannel, settingsCounter),
+        flowSlotFromLocalChannel(localChannel), kSettingsInnerPad, kSettingsOuterPad, bootstrapKeyId, bootstrapKey,
+        kbdLinkTail, error);
     if (plaintext.empty())
         return {};
     return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
@@ -331,12 +353,25 @@ Bytes makeSetCurrentHostDeviceDataFrame(std::uint32_t channel, const Bytes& boot
 
 Bytes makeGlobalSetOwnerFrame(const std::string& localHostName, const Bytes& sessionKeyId, const Bytes& sessionKey,
                               std::string* error) {
-    return makeWrappedMarconiFrame(makeGlobalDataBody(localHostName, makeSetOwnerBody(localHostName)),
-                                   kGlobalSetOwnerPad, sessionKeyId, sessionKey, error);
+    return makeGlobalSetOwnerFrame(localHostName, SetOwnerPayload{"", 0, localHostName, 2},
+                                    sessionKeyId, sessionKey, error);
 }
 
-Bytes makeHeartbeatFrame(std::uint8_t counter, const Bytes& sessionKeyId, const Bytes& sessionKey, std::string* error) {
-    return makeWrappedMarconiFrame(buildHeartbeatBody(counter), kHeartbeatPad, sessionKeyId, sessionKey, error);
+Bytes makeGlobalSetOwnerFrame(const std::string& senderHostName, const SetOwnerPayload& owner,
+                              const Bytes& sessionKeyId, const Bytes& sessionKey, std::string* error) {
+    const auto body = makeSetOwnerBody(owner);
+    if (body.empty()) {
+        setFlowProtocolError(error, "invalid SetOwner hostname");
+        return {};
+    }
+    return makeWrappedMarconiFrame(makeGlobalDataBody(senderHostName, body),
+                                    kGlobalSetOwnerPad, sessionKeyId, sessionKey, error);
+}
+
+Bytes makeHeartbeatFrame(std::int64_t lastReceivedPacketTime, std::int64_t currentTime,
+                         const Bytes& sessionKeyId, const Bytes& sessionKey, std::string* error) {
+    return makeWrappedMarconiFrame(buildHeartbeatBody(lastReceivedPacketTime, currentTime), kHeartbeatPad,
+                                   sessionKeyId, sessionKey, error);
 }
 
 Bytes makeHeartbeatEchoFrame(const Bytes& heartbeatBody, const Bytes& sessionKeyId, const Bytes& sessionKey,

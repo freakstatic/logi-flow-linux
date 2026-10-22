@@ -45,6 +45,7 @@ struct OutboundHandshakeContext {
     bool& postRemovePairingSessionActive;
     std::string& advertisePeerAddress;
     std::string& pendingOutboundPeer;
+    bool& queuedSavedPeerOutbound;
     std::string& error;
 
     // --- immutable command config ---
@@ -53,6 +54,7 @@ struct OutboundHandshakeContext {
     const bool& noReconnect;
     const std::string& localHostName;
     const std::string& stateFile;
+    const std::string& lastPeerFile;
     const std::string& removeGuardFile;
     const Bytes& bootstrapKeyId;
     const Bytes& bootstrapKey;
@@ -64,12 +66,13 @@ struct OutboundHandshakeContext {
     std::int64_t initiateFlowRetryMs = 75;
     std::int64_t outboundHandshakeTimeoutMs = 15000;
     std::int64_t outboundUdpPollMs = 10;
-    std::int64_t pairAfterRemoveTimeoutMs = 30000;
+    std::int64_t pairAfterRemoveTimeoutMs = kPairAfterRemoveTimeoutMs;
 
     // --- output/callbacks ---
     std::ostream& out;
     std::ostream& err;
     std::function<bool(const logi::flow::cli::PersistedPeerState&)> saveKnownPeerState;
+    std::function<void(const Bytes&)> observeKeyboardIdentity;
 };
 
 // Runs the daemon-initiated TCP Flow handshake while the main serve-peer

@@ -18,6 +18,16 @@ AdvertisingState AdvertisingState::makeInitial(bool manualAdvertise, const std::
     return s;
 }
 
+bool AdvertisingState::removePendingGuardActive(logi::flow::cli::Clock::time_point daemonStart,
+                                                const std::string& removeGuardFile) const {
+    if (logi::flow::cli::elapsedMs(daemonStart) < pairAfterRemoveDiscoveryOnlyUntilMs)
+        return true;
+    if (removeGuardFile.empty())
+        return false;
+    std::error_code ec;
+    return std::filesystem::exists(removeGuardFile, ec) && !ec;
+}
+
 bool AdvertisingState::advertisingActive(logi::flow::cli::Clock::time_point daemonStart) const {
     return untilMs == kForever || logi::flow::cli::elapsedMs(daemonStart) < untilMs;
 }

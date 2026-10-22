@@ -4,7 +4,10 @@
 
 #include <unistd.h>
 
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <iosfwd>
 #include <netinet/in.h>
 #include <set>
@@ -47,6 +50,57 @@ private:
     int fd_ = -1;
 };
 
+// Scoped, single-threaded session transport. Construct/use/destroy on the Flow
+// loop thread, and destroy before closing/reusing fd. Does not own fd. All
+// queueSessionFrame never waits. writeAll preserves synchronous small control
+// transactions on an empty queue, and joins the FIFO behind pending bulk data.
+class AsyncSessionWriter {
+public:
+    struct Limits {
+        bool flushOnEnqueue = true;
+        std::size_t maxQueuedBytes = 128u * 1024u * 1024u;
+        std::chrono::milliseconds frameTimeout{10000};
+        std::size_t maxFlushBytes = 256u * 1024u;
+        std::chrono::milliseconds maxFlushTime{2};
+    };
+
+    explicit AsyncSessionWriter(int fd);
+    AsyncSessionWriter(int fd, Limits limits);
+    ~AsyncSessionWriter();
+
+    AsyncSessionWriter(const AsyncSessionWriter&) = delete;
+    AsyncSessionWriter& operator=(const AsyncSessionWriter&) = delete;
+    AsyncSessionWriter(AsyncSessionWriter&&) = delete;
+    AsyncSessionWriter& operator=(AsyncSessionWriter&&) = delete;
+
+    // true includes a healthy queue still waiting for socket writability. Never
+    // waits for it. A failed/truncated stream is shut down and rejects all writes.
+    [[nodiscard]] bool flush();
+    [[nodiscard]] bool pending() const noexcept { return !frames_.empty(); }
+    [[nodiscard]] bool failed() const noexcept { return failed_; }
+    // Retained frame storage, including any partially sent front frame.
+    [[nodiscard]] std::size_t pendingBytes() const noexcept { return queuedBytes_; }
+
+private:
+    friend bool writeAll(int fd, const Bytes& data, int timeoutMs);
+    friend bool queueSessionFrame(int fd, const Bytes& data);
+    using Clock = std::chrono::steady_clock;
+    struct QueuedFrame {
+        Bytes bytes;
+        Clock::time_point deadline;
+    };
+
+    [[nodiscard]] bool enqueue(const Bytes& data);
+    bool fail() noexcept;
+
+    int fd_;
+    Limits limits_;
+    std::deque<QueuedFrame> frames_;
+    std::size_t queuedBytes_ = 0;
+    std::size_t offset_ = 0;
+    bool failed_ = false;
+};
+
 struct UdpDatagram {
     Bytes data;
     std::string senderAddress;
@@ -69,6 +123,10 @@ void setNonblock(int fd, bool on = true);
 [[nodiscard]] bool fdReadable(int fd, int timeoutMs);
 [[nodiscard]] bool fdWritable(int fd, int timeoutMs);
 [[nodiscard]] bool writeAll(int fd, const Bytes& data, int timeoutMs = 1000);
+// Background-prepared payloads must never wait for writability on the reader.
+// Registered sessions enqueue atomically; unregistered test/caller sockets use
+// the ordinary bounded helper.
+[[nodiscard]] bool queueSessionFrame(int fd, const Bytes& data);
 [[nodiscard]] int acceptPending(int fd, std::string* ip = nullptr, std::uint16_t* port = nullptr);
 [[nodiscard]] int connectTcp(const std::string& host, std::uint16_t port, int timeoutMs, std::ostream& err);
 

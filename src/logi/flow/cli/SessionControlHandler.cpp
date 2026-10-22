@@ -2,71 +2,28 @@
 #include "logi/flow/cli/SessionControlHandler.hpp"
 
 #include "logi/flow/cli/CliClipboard.hpp"
-#include "logi/flow/cli/CliCommon.hpp"  // tokenValue, parseInt, parseDouble, fmtFloat, parseDirectionValue, startsWith, kControlClientRecvTimeoutMs
+#include "logi/flow/cli/CliCommon.hpp"
 #include "logi/flow/cli/CliSettings.hpp"
-#include "logi/flow/cli/SocketUtil.hpp"  // acceptPending, fdReadable, recv
+#include "logi/flow/cli/SocketUtil.hpp"
 
-#include <sys/socket.h>  // recv
+#include <sys/socket.h>
 
-#include <array>
 #include <optional>
 
 namespace logi::flow::cli {
 
 namespace {
-// Daemon-local timeout (ms) used only by SessionControlHandler.
-constexpr std::int64_t kControlClientRecvTimeoutMs = 2000;
 constexpr std::int64_t kFlowSocketReadMs = 1000;
-constexpr std::size_t kMaxControlRequestBytes = 2 * 1024 * 1024;
 }  // namespace
 
 void SessionControlHandler::process() {
     if (!controlEnabled)
         return;
-    while (true) {
-        logi::flow::cli::UniqueFd client(logi::flow::cli::acceptPending(controlFd));
-        if (!client)
-            break;
-        if (logi::flow::cli::fdReadable(client.get(), int(kControlClientRecvTimeoutMs))) {
-            std::array<char, 4096> buf{};
-            std::string request;
-            bool requestTooLarge = false;
-            while (request.size() < kMaxControlRequestBytes) {
-                if (!request.empty() && request.back() == '\n')
-                    break;
-                if (request.empty() && !logi::flow::cli::fdReadable(client.get(), int(kControlClientRecvTimeoutMs)))
-                    break;
-                if (!request.empty() && !logi::flow::cli::fdReadable(client.get(), 100))
-                    break;
-                const ssize_t n = recv(client.get(), buf.data(), buf.size(), 0);
-                if (n > 0) {
-                    request.append(buf.data(), static_cast<std::size_t>(n));
-                    if (request.size() > kMaxControlRequestBytes) {
-                        requestTooLarge = true;
-                        break;
-                    }
-                    if (request.find('\n') != std::string::npos)
-                        break;
-                    continue;
-                }
-                if (n < 0 && errno == EINTR)
-                    continue;
-                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
-                    continue;
-                break;
-            }
-            if (request.size() >= kMaxControlRequestBytes && request.find('\n') == std::string::npos)
-                requestTooLarge = true;
-            if (requestTooLarge) {
-                (void)logi::flow::cli::writeAll(client.get(), Bytes("error control request too large\n"));
-                continue;
-            }
-            const auto newline = request.find('\n');
-            if (newline != std::string::npos)
-                request.resize(newline);
+    controlInput.process(controlFd, [&](const std::string& request) {
             logi::flow::cli::Args tokens = logi::flow::cli::splitWhitespace(logi::flow::cli::trim(request));
             Bytes reply = dispatcher.handleServerControl(
-                tokens, connected, peerHostName, peerChannelKnown, peerChannel, sessionFrames, sessionKeyId, [&]() {
+                tokens, connected, readiness.ready(), peerHostName, peerChannelKnown, peerChannel, sessionFrames,
+                sessionKeyId, [&]() {
                     std::string directionValue = logi::flow::cli::tokenValue(tokens, "direction");
                     std::string posValue = logi::flow::cli::tokenValue(tokens, "pos");
                     std::string countValue = logi::flow::cli::tokenValue(tokens, "count");
@@ -92,22 +49,40 @@ void SessionControlHandler::process() {
                     if (!hidTimeoutParsed || *hidTimeoutParsed <= 0)
                         return Bytes("error invalid hid-timeout-ms\n");
                     std::string message;
+                    const auto policy = parseHidSwitchPolicy(tokens, &message);
+                    if (!policy)
+                        return Bytes("error " + message + "\n");
                     bool sent =
-                        sendInitiateFlowCommand(direction, float(*posParsed), *countParsed, adaptiveRetry, &message);
+                        sendInitiateFlowCommand(direction, float(*posParsed), *countParsed, adaptiveRetry, *policy, &message);
                     out << "control " << message
-                        << "; queued optimistic local HID switch; awaiting peer SetCurrentHost confirmation\n";
+                        << "; local HID policy applied; awaiting peer SetCurrentHost confirmation\n";
                     if (!sent)
                         return Bytes("error " + message + "\n");
                     return Bytes("ok switch requested direction=" + std::to_string(direction) +
                                  " pos=" + logi::flow::cli::fmtFloat(*posParsed) +
                                  " count=" + std::to_string(*countParsed) + "\n");
+                },
+                [&](std::string* message) {
+                    if (!connected || !peerChannelKnown || sock < 0)
+                        return false;
+                    const std::uint32_t counter = lastSettingsCounter + 1;
+                    const bool sent = logi::flow::cli::sendPeerRemoveFromFlowControlFrame(
+                        sock, sessionKeyId, sessionKey, std::uint32_t(localChannel), peerChannel, counter,
+                        bootstrapKeyId, bootstrapKey, keyboardLinkTail, message);
+                    if (sent)
+                        lastSettingsCounter = counter;
+                    return sent;
                 });
             // Handle deferred commands requiring session context
             {
                 std::string replyStr(reply.begin(), reply.end());
                 if (logi::flow::cli::startsWith(replyStr, "defer:unpair")) {
+                    unpairRequested = true;
+                    readiness.remove();
+                    if (sock >= 0)
+                        shutdown(sock, SHUT_WR);
                     connected = false;
-                    reply = Bytes("ok unpaired\n");
+                    reply = Bytes("ok local peer state cleared; remote removal unconfirmed\n");
                 } else if (logi::flow::cli::startsWith(replyStr, "defer:disable") ||
                            logi::flow::cli::startsWith(replyStr, "defer:enable") ||
                            logi::flow::cli::startsWith(replyStr, "defer:peer-disable") ||
@@ -121,13 +96,15 @@ void SessionControlHandler::process() {
                         std::string msg;
                         reply = logi::flow::cli::sendPeerSettingsControlFrame(
                             sock, sessionKeyId, sessionKey, localHostName, std::uint32_t(localChannel),
-                            localKeyboardChannel, peerHostName, peerChannel, peerChannel, responseCounter, enable, true,
+                            localKeyboardChannel, peerHostName, peerChannel, peerKeyboardChannel, responseCounter, enable, true,
                             bootstrapKeyId, bootstrapKey, keyboardLinkTail, &msg);
                         if (logi::flow::cli::startsWith(reply, "ok")) {
                             peerState.enabled = enable;
-                            saveKnownPeerState(peerState);
+                            const bool persisted = saveKnownPeerState(peerState);
                             lastSettingsCounter = responseCounter;
                             out << "control " << (enable ? "enable" : "disable") << ": " << msg << "\n";
+                            if (!persisted)
+                                reply = Bytes("error peer Settings sent but failed to persist peer state; runtime setting applied\n");
                         }
                     }
                 } else if (logi::flow::cli::startsWith(replyStr, "defer:refresh-devices")) {
@@ -138,7 +115,7 @@ void SessionControlHandler::process() {
                         std::string msg;
                         reply = logi::flow::cli::sendPeerSettingsControlFrame(
                             sock, sessionKeyId, sessionKey, localHostName, std::uint32_t(localChannel),
-                            localKeyboardChannel, peerHostName, peerChannel, peerChannel, responseCounter,
+                            localKeyboardChannel, peerHostName, peerChannel, peerKeyboardChannel, responseCounter,
                             peerState.enabled, true, bootstrapKeyId, bootstrapKey, keyboardLinkTail, &msg);
                         if (logi::flow::cli::startsWith(reply, "ok")) {
                             lastSettingsCounter = responseCounter;
@@ -146,26 +123,22 @@ void SessionControlHandler::process() {
                             reply = Bytes("ok devices reloaded and SettingsPacket sent\n");
                         }
                     }
-                } else if (logi::flow::cli::startsWith(replyStr, "defer:clipboard-file")) {
+                } else if (replyStr == "defer:clipboard-file\n") {
                     std::string msg;
                     reply = logi::flow::cli::sendClipboardFileControlFrames(
                         sock, sessionKeyId, sessionKey, localHostName, clipboardState, tokens, &msg);
                     if (logi::flow::cli::startsWith(reply, "ok"))
                         out << "control " << msg << "\n";
-                } else if (logi::flow::cli::startsWith(replyStr, "defer:clipboard")) {
+                } else if (replyStr == "defer:clipboard\n") {
                     std::string msg;
-                    // sendClipboardControlFrames no longer needs localChannel /
-                    // bootstrapKeyId / bootstrapKey — the simplified clipboard
-                    // protocol derives those from the current session.
                     reply = logi::flow::cli::sendClipboardControlFrames(sock, sessionKeyId, sessionKey, localHostName,
                                                                         clipboardState, tokens, &msg);
                     if (logi::flow::cli::startsWith(reply, "ok"))
                         out << "control " << msg << "\n";
                 }
             }
-            (void)logi::flow::cli::writeAll(client.get(), reply);
-        }
-    }
+            return reply;
+    });
 }
 
 }  // namespace logi::flow::cli

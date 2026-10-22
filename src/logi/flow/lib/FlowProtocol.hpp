@@ -67,6 +67,13 @@ struct GlobalDataPayload {
     FarsPacket inner;
 };
 
+struct SetOwnerPayload {
+    std::string previousHostName;
+    std::uint8_t previousOs = 0;
+    std::string currentHostName;
+    std::uint8_t currentOs = 0;
+};
+
 struct DiscoveryObservation {
     Bytes keyId;
     std::string packetClass;
@@ -107,6 +114,8 @@ struct DeviceConnectInfo {
 };
 
 struct SettingsRow {
+    // Legacy source-compatibility field. Native rows are always full; parsers
+    // leave this false and serializers never omit the channel fields.
     bool isCompact = false;
     std::uint32_t channel = 0;
     std::uint32_t keyboardChannel = 0;
@@ -181,34 +190,57 @@ struct FormatDataPayload {
     std::string requestId;
     std::string formatName;
     Bytes data;
+    std::uint8_t dataEndianness = 2;  ///< Buffer endian: 0 unknown, 1 little, 2 network/big.
 };
 
 /// \struct FileDescriptor
 /// \brief Metadata for a single file in a file clipboard transfer.
-/// Wire format (inside FARS!Directory::Entry):
-///   u8  flags (0 = file, 1 = directory)
-///   u8  hasEntry (1 = entry present)
-///   SizeT string fileName
-///   u32 BE attributes (Windows FILE_ATTRIBUTE_*)
-///   u64 BE creationTime (Unix timestamp)
-///   u64 BE lastWriteTime (Unix timestamp)
-///   u64 BE lastAccessTime (Unix timestamp)
-///   SizeT fileSize (in bytes)
+/// Directory::Entry v1: filesystem, type, name, attributes/posix mode,
+/// signed creation/status, access, modification dates (Unix seconds), SizeT size.
 struct FileDescriptor {
-    std::uint8_t flags = 0;
-    std::uint8_t hasEntry = 1;
+    enum FileSystem : std::uint8_t { Windows = 0, POSIX = 1 };
+    enum EntryType : std::uint8_t { Invalid = 0, File = 1, Folder = 2, Link = 3 };
+    union {
+        std::uint8_t fileSystem = Windows;
+        std::uint8_t flags;  ///< Deprecated alias, NOT a directory flag.
+    };
+    union {
+        std::uint8_t entryType = File;
+        std::uint8_t hasEntry;  ///< Deprecated alias, NOT entry presence.
+    };
     std::string fileName;
     std::string filePath;  ///< Full path (from FileDescriptorsPacket, used in GetFileDataPacket)
     std::uint32_t attributes = 0;
-    std::uint64_t creationTime = 0;
-    std::uint64_t lastWriteTime = 0;
-    std::uint64_t lastAccessTime = 0;
-    std::uint64_t fileSize = 0;
+    std::int32_t mode = 0;  ///< POSIX branch only.
+    union {
+        std::int64_t creationTime = 0;
+        std::int64_t creationDate;
+        std::int64_t lastStatusTime;
+        std::int64_t lastStatusDate;
+    };
+    union {
+        std::int64_t lastWriteTime = 0;
+        std::int64_t lastModifiedDate;
+    };
+    union {
+        std::int64_t lastAccessTime = 0;
+        std::int64_t lastAccessedDate;
+    };
+    union {
+        std::uint64_t fileSize = 0;
+        std::uint64_t fullSize;
+    };
     // Local-only identity of the source file. These values are never
     // serialized; they prevent a later GetFileData request from following a
     // replaced path to an unrelated file.
     std::uint64_t sourceDevice = 0;
     std::uint64_t sourceInode = 0;
+    // Local-only nanosecond modification/change identity of the advertisement.
+    // Never serialized or compared with peer-provided descriptor metadata.
+    std::int64_t sourceMtimeSeconds = 0;
+    std::int64_t sourceMtimeNanoseconds = 0;
+    std::int64_t sourceCtimeSeconds = 0;
+    std::int64_t sourceCtimeNanoseconds = 0;
 };
 
 inline constexpr std::uint64_t kMaxClipboardFileSize = ::logi::flow::kMaxClipboardTransferBytes;
@@ -216,6 +248,8 @@ inline constexpr std::uint64_t kMaxClipboardTransferSize = ::logi::flow::kMaxCli
 inline constexpr std::size_t kMaxClipboardTextSize =
     static_cast<std::size_t>(::logi::flow::kMaxClipboardTransferBytes);
 inline constexpr std::size_t kMaxClipboardFileCount = ::logi::flow::kMaxClipboardFileCount;
+inline constexpr std::uint32_t kDefaultClipboardRequestedCount = 8 * 1024 * 1024;
+enum class ClipboardSenderOS : std::uint8_t { Unknown = 0, Windows = 1, Linux = 2, OSX = 3 };
 
 /// \struct FileDescriptorsPayload
 /// \brief Payload of a FileDescriptorsPacket.
@@ -226,11 +260,13 @@ inline constexpr std::size_t kMaxClipboardFileCount = ::logi::flow::kMaxClipboar
 ///   SizeT descriptorCount
 ///   SizeT string filePath (full path)
 ///   FARS!Directory::Entry (per descriptor)
+///   u8 senderOS (SystemInfo enum, NOT Directory::Entry filesystem enum)
 struct FileDescriptorsPayload {
     std::string hostName;
     std::string clipboardId;
     std::string requestId;
     std::vector<FileDescriptor> descriptors;
+    ClipboardSenderOS senderOS = ClipboardSenderOS::Linux;
 };
 
 /// \struct GetFileDescriptorsPayload
@@ -239,10 +275,20 @@ struct FileDescriptorsPayload {
 ///   SizeT string hostName
 ///   SizeT string clipboardId
 ///   SizeT string requestId
+///   bool topLevelOnly
 struct GetFileDescriptorsPayload {
     std::string hostName;
     std::string clipboardId;
     std::string requestId;
+    bool topLevelOnly = false;
+};
+
+struct GetFolderFileDescriptorsPayload {
+    std::string hostName;
+    std::string clipboardId;
+    std::string requestId;
+    std::string folderPath;
+    bool topLevelOnly = false;
 };
 
 /// \struct GetFileDataPayload
@@ -253,6 +299,7 @@ struct GetFileDescriptorsPayload {
 ///   SizeT string requestId
 ///   SizeT string filePath
 ///   FARS!Directory::Entry
+///   u64 BE offset, u32 BE requestedCount
 struct GetFileDataPayload {
     std::string hostName;
     std::string clipboardId;
@@ -260,7 +307,10 @@ struct GetFileDataPayload {
     std::string filePath;
     FileDescriptor descriptor;
     std::uint64_t offset = 0;
-    std::uint32_t totalSize = 0;
+    union {
+        std::uint32_t requestedCount = 0;
+        std::uint32_t totalSize;  ///< Deprecated RANGE-count alias, NOT full size.
+    };
 };
 
 /// \struct FileDataPayload
@@ -271,10 +321,8 @@ struct GetFileDataPayload {
 ///   SizeT string requestId
 ///   SizeT string filePath
 ///   FARS!Directory::Entry
-///   u64 BE offset (always 0 for single-chunk)
-///   u32 BE totalSize (file size)
-///   \x02 SizeT(dataLen) \x01 SizeT(allocLen) SizeT(16) "DefaultAllocator"
-///   <zlib-compressed file data>
+///   u64 BE offset, u32 BE requestedCount (NOT full file size)
+///   serialized Buffer containing zlib-compressed file data
 struct FileDataPayload {
     std::string hostName;
     std::string clipboardId;
@@ -282,8 +330,19 @@ struct FileDataPayload {
     std::string filePath;
     FileDescriptor descriptor;
     std::uint64_t offset = 0;
-    std::uint32_t totalSize = 0;
+    union {
+        std::uint32_t requestedCount = 0;
+        std::uint32_t totalSize;  ///< Deprecated RANGE-count alias, NOT full size.
+    };
     Bytes data;  ///< Decompressed file data
+    std::uint8_t dataEndianness = 2;
+};
+
+struct ClipboardTracebackLocation {
+    std::string sourceFile;
+    std::string function;
+    std::uint32_t line = 0;
+    std::string buildTime;
 };
 
 /// \struct ErrorPayload
@@ -293,11 +352,18 @@ struct ErrorPayload {
     std::string clipboardId;
     std::string requestId;
     std::string message;
+    std::uint32_t errorCode = 0;
+    std::vector<ClipboardTracebackLocation> traceback;
 };
 
 [[nodiscard]] Bytes encodeSizeT(std::uint64_t value);
 [[nodiscard]] Bytes makeDeviceIdentityFromUniq(std::string_view uniq);
 void setConfiguredDeviceIdentity(Bytes identity);
+// Native Settings keyboard ID/serial, supplied from verified device metadata.
+// Empty clears it; an unknown identity must not advertise a captured keyboard.
+void setConfiguredKeyboardIdentity(Bytes identity);
+[[nodiscard]] Bytes configuredKeyboardIdentity();
+[[nodiscard]] std::optional<Bytes> parseSettingsKeyboardIdentity(const Bytes& payload);
 void clearConfiguredDeviceIdentity();
 // Note: readEncodedSizeT is intentionally *not* `[[nodiscard]]` because its
 // dominant call pattern is "I only want the encoded length written to the
@@ -318,6 +384,11 @@ std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength
 [[nodiscard]] bool parseFarsPacket(const Bytes& body, FarsPacket* packet);
 [[nodiscard]] bool parseFarsPacket(const Bytes& body, std::string* klass, Bytes* payload);
 [[nodiscard]] core::Result<FarsPacket> parseFarsPacketResult(const Bytes& body);
+enum class FrameReadStatus { Incomplete, Complete, Invalid };
+// Receive policy, not a negotiated native frame size. Includes compressed
+// clipboard content, bounded metadata and crypto framing overhead.
+inline constexpr std::size_t kMaxMarconiFrameBytes = kMaxClipboardTextSize + 2 * 1024 * 1024;
+[[nodiscard]] FrameReadStatus readOneFrame(Bytes* buffer, Bytes* frameBytes);
 [[nodiscard]] bool takeOneFrame(Bytes* buffer, Bytes* frameBytes);
 [[nodiscard]] std::string extractPeerHostName(const Bytes& plaintext);
 
@@ -381,6 +452,8 @@ std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength
 [[nodiscard]] Bytes makeServerDeviceConnectBody(const std::string& hostName, std::uint32_t channel);
 [[nodiscard]] std::optional<DeviceConnectInfo> parseDeviceConnectPayload(const Bytes& payload);
 
+// Version 1 always contains three full peer rows, including vacant slots.
+// Builders return empty bytes for unrepresentable/conflicting topologies.
 [[nodiscard]] Bytes makeSettingsBody(const std::string& localHostName, std::uint32_t localChannel,
                                      const std::string& peerHostName, std::uint32_t peerChannel,
                                      std::uint32_t settingsCounter, bool peerEnabled, bool localEnabled,
@@ -389,6 +462,10 @@ std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength
                                      const std::string& peerHostName, std::uint32_t peerChannel,
                                      std::uint32_t settingsCounter, bool peerEnabled, bool localEnabled,
                                      std::uint32_t peerKeyboardChannel = 0);
+[[nodiscard]] Bytes makeRemoveFromFlowSettingsBody(std::uint32_t localChannel, std::uint32_t peerChannel,
+                                                   std::uint32_t settingsCounter);
+// A template must contain exactly three distinct rows; an empty template uses
+// the generic builder. isCompact never suppresses serialized channel fields.
 [[nodiscard]] Bytes makeSettingsBodyFromTemplateRows(const std::vector<SettingsRow>& templateRows,
                                                      const std::string& localHostName, std::uint32_t localChannel,
                                                      std::uint32_t localKeyboardChannel,
@@ -401,11 +478,23 @@ std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength
                                                          const std::string& localHostName, std::uint32_t localChannel,
                                                          const std::string& peerHostName, std::uint32_t peerChannel);
 
-[[nodiscard]] Bytes buildHeartbeatBody(std::uint8_t counter);
+// Native HeartbeatPacket contains two signed, big-endian 64-bit timestamps.
+[[nodiscard]] Bytes buildHeartbeatBody(std::int64_t lastReceivedPacketTime, std::int64_t currentTime);
 [[nodiscard]] Bytes makeInitiateFlowBody(std::uint32_t direction, float normalizedPosition);
 [[nodiscard]] Bytes makeSetCurrentHostBody(std::uint32_t channel);
 [[nodiscard]] Bytes makeSetOwnerBody(const std::string& localHostName);
+[[nodiscard]] Bytes makeSetOwnerBody(const SetOwnerPayload& owner);
+[[nodiscard]] core::Result<SetOwnerPayload> parseSetOwnerPayloadResult(const Bytes& payload);
 [[nodiscard]] Bytes makeGlobalDataBody(const std::string& hostName, const Bytes& innerBody);
+// Conservative outbound chunk policy. This is a sender choice, not the peer's
+// negotiated tunnel maximum; each returned Bytes value is one encrypted Flow
+// frame containing one native fragment. The receiver reassembles fragment data.
+inline constexpr std::size_t kGlobalDataFragmentPayloadBytes = 1024 * 1024;
+[[nodiscard]] std::vector<Bytes> makeGlobalDataFrames(const std::string& hostName, const Bytes& innerBody,
+                                                      const Bytes& sessionKeyId, const Bytes& sessionKey,
+                                                      std::string* error = nullptr,
+                                                      std::size_t fragmentPayloadBytes =
+                                                          kGlobalDataFragmentPayloadBytes);
 [[nodiscard]] bool parseGlobalDataPayload(const Bytes& payload, std::string* innerClass, Bytes* innerPayload,
                                           std::string* ownerHostName = nullptr);
 [[nodiscard]] core::Result<GlobalDataPayload> parseGlobalDataPayloadResult(const Bytes& payload);
@@ -473,6 +562,10 @@ std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength
                                                 const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
                                                 const Bytes& kbdLinkTail, const Bytes& sessionKeyId,
                                                 const Bytes& sessionKey, std::string* error = nullptr);
+[[nodiscard]] Bytes makeRemoveFromFlowSettingsDeviceDataFrame(
+    std::uint32_t localChannel, std::uint32_t peerChannel, std::uint32_t settingsCounter,
+    const Bytes& bootstrapKeyId, const Bytes& bootstrapKey, const Bytes& kbdLinkTail, const Bytes& sessionKeyId,
+    const Bytes& sessionKey, std::string* error = nullptr);
 [[nodiscard]] Bytes makeSettingsDeviceDataFrameFromTemplateRows(
     const std::vector<SettingsRow>& templateRows, const std::string& localHostName, std::uint32_t localChannel,
     std::uint32_t localKeyboardChannel, const std::string& peerHostName, std::uint32_t peerChannel,
@@ -508,8 +601,12 @@ std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength
                                                       const Bytes& bootstrapKey, const Bytes& sessionKeyId,
                                                       const Bytes& sessionKey, std::string* error = nullptr);
 [[nodiscard]] Bytes makeGlobalSetOwnerFrame(const std::string& localHostName, const Bytes& sessionKeyId,
-                                            const Bytes& sessionKey, std::string* error = nullptr);
-[[nodiscard]] Bytes makeHeartbeatFrame(std::uint8_t counter, const Bytes& sessionKeyId, const Bytes& sessionKey,
+                                           const Bytes& sessionKey, std::string* error = nullptr);
+[[nodiscard]] Bytes makeGlobalSetOwnerFrame(const std::string& senderHostName, const SetOwnerPayload& owner,
+                                           const Bytes& sessionKeyId, const Bytes& sessionKey,
+                                           std::string* error = nullptr);
+[[nodiscard]] Bytes makeHeartbeatFrame(std::int64_t lastReceivedPacketTime, std::int64_t currentTime,
+                                       const Bytes& sessionKeyId, const Bytes& sessionKey,
                                        std::string* error = nullptr);
 [[nodiscard]] Bytes makeHeartbeatEchoFrame(const Bytes& heartbeatBody, const Bytes& sessionKeyId,
                                            const Bytes& sessionKey, std::string* error = nullptr);
@@ -522,6 +619,9 @@ std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength
                                        const std::string& requestId, const std::string& formatName, const Bytes& data);
 [[nodiscard]] Bytes makeGetFormatDataBody(const std::string& hostName, const std::string& clipboardId,
                                           const std::string& requestId, const std::string& formatName);
+// Clipboard *Frame builders return a wire bundle: one or more concatenated
+// encrypted frames containing ordered GlobalData fragments. Enqueue the bundle
+// atomically in the session FIFO; it is not necessarily a single Marconi frame.
 [[nodiscard]] Bytes makeClipboardUpdateFrame(const std::string& hostName, const std::string& clipboardId,
                                              const std::vector<std::string>& formatNames, const Bytes& sessionKeyId,
                                              const Bytes& sessionKey, std::string* error = nullptr);
@@ -538,6 +638,7 @@ std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength
 
 [[nodiscard]] core::Result<FileDescriptorsPayload> parseFileDescriptorsPayloadResult(const Bytes& payload);
 [[nodiscard]] core::Result<GetFileDescriptorsPayload> parseGetFileDescriptorsPayloadResult(const Bytes& payload);
+[[nodiscard]] core::Result<GetFolderFileDescriptorsPayload> parseGetFolderFileDescriptorsPayloadResult(const Bytes& payload);
 [[nodiscard]] core::Result<GetFileDataPayload> parseGetFileDataPayloadResult(const Bytes& payload);
 [[nodiscard]] core::Result<FileDataPayload> parseFileDataPayloadResult(const Bytes& payload);
 [[nodiscard]] core::Result<ErrorPayload> parseErrorPayloadResult(const Bytes& payload);
@@ -546,19 +647,37 @@ std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength
 
 [[nodiscard]] Bytes makeFileDescriptorsBody(const std::string& hostName, const std::string& clipboardId,
                                             const std::string& requestId,
-                                            const std::vector<FileDescriptor>& descriptors);
+                                            const std::vector<FileDescriptor>& descriptors,
+                                            ClipboardSenderOS senderOS = ClipboardSenderOS::Linux);
 [[nodiscard]] Bytes makeGetFileDescriptorsBody(const std::string& hostName, const std::string& clipboardId,
-                                               const std::string& requestId);
+                                               const std::string& requestId, bool topLevelOnly = false);
+[[nodiscard]] Bytes makeGetFolderFileDescriptorsBody(const std::string& hostName, const std::string& clipboardId,
+                                                    const std::string& requestId, const std::string& folderPath,
+                                                    bool topLevelOnly = false);
+[[nodiscard]] Bytes makeErrorBody(const ErrorPayload& error);
 [[nodiscard]] Bytes makeGetFileDataBody(const std::string& hostName, const std::string& clipboardId,
                                         const std::string& requestId, const std::string& filePath,
-                                        const FileDescriptor& descriptor);
+                                         const FileDescriptor& descriptor, std::uint64_t offset = 0);
+[[nodiscard]] Bytes makeGetFileDataBody(const std::string& hostName, const std::string& clipboardId,
+                                      const std::string& requestId, const std::string& filePath,
+                                      const FileDescriptor& descriptor, std::uint64_t offset,
+                                      std::uint32_t requestedCount);
 [[nodiscard]] Bytes makeFileDataBody(const std::string& hostName, const std::string& clipboardId,
                                      const std::string& requestId, const std::string& filePath,
-                                     const FileDescriptor& descriptor, const Bytes& data, std::uint64_t offset = 0);
+                                      const FileDescriptor& descriptor, const Bytes& data, std::uint64_t offset = 0);
+[[nodiscard]] Bytes makeFileDataBody(const std::string& hostName, const std::string& clipboardId,
+                                   const std::string& requestId, const std::string& filePath,
+                                   const FileDescriptor& descriptor, const Bytes& data, std::uint64_t offset,
+                                   std::uint32_t requestedCount);
 [[nodiscard]] Bytes makeFileDescriptorsFrame(const std::string& hostName, const std::string& clipboardId,
                                              const std::string& requestId,
                                              const std::vector<FileDescriptor>& descriptors, const Bytes& sessionKeyId,
-                                             const Bytes& sessionKey, std::string* error = nullptr);
+                                          const Bytes& sessionKey, std::string* error = nullptr);
+[[nodiscard]] Bytes makeGetFileDataFrame(const std::string& hostName, const std::string& clipboardId,
+                                       const std::string& requestId, const std::string& filePath,
+                                       const FileDescriptor& descriptor, std::uint64_t offset,
+                                       std::uint32_t requestedCount, const Bytes& sessionKeyId,
+                                       const Bytes& sessionKey, std::string* error = nullptr);
 [[nodiscard]] Bytes makeGetFileDescriptorsFrame(const std::string& hostName, const std::string& clipboardId,
                                                 const std::string& requestId, const Bytes& sessionKeyId,
                                                 const Bytes& sessionKey, std::string* error = nullptr);
@@ -570,7 +689,12 @@ std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength
                                       const std::string& requestId, const std::string& filePath,
                                       const FileDescriptor& descriptor, const Bytes& data, const Bytes& sessionKeyId,
                                       const Bytes& sessionKey, std::string* error = nullptr,
-                                      std::uint64_t offset = 0);
+                                       std::uint64_t offset = 0);
+[[nodiscard]] Bytes makeFileDataFrame(const std::string& hostName, const std::string& clipboardId,
+                                    const std::string& requestId, const std::string& filePath,
+                                    const FileDescriptor& descriptor, const Bytes& data, std::uint64_t offset,
+                                    std::uint32_t requestedCount, const Bytes& sessionKeyId,
+                                    const Bytes& sessionKey, std::string* error = nullptr);
 
 [[nodiscard]] bool extractClientHandshakeMaterial(const Bytes& clientBody, Bytes* clientPublicKey, Bytes* sessionKeyId,
                                                   Bytes* clientObject, std::string* error = nullptr);

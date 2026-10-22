@@ -21,6 +21,23 @@ inline constexpr std::size_t kX25519KeySize = 32;
 inline constexpr int kDeviceDataTailLength = 84;
 inline constexpr std::uint32_t kUnsetChannel = 0xffffffffu;
 
+// Read peer strings only after validating their length against the input and
+// a caller-selected policy. Upstream string extraction allocates first.
+inline bool readBoundedString(const Bytes& data, std::size_t* cursor, std::size_t limit, std::string* value) {
+    if (!cursor || !value || *cursor >= data.size() || *cursor > std::size_t(INT32_MAX))
+        return false;
+    int width = 0;
+    const auto length = readEncodedSizeT(data, static_cast<int>(*cursor), &width);
+    if (width <= 0 || length > limit || std::size_t(width) > data.size() - *cursor)
+        return false;
+    const auto start = *cursor + std::size_t(width);
+    if (length > data.size() - start)
+        return false;
+    value->assign(data.data() + start, static_cast<std::size_t>(length));
+    *cursor = start + static_cast<std::size_t>(length);
+    return true;
+}
+
 inline unsigned char byteAt(std::string_view data, std::size_t offset) {
     return static_cast<unsigned char>(data[offset]);
 }

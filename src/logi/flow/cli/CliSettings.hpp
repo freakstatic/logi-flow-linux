@@ -18,4 +18,11 @@ Bytes sendPeerSettingsControlFrame(int sock, const Bytes& sessionKeyId, const By
                                    const Bytes& bootstrapKeyId, const Bytes& bootstrapKey, const Bytes& keyboardLinkTail,
                                    std::string* message);
 
+/// Send the captured Flow peer-removal SettingsPacket over an active tunnel.
+bool sendPeerRemoveFromFlowControlFrame(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
+                                        std::uint32_t localChannel, std::uint32_t peerChannel,
+                                        std::uint32_t settingsCounter, const Bytes& bootstrapKeyId,
+                                        const Bytes& bootstrapKey, const Bytes& keyboardLinkTail,
+                                        std::string* message);
+
 }  // namespace logi::flow::cli

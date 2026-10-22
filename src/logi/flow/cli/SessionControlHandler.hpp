@@ -3,7 +3,10 @@
 
 #include "logi/flow/cli/ClipboardSyncState.hpp"
 #include "logi/flow/cli/ControlDispatcher.hpp"
+#include "logi/flow/cli/ControlInput.hpp"
 #include "logi/flow/cli/PeerState.hpp"  // PersistedPeerState
+#include "logi/flow/cli/SessionReadiness.hpp"
+#include "logi/flow/cli/HidSwitchPolicy.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -23,9 +26,12 @@ struct SessionControlHandler {
 
     // --- active session state (read+write via dispatcher) ---
     bool& connected;
+    bool& unpairRequested;
+    SessionReadiness& readiness;
     const std::string& peerHostName;
     const bool& peerChannelKnown;
     const std::uint32_t& peerChannel;
+    const std::uint32_t& peerKeyboardChannel;
     const int& sessionFrames;
     const Bytes& sessionKeyId;
     const Bytes& sessionKey;
@@ -52,10 +58,11 @@ struct SessionControlHandler {
 
     // --- callbacks supplied by the daemon runtime ---
     std::function<bool(const logi::flow::cli::PersistedPeerState&)> saveKnownPeerState;
-    std::function<bool(std::uint32_t, float, int, bool, std::string*)> sendInitiateFlowCommand;
+    std::function<bool(std::uint32_t, float, int, bool, HidSwitchPolicy, std::string*)> sendInitiateFlowCommand;
 
-    // Main entry point.  Loops accepting and dispatching pending
-    // control clients until no more are pending.  No-op if
+    ControlInput controlInput{};
+
+    // Main entry point. Advances pending nonblocking control clients. No-op if
     // `controlEnabled` is false.
     void process();
 };

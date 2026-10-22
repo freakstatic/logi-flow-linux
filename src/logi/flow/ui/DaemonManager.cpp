@@ -63,7 +63,8 @@ void DaemonManager::probeDaemon() {
     socket.connectToHost(QStringLiteral("127.0.0.1"), static_cast<quint16>(m_controlPort));
     m_lastProbeReachable = socket.waitForConnected(300);
     if (m_lastProbeReachable) {
-        // An empty request is treated as status and consumes pending clipboard data.
+        // Probe liveness without requesting state. Status/pull are non-consuming;
+        // clipboard acknowledgement is an explicit, separate command.
         socket.write("__healthcheck__\n");
         socket.waitForBytesWritten(100);
         socket.waitForReadyRead(100);

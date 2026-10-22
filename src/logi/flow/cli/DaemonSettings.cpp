@@ -36,6 +36,12 @@ std::optional<ConfiguredFlowDevice> loadConfiguredDevice(const std::map<std::str
         if (const auto value = parseInt(it->second); value && *value >= 0 && *value <= 255)
             device.lastKnownFlowChannel = *value;
     }
+    if (const auto it = values.find(prefix + "ProtocolDeviceId"); it != values.end()) {
+        std::uint32_t id = 0;
+        const auto result = std::from_chars(it->second.data(), it->second.data() + it->second.size(), id);
+        if (result.ec == std::errc{} && result.ptr == it->second.data() + it->second.size() && id != 0xffffffffu)
+            device.protocolDeviceId = id;
+    }
     return device;
 }
 
@@ -47,6 +53,8 @@ void saveConfiguredDevice(std::ostream& out, const std::string& prefix, const Co
         << prefix << "ProductId=" << device.productId << "\n";
     if (device.lastKnownFlowChannel.has_value())
         out << prefix << "LastKnownFlowChannel=" << device.lastKnownFlowChannel.value() << "\n";
+    if (device.protocolDeviceId)
+        out << prefix << "ProtocolDeviceId=" << *device.protocolDeviceId << "\n";
 }
 
 }  // namespace

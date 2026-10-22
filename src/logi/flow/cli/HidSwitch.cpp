@@ -1,4 +1,5 @@
 #include "logi/flow/cli/HidSwitch.hpp"
+#include "logi/flow/cli/HidppReply.hpp"
 
 #include "logi/flow/cli/CliCommon.hpp"
 #include "logi/flow/cli/CliUsage.hpp"
@@ -174,7 +175,6 @@ Bytes hidppSendAndReceive(int fd, std::uint8_t deviceIndex, std::uint8_t feature
     if (write(fd, report.data(), report.size()) != static_cast<ssize_t>(report.size()))
         return {};
     const auto start = Clock::now();
-    Bytes fallback;
     while (elapsedMs(start) < timeoutMs) {
         const int remaining = std::max(1, timeoutMs - static_cast<int>(elapsedMs(start)));
         if (!fdReadable(fd, remaining))
@@ -186,17 +186,10 @@ Bytes hidppSendAndReceive(int fd, std::uint8_t deviceIndex, std::uint8_t feature
         Bytes response(reinterpret_cast<const char*>(buf.data()), static_cast<std::size_t>(n));
         if (allResponses)
             allResponses->push_back(response);
-        if (fallback.empty())
-            fallback = response;
-        const std::uint8_t reportId = u8(response[0]);
-        if (response.size() >= 4 && (reportId == kHidppReportLong || reportId == kHidppReportShort)) {
-            const std::uint8_t respFeature = u8(response[2]);
-            const std::uint8_t respFunction = u8(response[3]) & 0xf0;
-            if (respFeature == featureIndex && respFunction == (function & 0xf0))
-                return response;
-        }
+        if (matchesHidppReply(response, deviceIndex, featureIndex, report[3]))
+            return response;
     }
-    return fallback;
+    return {};
 }
 
 HidppFeatureProbe probeHidppFeature(int fd, std::uint8_t deviceIndex, std::uint16_t featureId, int timeoutMs) {
@@ -224,7 +217,8 @@ HidppHostInfo getHidppHostInfo(int fd, std::uint8_t deviceIndex, std::uint8_t ch
         u8(info.response[2]) == changeHostFeatureIndex && (u8(info.response[3]) & 0xf0) == 0x00) {
         info.valid = true;
         info.numHosts = u8(info.response[4]);
-        info.currentHost = u8(info.response[5]);
+        if (info.numHosts > 0 && u8(info.response[5]) < info.numHosts)
+            info.currentHost = u8(info.response[5]);
         info.flags = u8(info.response[6]);
     }
     return info;

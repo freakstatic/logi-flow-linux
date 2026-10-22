@@ -4,7 +4,7 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
+#include <limits>
 
 namespace logi::flow::lib {
 namespace tutil = thekogans::util;
@@ -12,14 +12,10 @@ namespace tutil = thekogans::util;
 namespace {
 
 constexpr std::string_view kSettingsLayout = "horizontal";
-constexpr int kPreferredCompactSettingsStateBlobLength = 22;
-constexpr int kMinCompactSettingsStateBlobLength = 20;
-constexpr int kMaxCompactSettingsStateBlobLength = 28;
-constexpr std::array<tutil::ui8, 4> kSettingsStateBlobPrefix = {0x01, 0x00, 0x01, 0x01};
-constexpr std::array<tutil::ui8, 8> kKnownKeyboardLinkToken = {0x00, 0x06, 0xb3, 0x5b, 0x42, 0xc4, 0x57, 0x36};
+constexpr int kSettingsFieldsLength = 14;
+constexpr std::size_t kSettingsPeerCount = 3;
+constexpr std::array<tutil::ui8, 4> kSettingsFlagsPrefix = {0x01, 0x00, 0x01, 0x01};
 constexpr std::array<tutil::ui8, 8> kUnknownKeyboardLinkToken = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
-constexpr std::array<tutil::ui8, 4> kZeroStateWord = {0x00, 0x00, 0x00, 0x00};
-constexpr std::array<tutil::ui8, 4> kUnsetStateWord = {0xff, 0xff, 0xff, 0xff};
 
 struct SettingsPayloadHeader {
     std::uint32_t channel = 0;
@@ -41,50 +37,62 @@ Bytes makeSettingsPayloadPrefix(std::uint32_t localChannel, std::uint32_t settin
     return bytesFromBuffer(payload);
 }
 
-Bytes makeSettingsStateBlob(std::uint32_t localKeyboardChannel, std::uint32_t peerKeyboardChannel) {
-    // Captures show a fixed 22-byte state blob:
-    //   prefix[4] + reserved[1] + keyboardLinkEnabled[1] +
-    //   linkToken[8] + reservedWord[4] + tailWord[4]
-    // When keyboard channels are unknown, the token/tail words use the
-    // all-0xff placeholder values. Otherwise the token is fixed and the
-    // trailing words are zeroed.
+Bytes makeSettingsFields(std::uint32_t localKeyboardChannel, std::uint32_t peerKeyboardChannel) {
+    // Native version 1: six bools, keyboardId and keyboardSerialNumber.
+    // The former 22-byte blob incorrectly included the first row's channels.
+    // Keep the existing flag/identity selection; reconciliation is separate.
+    const auto identity = configuredKeyboardIdentity();
     const bool keyboardChannelsUnknown = localKeyboardChannel == kUnsetChannel && peerKeyboardChannel == kUnsetChannel;
-    const bool keyboardLinkEnabled = localKeyboardChannel != 0 && localKeyboardChannel != kUnsetChannel;
-    tutil::NetworkBuffer blob(kPreferredCompactSettingsStateBlobLength);
-    blob.Write(kSettingsStateBlobPrefix.data(), kSettingsStateBlobPrefix.size());
-    blob << static_cast<tutil::ui8>(0x00) << static_cast<tutil::ui8>(keyboardLinkEnabled ? 0x01 : 0x00);
-    if (keyboardChannelsUnknown) {
-        blob.Write(kUnknownKeyboardLinkToken.data(), kUnknownKeyboardLinkToken.size());
-        blob.Write(kZeroStateWord.data(), kZeroStateWord.size());
-        blob.Write(kUnsetStateWord.data(), kUnsetStateWord.size());
+    // This is a HID host index, not a boolean/one-based Flow row selector.
+    // The native keyboard path passes it directly to ChangeHost; zero is valid.
+    const bool keyboardLinkEnabled = localKeyboardChannel != kUnsetChannel && !identity.empty();
+    tutil::NetworkBuffer fields(kSettingsFieldsLength);
+    fields.Write(kSettingsFlagsPrefix.data(), kSettingsFlagsPrefix.size());
+    fields << static_cast<tutil::ui8>(0x00) << static_cast<tutil::ui8>(keyboardLinkEnabled ? 0x01 : 0x00);
+    if (keyboardChannelsUnknown || identity.empty()) {
+        fields.Write(kUnknownKeyboardLinkToken.data(), kUnknownKeyboardLinkToken.size());
     } else {
-        blob.Write(kKnownKeyboardLinkToken.data(), kKnownKeyboardLinkToken.size());
-        blob.Write(kZeroStateWord.data(), kZeroStateWord.size());
-        blob.Write(kZeroStateWord.data(), kZeroStateWord.size());
+        fields.Write(identity.data(), identity.size());
     }
-    return bytesFromBuffer(blob);
+    return bytesFromBuffer(fields);
 }
 
 Bytes makeSettingsPayload(std::uint32_t localChannel, std::uint32_t settingsCounter, std::uint32_t localKeyboardChannel,
                           std::uint32_t peerKeyboardChannel) {
     Bytes payload = makeSettingsPayloadPrefix(localChannel, settingsCounter);
-    payload.append(makeSettingsStateBlob(localKeyboardChannel, peerKeyboardChannel));
+    payload.append(makeSettingsFields(localKeyboardChannel, peerKeyboardChannel));
     return payload;
+}
+
+bool readSettingsString(const Bytes& payload, int* cursor, std::string* value) {
+    if (*cursor < 0 || static_cast<std::size_t>(*cursor) >= payload.size())
+        return false;
+    int lengthBytes = 0;
+    const auto length = readEncodedSizeT(payload, *cursor, &lengthBytes);
+    if (lengthBytes <= 0 || length > 64)
+        return false;
+    const auto start = static_cast<std::size_t>(*cursor) + lengthBytes;
+    if (start > payload.size() || length > payload.size() - start)
+        return false;
+    value->assign(payload.data() + start, static_cast<std::size_t>(length));
+    *cursor = static_cast<int>(start + length);
+    return true;
 }
 
 bool parseSettingsPayloadHeader(const Bytes& payload, SettingsPayloadHeader* header) {
     if (!header)
         return false;
     const auto identity = deviceIdentity();
-    if (payload.size() < identity.size() + 8 || payload.substr(0, identity.size()) != identity)
+    if (payload.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+        payload.size() < identity.size() + 8 || payload.substr(0, identity.size()) != identity)
         return false;
 
     try {
         tutil::TenantReadBuffer reader(tutil::NetworkEndian, payload.data() + identity.size(),
                                        payload.size() - identity.size());
-        reader >> header->channel >> header->settingsCounter >> header->layout;
+        reader >> header->channel >> header->settingsCounter;
         header->rowsOffset = static_cast<int>(identity.size() + reader.GetDataConsumed());
-        return true;
+        return readSettingsString(payload, &header->rowsOffset, &header->layout);
     } catch (...) {
         return false;
     }
@@ -98,12 +106,16 @@ bool isRemoveFromFlowRow(const SettingsRow& row) {
     return row.hostName.find("--remove-from-flow") != std::string::npos;
 }
 
+bool isEmptySettingsSlot(const SettingsRow& row) {
+    return !row.isCompact && row.hostName.empty() && row.keyboardChannel == kUnsetChannel;
+}
+
 bool isDeferRemovalRow(const SettingsRow& row) {
     return row.hostName.find("--remove") != std::string::npos;
 }
 
-bool isCompactLocalSettingsRow(const SettingsRow& row, const std::string& localHostName) {
-    return row.isCompact && row.hostName == localHostName;
+bool isChannelZeroLocalSettingsRow(const SettingsRow& row, const std::string& localHostName) {
+    return row.channel == 0 && row.hostName == localHostName;
 }
 
 bool isLocalSettingsRow(const SettingsRow& row, const std::string& localHostName) {
@@ -137,24 +149,11 @@ bool rowRequiresDefer(const SettingsRow& row, const std::string& peerHostName) {
     return !isPeerKeyboardPlaceholderRow(row, peerHostName);
 }
 
-void appendCompactSettingsRow(Bytes* payload, const std::string& hostName, bool enabled) {
-    if (!payload)
-        return;
-    tutil::NetworkBuffer row(tutil::SizeT(hostName.size()).Size() + hostName.size() + sizeof(tutil::ui8));
-    row << tutil::SizeT(hostName.size());
-    if (!hostName.empty())
-        row.Write(hostName.data(), hostName.size());
-    row << static_cast<tutil::ui8>(enabled ? 1 : 0);
-    payload->append(bytesFromBuffer(row));
-}
-
 void appendFullSettingsRow(Bytes* payload, const std::string& hostName, bool enabled, std::uint32_t channel,
                            std::uint32_t keyboardChannel) {
     if (!payload)
         return;
     const std::uint32_t rowChannel = flowSlotFromLocalChannel(channel);
-    if (keyboardChannel == 0)
-        keyboardChannel = rowChannel;
     tutil::NetworkBuffer row(sizeof(tutil::ui32) * 2 + tutil::SizeT(hostName.size()).Size() + hostName.size() +
                              sizeof(tutil::ui8));
     row << static_cast<tutil::ui32>(rowChannel) << static_cast<tutil::ui32>(keyboardChannel)
@@ -163,22 +162,6 @@ void appendFullSettingsRow(Bytes* payload, const std::string& hostName, bool ena
         row.Write(hostName.data(), hostName.size());
     row << static_cast<tutil::ui8>(enabled ? 1 : 0);
     payload->append(bytesFromBuffer(row));
-}
-
-bool hostLooksReasonable(const Bytes& payload, int hostOffset, std::uint64_t hostLengthValue) {
-    if (hostOffset < 0 || hostLengthValue == 0 || hostLengthValue > 64)
-        return false;
-    const auto offset = static_cast<std::size_t>(hostOffset);
-    if (offset > payload.size() || hostLengthValue > payload.size() - offset)
-        return false;
-
-    const auto hostLength = static_cast<std::size_t>(hostLengthValue);
-    for (std::size_t i = 0; i < hostLength; ++i) {
-        const unsigned char c = byteAt(payload, offset + i);
-        if (!(std::isalnum(c) || c == '-' || c == '_' || c == '.'))
-            return false;
-    }
-    return true;
 }
 
 bool tryParseFullRow(const Bytes& payload, int rowOffset, SettingsRow* row, int* nextCursor) {
@@ -193,16 +176,9 @@ bool tryParseFullRow(const Bytes& payload, int rowOffset, SettingsRow* row, int*
     if (!validChannel || !validKeyboardChannel)
         return false;
 
-    int hostLengthBytes = 0;
-    const auto hostLengthValue = readEncodedSizeT(payload, rowOffset + 8, &hostLengthBytes);
-    const int hostOffset = rowOffset + 8 + hostLengthBytes;
-    if (hostLengthBytes <= 0)
+    int enabledOffset = rowOffset + 8;
+    if (!readSettingsString(payload, &enabledOffset, &row->hostName))
         return false;
-    const bool emptyHost = hostLengthValue == 0;
-    if (!emptyHost && !hostLooksReasonable(payload, hostOffset, hostLengthValue))
-        return false;
-
-    const int enabledOffset = hostOffset + static_cast<int>(hostLengthValue);
     if (enabledOffset >= static_cast<int>(payload.size()))
         return false;
     const std::uint8_t enabled = static_cast<std::uint8_t>(payload[enabledOffset]);
@@ -212,68 +188,7 @@ bool tryParseFullRow(const Bytes& payload, int rowOffset, SettingsRow* row, int*
     row->channel = channel;
     row->keyboardChannel = keyboardChannel;
     row->enabled = enabled;
-    if (emptyHost) {
-        row->hostName.clear();
-    } else {
-        row->hostName.assign(payload.data() + hostOffset, payload.data() + hostOffset + hostLengthValue);
-    }
-    *nextCursor = enabledOffset + 1;
-    return true;
-}
-
-bool tryParseCompactZeroRow(const Bytes& payload, int rowOffset, SettingsRow* row, int* nextCursor) {
-    if (!row || !nextCursor || rowOffset >= static_cast<int>(payload.size()))
-        return false;
-    int hostLengthBytes = 0;
-    const auto hostLengthValue = readEncodedSizeT(payload, rowOffset, &hostLengthBytes);
-    const int hostOffset = rowOffset + hostLengthBytes;
-    if (hostLengthBytes <= 0 || !hostLooksReasonable(payload, hostOffset, hostLengthValue))
-        return false;
-
-    const int enabledOffset = hostOffset + static_cast<int>(hostLengthValue);
-    if (enabledOffset >= static_cast<int>(payload.size()))
-        return false;
-    const std::uint8_t enabled = static_cast<std::uint8_t>(payload[enabledOffset]);
-    if (enabled > 1)
-        return false;
-
-    row->channel = 0;
-    row->keyboardChannel = 0;
-    row->hostName.assign(payload.data() + hostOffset, payload.data() + hostOffset + hostLengthValue);
-    row->enabled = enabled;
-    row->isCompact = true;
-    *nextCursor = enabledOffset + 1;
-    return true;
-}
-
-bool tryParseCompactPeerRow(const Bytes& payload, int rowOffset, SettingsRow* row, int* nextCursor) {
-    if (!row || !nextCursor || rowOffset + 5 > static_cast<int>(payload.size()))
-        return false;
-    const auto channel = readNetworkValue<tutil::ui32>(payload, rowOffset);
-    if (!channel.has_value())
-        return false;
-    const bool validChannel = isValidSettingsChannel(channel.value());
-    if (!validChannel)
-        return false;
-
-    int hostLengthBytes = 0;
-    const auto hostLengthValue = readEncodedSizeT(payload, rowOffset + 4, &hostLengthBytes);
-    const int hostOffset = rowOffset + 4 + hostLengthBytes;
-    if (hostLengthBytes <= 0 || !hostLooksReasonable(payload, hostOffset, hostLengthValue))
-        return false;
-
-    const int enabledOffset = hostOffset + static_cast<int>(hostLengthValue);
-    if (enabledOffset >= static_cast<int>(payload.size()))
-        return false;
-    const std::uint8_t enabled = static_cast<std::uint8_t>(payload[enabledOffset]);
-    if (enabled > 1)
-        return false;
-
-    row->channel = channel.value();
-    row->keyboardChannel = channel.value();
-    row->hostName.assign(payload.data() + hostOffset, payload.data() + hostOffset + hostLengthValue);
-    row->enabled = enabled;
-    row->isCompact = true;
+    row->isCompact = false;
     *nextCursor = enabledOffset + 1;
     return true;
 }
@@ -283,23 +198,13 @@ bool parseRowsAtOffset(const Bytes& payload, int startOffset, std::vector<Settin
         return false;
     std::vector<SettingsRow> candidateRows;
     int cursor = startOffset;
-    while (cursor < static_cast<int>(payload.size())) {
+    for (std::size_t i = 0; i < kSettingsPeerCount; ++i) {
         SettingsRow row;
         int nextCursor = cursor;
-        if (tryParseFullRow(payload, cursor, &row, &nextCursor) ||
-            tryParseCompactZeroRow(payload, cursor, &row, &nextCursor) ||
-            tryParseCompactPeerRow(payload, cursor, &row, &nextCursor)) {
-            if (!row.hostName.empty() || !row.isCompact)
-                candidateRows.push_back(row);
-            cursor = nextCursor;
-            continue;
-        }
-        if (cursor + 2 <= static_cast<int>(payload.size()) &&
-            payload.substr(static_cast<std::size_t>(cursor), 2) == hexToBytes("0101")) {
-            cursor += 2;
-            continue;
-        }
-        break;
+        if (!tryParseFullRow(payload, cursor, &row, &nextCursor))
+            return false;
+        candidateRows.push_back(std::move(row));
+        cursor = nextCursor;
     }
     if (candidateRows.empty() || cursor != static_cast<int>(payload.size()))
         return false;
@@ -307,23 +212,49 @@ bool parseRowsAtOffset(const Bytes& payload, int startOffset, std::vector<Settin
     return true;
 }
 
-std::vector<SettingsRow> findBestSettingsRows(const Bytes& payload, int rowsBaseOffset) {
+std::vector<SettingsRow> emptySettingsRows(std::uint32_t localChannel, std::uint32_t peerChannel) {
+    // Retain both existing channel namespaces; never serialize a fourth row.
+    const std::uint32_t first = std::max(localChannel, peerChannel) == 3 ? 1 : 0;
+    if (localChannel < first || localChannel > first + 2 || peerChannel < first || peerChannel > first + 2)
+        return {};
     std::vector<SettingsRow> rows;
-    std::vector<SettingsRow> bestRows;
-    if (parseRowsAtOffset(payload, rowsBaseOffset + kPreferredCompactSettingsStateBlobLength, &bestRows))
-        rows = bestRows;
-
-    for (int blobLength = kMinCompactSettingsStateBlobLength; blobLength <= kMaxCompactSettingsStateBlobLength;
-         ++blobLength) {
-        if (blobLength == kPreferredCompactSettingsStateBlobLength)
-            continue;
-        std::vector<SettingsRow> candidateRows;
-        if (!parseRowsAtOffset(payload, rowsBaseOffset + blobLength, &candidateRows))
-            continue;
-        if (candidateRows.size() > rows.size())
-            rows = std::move(candidateRows);
-    }
+    for (std::uint32_t channel = first; channel < first + kSettingsPeerCount; ++channel)
+        rows.push_back({false, channel, kUnsetChannel, "", 1});
     return rows;
+}
+
+bool validSettingsRows(const std::vector<SettingsRow>& rows) {
+    if (rows.size() != kSettingsPeerCount)
+        return false;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (!isValidSettingsChannel(rows[i].channel) || !isValidSettingsChannel(rows[i].keyboardChannel) ||
+            rows[i].hostName.size() > 64 || rows[i].enabled > 1)
+            return false;
+        for (std::size_t j = 0; j < i; ++j)
+            if (rows[i].channel == rows[j].channel)
+                return false;
+    }
+    return true;
+}
+
+bool updateSettingsRow(std::vector<SettingsRow>* rows, const std::string& hostName, std::uint32_t channel,
+                       std::uint32_t keyboardChannel, bool enabled) {
+    // Prefer the existing host row, falling back to its requested channel.
+    auto it = std::find_if(rows->begin(), rows->end(), [&](const auto& row) {
+        return !hostName.empty() && row.hostName == hostName;
+    });
+    if (it == rows->end())
+        it = std::find_if(rows->begin(), rows->end(), [&](const auto& row) { return row.channel == channel; });
+    if (it == rows->end())
+        return false;
+    *it = {false, channel, keyboardChannel,
+           hostName, static_cast<std::uint8_t>(enabled)};
+    return true;
+}
+
+void appendSettingsRows(Bytes* payload, const std::vector<SettingsRow>& rows) {
+    for (const auto& row : rows)
+        appendFullSettingsRow(payload, row.hostName, row.enabled != 0, row.channel, row.keyboardChannel);
 }
 
 void logSettingsPacket(const std::string& localHostName, std::uint32_t localChannel, std::uint32_t localKeyboardChannel,
@@ -345,22 +276,14 @@ Bytes makeSettingsBody(const std::string& localHostName, std::uint32_t localChan
     logSettingsPacket(localHostName, localChannel, localKeyboardChannel, peerHostName, peerChannel, peerKeyboardChannel,
                       settingsCounter, peerEnabled, localEnabled);
 
-    const bool includePeerRow = !peerHostName.empty();
+    auto rows = emptySettingsRows(localChannel, peerHostName.empty() ? localChannel : peerChannel);
+    if (rows.empty() || (!peerHostName.empty() && (localChannel == peerChannel || localHostName == peerHostName)) ||
+        !updateSettingsRow(&rows, localHostName, localChannel, localKeyboardChannel, localEnabled) ||
+        (!peerHostName.empty() && !updateSettingsRow(&rows, peerHostName, peerChannel, peerKeyboardChannel, peerEnabled)) ||
+        !validSettingsRows(rows))
+        return {};
     Bytes payload = makeSettingsPayload(localChannel, settingsCounter, localKeyboardChannel, peerKeyboardChannel);
-
-    if (localChannel == 0) {
-        appendCompactSettingsRow(&payload, localHostName, localEnabled);
-        if (includePeerRow) {
-            for (std::uint32_t gapChannel = 1; gapChannel < peerChannel; ++gapChannel)
-                appendFullSettingsRow(&payload, "", true, gapChannel, kUnsetChannel);
-            appendFullSettingsRow(&payload, peerHostName, peerEnabled, peerChannel, peerKeyboardChannel);
-        }
-    } else {
-        appendFullSettingsRow(&payload, localHostName, localEnabled, localChannel, localKeyboardChannel);
-        if (includePeerRow)
-            appendFullSettingsRow(&payload, peerHostName, peerEnabled, peerChannel, peerKeyboardChannel);
-    }
-
+    appendSettingsRows(&payload, rows);
     return makeFarsPacket("SettingsPacket", 1, payload);
 }
 
@@ -371,6 +294,26 @@ Bytes makeSettingsBody(const std::string& localHostName, std::uint32_t localChan
                             localEnabled, defaultSettingsKeyboardChannel(localChannel), peerKeyboardChannel);
 }
 
+Bytes makeRemoveFromFlowSettingsBody(std::uint32_t localChannel, std::uint32_t peerChannel,
+                                     std::uint32_t settingsCounter) {
+    constexpr const char* kRemoveFromFlow = "--remove-from-flow";
+    logSettingsPacket(kRemoveFromFlow, localChannel, kUnsetChannel, kRemoveFromFlow, peerChannel, kUnsetChannel,
+                      settingsCounter, true, true);
+
+    // Match the Windows Options+ removal SettingsPacket: keyboard linking is
+    // disabled, both peer rows carry the removal marker, and unused slots are
+    // retained as enabled empty rows. Every row includes both channel fields.
+    auto rows = emptySettingsRows(localChannel, peerChannel);
+    if (rows.empty() || localChannel == peerChannel)
+        return {};
+    Bytes payload = makeSettingsPayload(localChannel, settingsCounter, kUnsetChannel, kUnsetChannel);
+    for (auto& row : rows)
+        if (row.channel == localChannel || row.channel == peerChannel)
+            row.hostName = kRemoveFromFlow;
+    appendSettingsRows(&payload, rows);
+    return makeFarsPacket("SettingsPacket", 1, payload);
+}
+
 Bytes makeSettingsBodyFromTemplateRows(const std::vector<SettingsRow>& templateRows, const std::string& localHostName,
                                        std::uint32_t localChannel, std::uint32_t localKeyboardChannel,
                                        const std::string& peerHostName, std::uint32_t peerChannel,
@@ -379,48 +322,19 @@ Bytes makeSettingsBodyFromTemplateRows(const std::vector<SettingsRow>& templateR
     logSettingsPacket(localHostName, localChannel, localKeyboardChannel, peerHostName, peerChannel, peerKeyboardChannel,
                       settingsCounter, peerEnabled, localEnabled);
 
-    const bool includePeerRow = !peerHostName.empty();
+    if (templateRows.empty())
+        return makeSettingsBody(localHostName, localChannel, peerHostName, peerChannel, settingsCounter,
+                                peerEnabled, localEnabled, localKeyboardChannel, peerKeyboardChannel);
+    if (!validSettingsRows(templateRows) ||
+        (!peerHostName.empty() && (localChannel == peerChannel || localHostName == peerHostName)))
+        return {};
+    auto rows = templateRows;
+    if (!updateSettingsRow(&rows, localHostName, localChannel, localKeyboardChannel, localEnabled) ||
+        (!peerHostName.empty() && !updateSettingsRow(&rows, peerHostName, peerChannel, peerKeyboardChannel, peerEnabled)) ||
+        !validSettingsRows(rows))
+        return {};
     Bytes payload = makeSettingsPayload(localChannel, settingsCounter, localKeyboardChannel, peerKeyboardChannel);
-
-    bool wroteLocalCompactRow = false;
-    bool wroteLocalFullRow = false;
-    bool wrotePeerRow = false;
-    for (const auto& row : templateRows) {
-        if (row.isCompact) {
-            if (row.hostName == localHostName) {
-                appendCompactSettingsRow(&payload, localHostName, localEnabled);
-                wroteLocalCompactRow = true;
-            } else if (row.hostName == peerHostName) {
-                appendCompactSettingsRow(&payload, peerHostName, peerEnabled);
-            } else {
-                appendCompactSettingsRow(&payload, row.hostName, row.enabled != 0);
-            }
-            continue;
-        }
-
-        if (row.channel == localChannel || (!row.hostName.empty() && row.hostName == localHostName)) {
-            appendFullSettingsRow(&payload, localHostName, localEnabled, localChannel, localKeyboardChannel);
-            wroteLocalFullRow = true;
-            continue;
-        }
-        if (row.channel == peerChannel || (!row.hostName.empty() && row.hostName == peerHostName)) {
-            appendFullSettingsRow(&payload, peerHostName, peerEnabled, peerChannel, peerKeyboardChannel);
-            wrotePeerRow = true;
-            continue;
-        }
-
-        appendFullSettingsRow(&payload, row.hostName, row.enabled != 0, row.channel, row.keyboardChannel);
-    }
-
-    if (!wroteLocalCompactRow && !wroteLocalFullRow) {
-        if (localChannel == 0)
-            appendCompactSettingsRow(&payload, localHostName, localEnabled);
-        else
-            appendFullSettingsRow(&payload, localHostName, localEnabled, localChannel, localKeyboardChannel);
-    }
-    if (includePeerRow && !wrotePeerRow)
-        appendFullSettingsRow(&payload, peerHostName, peerEnabled, peerChannel, peerKeyboardChannel);
-
+    appendSettingsRows(&payload, rows);
     return makeFarsPacket("SettingsPacket", 1, payload);
 }
 
@@ -431,11 +345,32 @@ std::uint32_t settingsCounterFromPayload(const Bytes& payload, std::uint32_t fal
     return header.settingsCounter;
 }
 
+std::optional<Bytes> parseSettingsKeyboardIdentity(const Bytes& payload) {
+    if (parseSettingsRows(payload).size() != kSettingsPeerCount)
+        return std::nullopt;
+    SettingsPayloadHeader header;
+    if (!parseSettingsPayloadHeader(payload, &header) ||
+        payload.size() - std::size_t(header.rowsOffset) < kSettingsFieldsLength)
+        return std::nullopt;
+    const auto identity = payload.substr(std::size_t(header.rowsOffset) + 6, 8);
+    if (readU32BeAt(identity, 0) == kUnsetChannel || readU32BeAt(identity, 4) == kUnsetChannel)
+        return std::nullopt;
+    return identity;
+}
+
 std::vector<SettingsRow> parseSettingsRows(const Bytes& payload) {
     SettingsPayloadHeader header;
     if (!parseSettingsPayloadHeader(payload, &header))
         return {};
-    return findBestSettingsRows(payload, header.rowsOffset);
+    if (payload.size() - static_cast<std::size_t>(header.rowsOffset) < kSettingsFieldsLength)
+        return {};
+    for (int flag = 0; flag < 6; ++flag)
+        if (byteAt(payload, header.rowsOffset + flag) > 1)
+            return {};
+    std::vector<SettingsRow> rows;
+    if (!parseRowsAtOffset(payload, header.rowsOffset + kSettingsFieldsLength, &rows))
+        return {};
+    return rows;
 }
 
 SettingsReplyPlan analyzeSettingsReplyPlan(const std::vector<SettingsRow>& rows, const std::string& localHostName,
@@ -459,7 +394,12 @@ SettingsReplyPlan analyzeSettingsReplyPlan(const std::vector<SettingsRow>& rows,
             sawRemoveFromFlowRow = true;
             continue;
         }
-        if (isCompactLocalSettingsRow(row, localHostName) || isPlaceholderLocalLinkRow(row, localChannel))
+        // Windows removal SettingsPackets can retain a blank, unset slot at a
+        // different channel than the normal local-link placeholder. It has no
+        // host semantics and must not make an otherwise all-removal packet look
+        // like an incomplete pairing update.
+        if (isChannelZeroLocalSettingsRow(row, localHostName) || isPlaceholderLocalLinkRow(row, localChannel) ||
+            isEmptySettingsSlot(row))
             continue;
         sawNonRemoveSemanticRow = true;
     }
@@ -468,17 +408,20 @@ SettingsReplyPlan analyzeSettingsReplyPlan(const std::vector<SettingsRow>& rows,
         return plan;
     }
 
-    bool sawCompactLocalRow = false;
+    bool sawChannelZeroLocalRow = false;
     bool sawPlaceholderLocalLinkRow = false;
+    bool sawVacantFlowSlot = false;
     bool sawPlaceholderPeerRow = false;
     bool sawPeerRow = false;
     std::uint32_t peerKeyboardChannelFromRows = peerChannel;
     for (const auto& row : rows) {
-        if (isCompactLocalSettingsRow(row, localHostName)) {
-            sawCompactLocalRow = true;
+        if (isEmptySettingsSlot(row) && row.channel < 3 && row.channel != localChannel && row.channel != peerChannel)
+            sawVacantFlowSlot = true;
+        if (isChannelZeroLocalSettingsRow(row, localHostName)) {
+            sawChannelZeroLocalRow = true;
             continue;
         }
-        if (isPlaceholderLocalLinkRow(row, localChannel)) {
+        if (isPlaceholderLocalLinkRow(row, localChannel) && row.channel != peerChannel) {
             sawPlaceholderLocalLinkRow = true;
             continue;
         }
@@ -490,7 +433,13 @@ SettingsReplyPlan analyzeSettingsReplyPlan(const std::vector<SettingsRow>& rows,
                 peerKeyboardChannelFromRows = row.keyboardChannel;
         }
     }
-    if (sawCompactLocalRow && sawPlaceholderLocalLinkRow && sawPeerRow) {
+    // Windows can leave either of the other Flow slots vacant. In particular,
+    // channels 0/1 may be occupied with an empty channel 2, not a placeholder at
+    // the local keyboard-link channel (1). Require exactly the two expected host
+    // rows plus a separate vacant slot before accepting this additional shape.
+    const bool hasVacantThirdFlowSlot =
+        rows.size() == 3 && localChannel == 0 && peerChannel > 0 && peerChannel < 3 && sawVacantFlowSlot;
+    if (sawChannelZeroLocalRow && (sawPlaceholderLocalLinkRow || hasVacantThirdFlowSlot) && sawPeerRow) {
         plan.action = SettingsReplyPlan::Action::Reply;
         plan.peerRowConfirmed = true;
         plan.peerKeyboardChannel = KeyboardChannelId(sawPlaceholderPeerRow ? peerChannel : peerKeyboardChannelFromRows);
@@ -499,6 +448,11 @@ SettingsReplyPlan analyzeSettingsReplyPlan(const std::vector<SettingsRow>& rows,
 
     int localRowCount = 0;
     for (const auto& row : rows) {
+        // The old heuristic dropped an empty first/channel-zero row entirely.
+        // Preserve the occupied-channel 1/2 confirmation path now that decoding
+        // correctly retains that vacant slot (see reconciliation fixtures).
+        if (isEmptySettingsSlot(row) && row.channel == 0 && localChannel != 0 && peerChannel != 0)
+            continue;
         if (rowRequiresDefer(row, peerHostName)) {
             plan.action = SettingsReplyPlan::Action::Defer;
             return plan;

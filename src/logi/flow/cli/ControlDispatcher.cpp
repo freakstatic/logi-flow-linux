@@ -4,6 +4,7 @@
 #include "logi/flow/cli/CliCommon.hpp"   // elapsedMs, tokenValue, parseInt, parseDouble, fmtFloat
 #include "logi/flow/cli/CliPeers.hpp"    // peersControlReply
 #include "logi/flow/cli/SocketUtil.hpp"  // validIpOrAny
+#include "logi/flow/cli/SessionReadiness.hpp"
 
 #include <algorithm>
 #include <sstream>
@@ -29,24 +30,29 @@ void clearRemoteClipboardFiles(ClipboardSyncState& state) {
 }  // namespace
 
 Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens, bool isConnected,
-                                             const std::string& peerHostName, bool peerChannelKnown,
-                                             std::uint32_t peerChannel, int sessionFrames, const Bytes& sessionKeyId,
-                                             const std::function<Bytes()>& sendSwitch) {
+                                             bool sessionReadyForUnpair, const std::string& peerHostName,
+                                             bool peerChannelKnown, std::uint32_t peerChannel, int sessionFrames,
+                                             const Bytes& sessionKeyId,
+                                             const std::function<Bytes()>& sendSwitch,
+                                             const std::function<bool(std::string*)>& sendUnpair) {
     if (tokens.empty() || tokens[0] == "status") {
-        const bool paired = peerState.valid;
+        const bool paired = SessionReadiness::paired(peerState);
         const std::string statusPeerHostName =
             isConnected ? (!peerHostName.empty() ? peerHostName : peerState.peerHostName) : peerState.peerHostName;
         const bool statusPeerChannelKnown = peerChannelKnown || peerState.valid;
         const std::uint32_t statusPeerChannel = peerChannelKnown ? peerChannel : peerState.peerChannel;
         const bool fileClipboardActive = !clipboardState.remoteFileClipboardId.empty();
         std::ostringstream r;
-        r << "ok connected=" << (isConnected ? 1 : 0) << " paired=" << (paired ? 1 : 0)
+        r << "ok connected=" << (isConnected ? 1 : 0) << " ready="
+          << (isConnected && sessionReadyForUnpair ? 1 : 0) << " paired=" << (paired ? 1 : 0)
           << " advertising=" << (adState.advertisingActive(daemonStart) ? 1 : 0)
           << " pairing=" << (adState.pairingAdvertiseActive(daemonStart) ? 1 : 0)
           << " advertiseRemainingMs=" << adState.advertiseRemainingMs(daemonStart) << " peer=" << statusPeerHostName
           << " peerAddress=" << (peerState.valid ? peerState.peerAddress : "")
           << " peerChannel=" << (statusPeerChannelKnown ? std::to_string(statusPeerChannel) : "unknown")
-          << " enabled=" << (peerState.enabled ? "true" : "false") << " flowChannel=" << localChannel
+          << " enabled=" << (peerState.enabled ? "true" : "false")
+          << " peerEnabled=" << (peerState.enabled ? "true" : "false")
+          << " flowEnabled=" << (flowServiceEnabled ? 1 : 0) << " flowChannel=" << localChannel
           << " flowSlot=" << flowSlotFromLocalChannel(std::uint32_t(localChannel)) << " sessionFrames=" << sessionFrames
           << " sessionKeyId=" << bytesToHex(logi::flow::cli::left(sessionKeyId, 8))
           << " clipboardPending=" << (clipboardState.remotePending || fileClipboardActive ? 1 : 0)
@@ -60,6 +66,11 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
               << " peerFlow.position=" << logi::flow::cli::fmtFloat(peerFlow.position, 6);
         if (peerFlow.ackSeen)
             r << " peerFlow.ackSeq=" << peerFlow.ackSeq << " peerFlow.ackTarget=" << peerFlow.ackTarget;
+        r << " flowOwnerKnown=" << (peerFlow.ownership.known() ? 1 : 0)
+          << " flowOwnerHostHex=" << bytesToHex(peerFlow.ownership.host())
+          << " flowOwnerOs=" << peerFlow.ownership.os()
+          << " flowMouseLocal=" << (peerFlow.ownership.localMouse().has_value()
+                                       ? (*peerFlow.ownership.localMouse() ? "1" : "0") : "unknown");
         r << "\n";
         return r.str();
     }
@@ -80,6 +91,7 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
             savedPeerReconnectEnabled = reconnectEnabled;
             advertisePeerAddress.clear();
             pendingOutboundPeer.clear();
+            queuedSavedPeerOutbound = false;
             adState.pingedBeaconSources.clear();
             return "ok advertising=0 pairing=0 advertiseRemainingMs=0\n";
         }
@@ -109,14 +121,19 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
             if (peerState.valid) {
                 out << (forcePair ? "forcing" : "starting") << " pairing advertise; clearing saved peer "
                     << peerState.peerHostName << "@" << peerState.peerAddress << "\n";
-                if (!logi::flow::cli::removePeerStateFile(stateFile))
-                    out << "warning: failed to remove peer state " << stateFile << "\n";
             }
-            peerState.valid = false;
-            peerState.enabled = true;
+            if (!logi::flow::cli::removePeerStateFile(stateFile))
+                out << "warning: failed to remove peer state " << stateFile << "\n";
+            if (!logi::flow::cli::removePeerStateFile(lastPeerFile))
+                out << "warning: failed to remove last-peer state " << lastPeerFile << "\n";
+            PersistedPeerState resetState;
+            resetState.localHostName = peerState.localHostName;
+            resetState.localChannel = std::uint32_t(localChannel);
+            peerState = resetState;
             savedPeerPresenceEnabled = false;
             savedPeerReconnectEnabled = false;
             reconnectEnabled = false;
+            queuedSavedPeerOutbound = false;
             adState.pairAdvertise = true;
             adState.pairAdvertiseAfterRemove = forcePostRemove;
             advertisePeerAddress = peerValue;
@@ -169,6 +186,8 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
         adState.pairAdvertise = true;
         savedPeerPresenceEnabled = false;
         savedPeerReconnectEnabled = false;
+        reconnectEnabled = false;
+        queuedSavedPeerOutbound = false;
         advertisePeerAddress = peerValue;
         pendingOutboundPeer = advertisePeerAddress;
         adState.pairAdvertiseAfterRemove = forcePostRemove;
@@ -215,25 +234,52 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
             std::find(tokens.begin(), tokens.end(), "debug") != tokens.end());
     }
     if (tokens[0] == "unpair") {
-        peerState.valid = false;
-        peerState.enabled = true;
+        if (isConnected && (!sessionReadyForUnpair || !peerChannelKnown))
+            return "error active Flow session is not fully paired; unpair was not sent and local state was retained\n";
+        if (isConnected) {
+            std::string message;
+            if (!sendUnpair || !sendUnpair(&message))
+                return "error failed to send Flow removal command" +
+                       (message.empty() ? std::string("\n") : ": " + message + "\n");
+            out << "control unpair: " << message << "\n";
+        }
+        PersistedPeerState resetState;
+        resetState.localHostName = peerState.localHostName;
+        resetState.localChannel = std::uint32_t(localChannel);
+        peerState = resetState;
         savedPeerPresenceEnabled = false;
         savedPeerReconnectEnabled = false;
         reconnectEnabled = false;
+        adState.untilMs = 0;
+        adState.pairAdvertise = false;
+        adState.pairOutboundAttempted = false;
         adState.pairAdvertiseAfterRemove = false;
         adState.pairAdvertiseDiscoveryOnlyUntilMs = 0;
-        adState.clearRemovePendingGuard("control unpair", daemonStart, removeGuardFile, out);
+        adState.pingedBeaconSources.clear();
+        advertisePeerAddress.clear();
+        pendingOutboundPeer.clear();
+        queuedSavedPeerOutbound = false;
+        adState.startRemovePendingGuard(logi::flow::cli::elapsedMs(daemonStart) + kPairAfterRemoveTimeoutMs,
+                                        removeGuardFile, out);
         if (!logi::flow::cli::removePeerStateFile(stateFile))
             out << "warning: failed to remove peer state " << stateFile << "\n";
         if (!logi::flow::cli::removePeerStateFile(lastPeerFile))
             out << "warning: failed to remove last-peer state " << lastPeerFile << "\n";
-        out << "control unpair: deleted peer state " << stateFile << "\n";
+        out << "control unpair: stopped advertising, canceled queued reconnects, and deleted peer state " << stateFile
+            << "\n";
         return Bytes("defer:unpair\n");
     }
-    if (tokens[0] == "disable")
-        return Bytes("defer:disable\n");
-    if (tokens[0] == "enable")
-        return Bytes("defer:enable\n");
+    if (tokens[0] == "service-disable" || tokens[0] == "service-enable" || tokens[0] == "disable" ||
+        tokens[0] == "enable" || tokens[0] == "flow-disable" || tokens[0] == "flow-enable") {
+        flowServiceEnabled = tokens[0] == "service-enable" || tokens[0] == "enable" || tokens[0] == "flow-enable";
+        if (setFlowServiceEnabled)
+            setFlowServiceEnabled(flowServiceEnabled);
+        return flowServiceEnabled ? "ok flowEnabled=1\n" : "ok flowEnabled=0\n";
+    }
+    if (tokens[0] == "peer-disable")
+        return Bytes("defer:peer-disable\n");
+    if (tokens[0] == "peer-enable")
+        return Bytes("defer:peer-enable\n");
     if (tokens[0] == "device") {
         if (!handleDeviceSettings)
             return Bytes("error device settings updates are unavailable\n");
@@ -347,10 +393,12 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
             return Bytes("defer:clipboard-file\n");
         return Bytes("defer:clipboard\n");
     }
+    if (tokens[0] == "switch" && (!flowServiceEnabled || !peerState.enabled))
+        return "error Flow switching is paused\n";
     if (tokens[0] == "switch")
         return sendSwitch();
-    return "error unknown command; use status, advertise, scan, switch, clipboard, unpair, disable, enable, or "
-           "reload-devices\n";
+    return "error unknown command; use status, advertise, scan, switch, clipboard, unpair, "
+           "service-enable, service-disable, peer-enable, peer-disable, or reload-devices\n";
 }
 
 }  // namespace logi::flow::cli

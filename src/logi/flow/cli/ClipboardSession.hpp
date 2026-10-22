@@ -8,6 +8,13 @@
 
 namespace logi::flow::cli {
 
+// Called on each tunnel iteration. Worker completions are queued to the same
+// session writer as all other frames; worker threads never write the socket.
+[[nodiscard]] bool serviceClipboardSession(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
+                                           const std::string& localHostName, ClipboardSyncState& state,
+                                           std::ostream& err);
+void resetClipboardSession(ClipboardSyncState& state);
+
 // Handle a clipboard-related inner packet for an active Flow session.
 // Works for both DeviceData inner payloads and GlobalData inner payloads
 // — the wire format is the same on both paths (ClipboardUpdatePacket /

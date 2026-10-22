@@ -399,10 +399,22 @@ bool parseMarconiFrame(const Bytes& payload, Frame* frame, std::string* error) {
         tcrypto::CiphertextHeader ciphertextHeader;
         buffer >> frameHeader >> ciphertextHeader;
 
-        if (!ciphertextHeader.IsValid(frameHeader.ciphertextLength) ||
-            frameHeader.ciphertextLength != tcrypto::CiphertextHeader::SIZE + ciphertextHeader.GetTotalLength() ||
-            payload.size() != tcrypto::FrameHeader::SIZE + frameHeader.ciphertextLength) {
+        const std::size_t frameHeaderSize = tcrypto::FrameHeader::SIZE;
+        const std::size_t ciphertextHeaderSize = tcrypto::CiphertextHeader::SIZE;
+        const std::size_t framePayloadLength = payload.size() - frameHeaderSize;
+        if (framePayloadLength != frameHeader.ciphertextLength || framePayloadLength < ciphertextHeaderSize) {
             setFlowProtocolError(error, "invalid frame lengths");
+            return false;
+        }
+
+        const std::size_t contentLength = framePayloadLength - ciphertextHeaderSize;
+        const std::size_t ivLength = ciphertextHeader.ivLength;
+        const std::size_t ciphertextLength = ciphertextHeader.ciphertextLength;
+        const std::size_t macLength = ciphertextHeader.macLength;
+        if (ivLength != kAesGcmNonceBytes || macLength != kAesGcmTagBytes || ciphertextLength == 0 ||
+            ivLength > contentLength || macLength > contentLength - ivLength ||
+            ciphertextLength != contentLength - ivLength - macLength) {
+            setFlowProtocolError(error, "invalid frame lengths or AES-GCM parameters");
             return false;
         }
 
@@ -434,6 +446,12 @@ bool parseMarconiFrame(const Bytes& payload, Frame* frame, std::string* error) {
 bool decryptAesGcm(const Frame& frame, const Bytes& key, Bytes* plaintext, std::string* error) {
     if (!plaintext)
         return false;
+    if (frame.ivLength != kAesGcmNonceBytes || frame.macLength != kAesGcmTagBytes ||
+        frame.nonce.size() != frame.ivLength || frame.ciphertext.empty() ||
+        frame.ciphertext.size() != frame.ciphertextLength || frame.tag.size() != frame.macLength) {
+        setFlowProtocolError(error, "invalid frame lengths or AES-GCM parameters");
+        return false;
+    }
     auto symmetricKey = makeSymmetricKey(key, nullptr, error);
     if (!symmetricKey)
         return false;

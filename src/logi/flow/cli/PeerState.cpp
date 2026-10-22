@@ -4,10 +4,14 @@
 #include "logi/flow/cli/SocketUtil.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <fcntl.h>
 #include <map>
+#include <sstream>
+#include <unistd.h>
 
 namespace logi::flow::cli {
 
@@ -20,7 +24,7 @@ namespace {
 
 [[nodiscard]] bool isValidPeerState(const PersistedPeerState& state) {
     in_addr ignored{};
-    return !state.peerAddress.empty() && parseIp(state.peerAddress, &ignored) && state.peerChannel > 0;
+    return !state.peerAddress.empty() && parseIp(state.peerAddress, &ignored) && state.peerChannel <= 255;
 }
 
 [[nodiscard]] PersistedPeerState parsePeerStateFromValues(const std::map<std::string, std::string>& values,
@@ -33,14 +37,16 @@ namespace {
         v.has_value() && v.value() >= 0) {
         state.localChannel = static_cast<std::uint32_t>(v.value());
     }
-    if (auto v = parseInt(valueOrEmpty(values, prefix + "peerChannel"));
-        v.has_value() && v.value() > 0) {
-        state.peerChannel = static_cast<std::uint32_t>(v.value());
-    }
+    const auto peerChannel = parseInt(valueOrEmpty(values, prefix + "peerChannel"));
+    if (!peerChannel || *peerChannel < 0 || *peerChannel > 255)
+        return state;
+    state.peerChannel = static_cast<std::uint32_t>(*peerChannel);
     if (auto v = parseInt(valueOrEmpty(values, prefix + "settingsCounter"));
         v.has_value() && v.value() >= 0) {
         state.settingsCounter = static_cast<std::uint32_t>(v.value());
     }
+    if (const auto it = values.find(prefix + "confirmed"); it != values.end())
+        state.confirmed = (it->second == "true" || it->second == "1");
     if (const auto it = values.find(prefix + "enabled"); it != values.end())
         state.enabled = (it->second == "true" || it->second == "1");
     state.valid = isValidPeerState(state);
@@ -52,7 +58,7 @@ void upsertPeer(std::vector<PersistedPeerState>* peers, const PersistedPeerState
         return;
 
     auto matchesPeer = [&](const PersistedPeerState& existing) {
-        if (existing.peerChannel != 0 && state.peerChannel != 0 && existing.peerChannel == state.peerChannel)
+        if (existing.peerChannel == state.peerChannel)
             return true;
         if (!existing.peerAddress.empty() && existing.peerAddress == state.peerAddress)
             return true;
@@ -96,7 +102,41 @@ void writePeer(std::ostream& out, const PersistedPeerState& peer, std::size_t in
         << prefix << "localChannel=" << peer.localChannel << "\n"
         << prefix << "peerChannel=" << peer.peerChannel << "\n"
         << prefix << "settingsCounter=" << peer.settingsCounter << "\n"
+        << prefix << "confirmed=" << (peer.confirmed ? "true" : "false") << "\n"
         << prefix << "enabled=" << (peer.enabled ? "true" : "false") << "\n";
+}
+
+bool writeSnapshotAtomically(const std::filesystem::path& path, const std::string& contents) {
+    auto temporary = (path.parent_path() / ("." + path.filename().string() + ".tmp.XXXXXX")).string();
+    UniqueFd file(mkostemp(temporary.data(), O_CLOEXEC));
+    if (!file)
+        return false;
+    struct Cleanup {
+        const std::string& path;
+        ~Cleanup() { (void)unlink(path.c_str()); }
+    } cleanup{temporary};
+    std::size_t written = 0;
+    while (written < contents.size()) {
+        const auto n = write(file.get(), contents.data() + written,
+                             std::min<std::size_t>(contents.size() - written, 65536));
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            return false;
+        written += static_cast<std::size_t>(n);
+    }
+    int synced;
+    do {
+        synced = fsync(file.get());
+    } while (synced < 0 && errno == EINTR);
+    if (synced < 0 || close(file.release()) != 0)
+        return false;
+    // A sibling temporary file makes replacement atomic. Failures before rename
+    // leave the previous snapshot intact. Directory durability across power loss
+    // is not promised by this API.
+    std::error_code ec;
+    std::filesystem::rename(temporary, path, ec);
+    return !ec;
 }
 
 }  // namespace
@@ -128,7 +168,7 @@ PersistedPeersState loadPeerStates(const std::string& path) {
     }
 
     if (auto v = parseInt(valueOrEmpty(values, "preferredPeerChannel"));
-        v.has_value() && v.value() > 0) {
+        v.has_value() && v.value() >= 0) {
         state.preferredPeerChannel = static_cast<std::uint32_t>(v.value());
     }
 
@@ -181,16 +221,13 @@ bool savePeerStates(const std::string& path, const PersistedPeersState& state) {
     if (state.peers.empty())
         return removePeerStateFile(path);
 
-    std::ofstream out(path, std::ios::trunc);
-    if (!out)
-        return false;
-
+    std::ostringstream out;
     if (state.preferredPeerChannel.has_value())
         out << "preferredPeerChannel=" << state.preferredPeerChannel.value() << "\n";
     out << "peerCount=" << state.peers.size() << "\n";
     for (std::size_t i = 0; i < state.peers.size(); ++i)
         writePeer(out, state.peers[i], i);
-    return bool(out);
+    return out && writeSnapshotAtomically(path, out.str());
 }
 
 PersistedPeerState loadPeerState(const std::string& path) {
@@ -198,7 +235,7 @@ PersistedPeerState loadPeerState(const std::string& path) {
 }
 
 bool savePeerState(const std::string& path, const PersistedPeerState& state) {
-    if (path.empty() || !state.valid)
+    if (path.empty() || !state.valid || !isValidPeerState(state))
         return false;
 
     PersistedPeersState peersState = loadPeerStates(path);
@@ -215,7 +252,7 @@ bool removePeerState(const std::string& path, const PersistedPeerState& state) {
     const auto oldSize = peersState.peers.size();
     peersState.peers.erase(std::remove_if(peersState.peers.begin(), peersState.peers.end(),
                                           [&](const PersistedPeerState& existing) {
-                                              if (state.peerChannel != 0 && existing.peerChannel == state.peerChannel)
+                                              if (state.valid && existing.peerChannel == state.peerChannel)
                                                   return true;
                                               if (!state.peerAddress.empty() && existing.peerAddress == state.peerAddress)
                                                   return true;

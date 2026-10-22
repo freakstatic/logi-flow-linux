@@ -3,9 +3,12 @@
 
 #include "logi/flow/cli/CliCommon.hpp"
 #include "logi/flow/cli/HidSwitch.hpp"  // enumerateHidrawDevices, switchDiscoveredHidToHostIndex, HidSwitchResult
+#include "logi/flow/cli/SocketUtil.hpp"
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
+#include <sstream>
 #include <thread>
 #include <vector>
 
@@ -22,13 +25,15 @@ HIDHostSwitcher::HIDHostSwitcher(const logi::flow::cli::PersistedPeerState& peer
       out(out),
       perDeviceTimeoutMs(perDeviceTimeoutMs),
       dedupeMs(dedupeMs),
-      lastHidSwitchAt(logi::flow::cli::Clock::now() - std::chrono::milliseconds(dedupeMs)),
-      asyncLog(std::make_shared<AsyncLogState>(out)) {
+      lastHidSwitchAt(logi::flow::cli::Clock::now() - std::chrono::milliseconds(dedupeMs)) {
     // Resolve configured devices by uniq at startup so the async
     // switch path doesn't have to enumerate /dev/hidraw* on every
     // host-switch event.  The /dev/hidrawN numbers shift across
     // reboots but the uniq string is stable per physical device.
     resolveDevicePaths();
+    hadConfiguredMouse = daemonSettings.flowDevice.has_value();
+    allowFallback = !daemonSettings.flowDevice && !daemonSettings.keyboardDevice;
+    worker = std::thread([this] { runWorker(); });
 }
 
 std::uint32_t HIDHostSwitcher::hidHostIndexForSetCurrentHost(std::uint32_t remoteFlowChannel,
@@ -45,18 +50,18 @@ std::uint32_t HIDHostSwitcher::hidHostIndexForSetCurrentHost(std::uint32_t remot
 }
 
 void HIDHostSwitcher::switchLocalHidFromSetCurrentHost(const std::string& innerPayload, const char* prefix,
-                                                       bool switchToPeerSlot) {
+                                                       bool switchToPeerSlot, HidSwitchPolicy policy) {
     if (innerPayload.size() < 4) {
         out << prefix << " SetCurrentHost malformed\n";
         return;
     }
     const std::uint32_t remoteFlowChannel = readU32BeAt(innerPayload, 0);
-    switchLocalHidToFlowChannel(remoteFlowChannel, prefix, switchToPeerSlot);
+    switchLocalHidToFlowChannel(remoteFlowChannel, prefix, switchToPeerSlot, policy);
 }
 
 void HIDHostSwitcher::switchLocalHidToFlowChannel(std::uint32_t remoteFlowChannel, const char* prefix,
-                                                  bool switchToPeerSlot) {
-    queueAsyncHidSwitch(remoteFlowChannel, prefix, switchToPeerSlot);
+                                                  bool switchToPeerSlot, HidSwitchPolicy policy) {
+    queueAsyncHidSwitch(remoteFlowChannel, prefix, switchToPeerSlot, policy);
 }
 
 void HIDHostSwitcher::resetDedupState() {
@@ -64,10 +69,76 @@ void HIDHostSwitcher::resetDedupState() {
     lastHidSwitchAt = logi::flow::cli::Clock::now() - std::chrono::milliseconds(dedupeMs);
 }
 
+bool HIDHostSwitcher::serviceOwnership(FlowOwnership& ownership, bool canPublish, std::uint32_t localSlot,
+                                       int socket, const std::string& localHost, const Bytes& keyId, const Bytes& key,
+                                       bool* announced, std::ostream& err) {
+    if (announced)
+        *announced = false;
+    drainLogs();
+    const auto now = Clock::now();
+    if (ownerProbe.valid() && ownerProbe.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const auto observation = ownerProbe.get();
+        // A peer owner update/session change wins over an older in-flight probe.
+        if (observation.revision == ownership.revision() && observation.configuration == switchGeneration.load())
+            ownership.observeMouse(observation.host, localSlot);
+    }
+    if (!ownerProbe.valid() && now >= nextOwnerProbe) {
+        nextOwnerProbe = now + std::chrono::seconds(1);
+        auto path = cachedFlowDevicePath;
+        if (path.empty() && allowFallback) {
+            if (const auto* configured = std::getenv("LOGI_FLOW_DEVICE"))
+                path = configured;
+        }
+        const auto settings = daemonSettings;
+        const auto revision = ownership.revision();
+        const auto configuration = switchGeneration.load();
+        const auto ioMutex = hidIoMutex;
+        try {
+            ownerProbe = std::async(std::launch::async, [path, settings, revision, configuration, ioMutex]() {
+                OwnerProbe result{std::nullopt, revision, configuration};
+                try {
+                    auto selectedPath = path;
+                    if (const auto resolved = resolveConfiguredFlowDevice(settings)) {
+                        if (!looksLikePointerDevice(*resolved))
+                            return result;
+                        selectedPath = resolved->path;
+                    }
+                    if (!selectedPath.empty()) {
+                        std::lock_guard<std::mutex> lock(*ioMutex);
+                        result.host = inferFlowChannelFromHidDevice(selectedPath, 150, nullptr);
+                    }
+                } catch (...) {
+                    // Missing/asleep/disconnected mouse is unknown, never peer ownership.
+                }
+                return result;
+            });
+        } catch (const std::exception& ex) {
+            ownership.observeMouse(std::nullopt, localSlot);
+            err << "mouse ownership probe unavailable: " << ex.what() << "\n";
+        }
+    }
+    if (!canPublish || keyId.empty() || !ownership.pendingLocalClaim())
+        return true;
+    std::string error;
+    const auto claim = ownership.localClaim(localHost);
+    const auto frame = lib::makeGlobalSetOwnerFrame(localHost, claim, keyId, key, &error);
+    if (frame.empty() || !queueSessionFrame(socket, frame)) {
+        err << "local mouse SetOwner send failed: " << error << "\n";
+        return false;
+    }
+    ownership.commitLocalClaim(localHost);
+    out << "sent GlobalData(SetOwnerPacket local mouse) previous=" << claim.previousHostName
+        << " previousOs=" << unsigned(claim.previousOs) << " current=" << localHost << " currentOs=2\n";
+    if (announced)
+        *announced = true;
+    return true;
+}
+
 void HIDHostSwitcher::resolveDevicePaths() {
-    // Resolve by uniq first (stable across reboots), then fall back
-    // to the stored path.  The result is cached for the lifetime of
-    // the switcher so the async worker threads can fire immediately.
+    // Resolve at startup; runtime reload uses saved selections immediately
+    // and the worker rechecks stable identities before issuing a command.
+    cachedFlowDevicePath.clear();
+    cachedKeyboardDevicePath.clear();
     if (const auto resolved = resolveConfiguredFlowDevice(daemonSettings); resolved.has_value())
         cachedFlowDevicePath = resolved->path;
     else if (daemonSettings.flowDevice.has_value())
@@ -79,100 +150,164 @@ void HIDHostSwitcher::resolveDevicePaths() {
         cachedKeyboardDevicePath = daemonSettings.keyboardDevice->path;
 }
 
-std::vector<std::string> HIDHostSwitcher::preferredDevicePaths() const {
-    std::vector<std::string> paths;
-    if (!cachedKeyboardDevicePath.empty())
-        paths.push_back(cachedKeyboardDevicePath);
-    if (!cachedFlowDevicePath.empty()) {
-        if (std::find(paths.begin(), paths.end(), cachedFlowDevicePath) == paths.end())
-            paths.push_back(cachedFlowDevicePath);
-    }
-    return paths;
+void HIDHostSwitcher::cancelPendingSwitches() {
+    std::lock_guard lock(workMutex);
+    ++switchGeneration;
+    pendingJob.reset();
+    resetDedupState();
 }
 
-void HIDHostSwitcher::queueAsyncHidSwitch(std::uint32_t remoteFlowChannel, const char* prefix, bool switchToPeerSlot) {
+void HIDHostSwitcher::refreshDeviceSettings() {
+    cancelPendingSwitches();
+    // Paths are already resolved by device add/set or startup. Re-resolution is
+    // performed by the worker, never by the active tunnel read loop.
+    cachedFlowDevicePath = daemonSettings.flowDevice ? daemonSettings.flowDevice->path : std::string{};
+    if (daemonSettings.flowDevice)
+        hadConfiguredMouse = true;
+    if (!hadConfiguredMouse && cachedFlowDevicePath.empty())
+        if (const auto* path = std::getenv("LOGI_FLOW_DEVICE"))
+            cachedFlowDevicePath = path;
+    cachedKeyboardDevicePath = daemonSettings.keyboardDevice ? daemonSettings.keyboardDevice->path : std::string{};
+    allowFallback = false; // Removing a device must not start switching all devices.
+    nextOwnerProbe = {};
+}
+
+void HIDHostSwitcher::setPeerKeyboardChannel(std::uint32_t channel) {
+    if (peerKeyboardChannel != channel) {
+        cancelPendingSwitches();
+        peerKeyboardChannel = channel;
+    }
+}
+
+void HIDHostSwitcher::setEnabled(bool value) {
+    if (enabled != value) {
+        cancelPendingSwitches();
+        enabled = value;
+    }
+}
+
+void HIDHostSwitcher::drainLogs() {
+    std::vector<std::string> logs;
+    { std::lock_guard lock(workMutex); logs.swap(completedLogs); }
+    for (const auto& log : logs)
+        out << log << '\n';
+    if (!logs.empty())
+        out.flush();
+}
+
+void HIDHostSwitcher::queueAsyncHidSwitch(std::uint32_t remoteFlowChannel, const char* prefix, bool switchToPeerSlot,
+                                         HidSwitchPolicy policy) {
+    drainLogs();
+    if (!enabled || !policy.enabled || policy.dryRun) {
+        cancelPendingSwitches();
+        out << (prefix ? prefix : "peer") << " local HID switching suppressed"
+            << (policy.dryRun ? " (dry-run)" : "") << '\n';
+        return;
+    }
     const std::uint32_t hidHostIndex = hidHostIndexForSetCurrentHost(remoteFlowChannel, switchToPeerSlot);
-    const std::uint32_t easySwitchChannel = hidHostIndex;
     const auto now = logi::flow::cli::Clock::now();
-    if (lastHidSwitchTarget && *lastHidSwitchTarget == hidHostIndex &&
+    if (lastHidSwitchTarget && *lastHidSwitchTarget == hidHostIndex && lastHidSwitchPolicy == policy &&
         logi::flow::cli::elapsedMs(lastHidSwitchAt) < dedupeMs) {
         out << (prefix ? prefix : "peer") << " SetCurrentHost targetFlowChannel=" << remoteFlowChannel
-            << " -> hidHostValue=" << hidHostIndex << " easySwitchChannel=" << easySwitchChannel
+            << " -> hidHostValue=" << hidHostIndex << " easySwitchChannel=" << hidHostIndex
             << " skipped duplicate HID ChangeHost\n";
         return;
     }
     lastHidSwitchTarget = hidHostIndex;
+    lastHidSwitchPolicy = policy;
     lastHidSwitchAt = now;
     const std::string prefixText(prefix ? prefix : "peer");
     out << prefixText << " SetCurrentHost targetFlowChannel=" << remoteFlowChannel
-        << " -> hidHostValue=" << hidHostIndex << " easySwitchChannel=" << easySwitchChannel
+        << " -> hidHostValue=" << hidHostIndex << " easySwitchChannel=" << hidHostIndex
         << " queued async HID ChangeHost\n";
     out.flush();
-    const int timeoutMs = perDeviceTimeoutMs;
-    auto logState = asyncLog;
-    const std::vector<std::string> configuredPaths = preferredDevicePaths();
+    std::uint32_t keyboardTarget = peerKeyboardChannel;
+    if (!switchToPeerSlot) {
+        keyboardTarget = lib::unsetSettingsKeyboardChannel();
+        if (daemonSettings.keyboardDevice && daemonSettings.keyboardDevice->lastKnownFlowChannel &&
+            *daemonSettings.keyboardDevice->lastKnownFlowChannel >= 0 &&
+            *daemonSettings.keyboardDevice->lastKnownFlowChannel <= 3)
+            keyboardTarget = static_cast<std::uint32_t>(*daemonSettings.keyboardDevice->lastKnownFlowChannel);
+    }
+    {
+        std::lock_guard lock(workMutex);
+        if (stopping)
+            return;
+        pendingJob = SwitchJob{++switchGeneration, hidHostIndex, keyboardTarget, prefixText, daemonSettings,
+                               cachedFlowDevicePath, cachedKeyboardDevicePath, policy, allowFallback};
+    }
+    workReady.notify_one();
+}
 
-    // Spawn a managed thread (not detached) so it can be joined before
-    // the switcher is destroyed, preventing use-after-free of the
-    // captured ostream& in AsyncLogState.
-    std::thread worker(
-        [hidHostIndex, easySwitchChannel, remoteFlowChannel, prefixText, timeoutMs, logState, configuredPaths, this]() {
-            if (shuttingDown.load())
+void HIDHostSwitcher::runWorker() {
+    for (;;) {
+        SwitchJob job;
+        {
+            std::unique_lock lock(workMutex);
+            workReady.wait(lock, [&] { return stopping || pendingJob.has_value(); });
+            if (stopping)
                 return;
-            std::vector<std::string> paths = configuredPaths;
-            if (paths.empty()) {
-                std::vector<std::string> receiverFallback;
-                for (const auto& device : logi::flow::cli::enumerateHidrawDevices()) {
-                    if (!device.isLogitech)
-                        continue;
-                    if (logi::flow::cli::containsCi(device.hidName, "Receiver"))
-                        receiverFallback.push_back(device.path);
-                    else
-                        paths.push_back(device.path);
+            job = std::move(*pendingJob);
+            pendingJob.reset();
+        }
+        try {
+            std::vector<std::pair<std::string, std::uint32_t>> targets;
+            auto add = [&](const std::optional<ConfiguredFlowDevice>& configured, std::string path,
+                           std::uint32_t target, bool keyboard) {
+                if (target > 3 || path.empty())
+                    return; // Unknown keyboard mappings are never guessed from the mouse.
+                if (configured && !configured->uniq.empty()) {
+                    const auto resolved = keyboard ? resolveConfiguredKeyboardDevice(job.settings)
+                                                   : resolveConfiguredFlowDevice(job.settings);
+                    if (!resolved)
+                        return;
+                    path = resolved->path;
                 }
-                if (paths.empty())
-                    paths = receiverFallback;
+                targets.emplace_back(std::move(path), target);
+            };
+            add(job.settings.keyboardDevice, job.keyboardPath, job.keyboardTarget, true);
+            add(job.settings.flowDevice, job.mousePath, job.mouseTarget, false);
+            if (targets.empty() && job.allowFallback) {
+                if (const auto* path = std::getenv("LOGI_FLOW_DEVICE"); path && *path)
+                    targets.emplace_back(path, job.mouseTarget);
+                else for (const auto& device : enumerateHidrawDevices())
+                    if (device.isLogitech && looksLikePointerDevice(device))
+                        targets.emplace_back(device.path, job.mouseTarget);
             }
-            if (paths.empty()) {
-                std::lock_guard<std::mutex> lock(logState->mutex);
-                logState->out << prefixText << " async HID ChangeHost targetFlowChannel=" << remoteFlowChannel
-                              << " -> hidHostValue=" << hidHostIndex << " easySwitchChannel=" << easySwitchChannel
-                              << " error no Logitech HID paths found\n";
-                logState->out.flush();
-                return;
+            for (const auto& [path, target] : targets) {
+                std::lock_guard ioLock(*hidIoMutex);
+                if (job.generation != switchGeneration.load())
+                    break;
+                const auto result = switchDiscoveredHidToHostIndex(target, job.policy.index,
+                    job.policy.timeoutMs.value_or(perDeviceTimeoutMs), false, nullptr, path);
+                std::ostringstream log;
+                log << job.prefix << " async HID ChangeHost path=" << path << " -> hidHostValue=" << target
+                    << ' ' << (result.ok ? "ok " : "error ") << result.message;
+                std::lock_guard lock(workMutex);
+                if (completedLogs.size() < 32)
+                    completedLogs.push_back(log.str());
             }
-
-            std::vector<std::thread> workers;
-            workers.reserve(paths.size());
-            for (const auto& path : paths) {
-                workers.emplace_back(
-                    [hidHostIndex, easySwitchChannel, remoteFlowChannel, prefixText, path, timeoutMs, logState]() {
-                        logi::flow::cli::HidSwitchResult hid = logi::flow::cli::switchDiscoveredHidToHostIndex(
-                            hidHostIndex, std::nullopt, timeoutMs, false, nullptr, path);
-                        std::lock_guard<std::mutex> lock(logState->mutex);
-                        logState->out << prefixText << " async HID ChangeHost targetFlowChannel=" << remoteFlowChannel
-                                      << " path=" << path << " -> hidHostValue=" << hidHostIndex
-                                      << " easySwitchChannel=" << easySwitchChannel << " "
-                                      << (hid.ok ? "ok " : "error ") << hid.message << "\n";
-                        logState->out.flush();
-                    });
-            }
-            for (auto& w : workers)
-                w.join();
-        });
-
-    std::lock_guard<std::mutex> lock(threadsMutex);
-    pendingThreads.push_back(std::move(worker));
+        } catch (...) {
+            std::lock_guard lock(workMutex);
+            if (completedLogs.size() < 32)
+                completedLogs.push_back("async HID switch preparation failed");
+        }
+    }
 }
 
 void HIDHostSwitcher::joinPendingThreads() {
-    shuttingDown.store(true);
-    std::lock_guard<std::mutex> lock(threadsMutex);
-    for (auto& t : pendingThreads) {
-        if (t.joinable())
-            t.join();
+    {
+        std::lock_guard lock(workMutex);
+        stopping = true;
+        ++switchGeneration;
+        pendingJob.reset();
     }
-    pendingThreads.clear();
+    workReady.notify_one();
+    if (worker.joinable())
+        worker.join();
+    if (ownerProbe.valid())
+        ownerProbe.wait();
+    drainLogs();
 }
 
 HIDHostSwitcher::~HIDHostSwitcher() {

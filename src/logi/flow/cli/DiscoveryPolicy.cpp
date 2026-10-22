@@ -21,7 +21,8 @@ bool DiscoveryPolicy::refreshPeerAddressFromDiscovery(const std::string& address
         peerState.peerAddress = address;
         if (!hostName.empty())
             peerState.peerHostName = hostName;
-        saveKnownPeerState(peerState);
+        if (!saveKnownPeerState(peerState))
+            out << "warning: discovered peer address updated for this runtime but could not be persisted\n";
         changed = true;
     }
     return changed;

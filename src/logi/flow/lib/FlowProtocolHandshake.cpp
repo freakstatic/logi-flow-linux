@@ -41,6 +41,8 @@ Bytes x25519ObjectMarker() {
 }
 
 std::optional<X25519ObjectInfo> parseFirstX25519Object(const Bytes& body, int fromOffset = 0) {
+    if (fromOffset < 0 || body.size() > 64 * 1024)
+        return std::nullopt;
     const Bytes marker = x25519ObjectMarker();
     const auto markerIndex = body.find(marker, static_cast<std::size_t>(fromOffset));
     if (markerIndex == Bytes::npos)
@@ -56,9 +58,10 @@ std::optional<X25519ObjectInfo> parseFirstX25519Object(const Bytes& body, int fr
         return std::nullopt;
 
     const int payloadOffset = cursor + 2 + objectSizeLength;
-    const int end = payloadOffset + static_cast<int>(objectSize);
-    if (end > static_cast<int>(body.size()))
+    if (static_cast<std::size_t>(payloadOffset) > body.size() ||
+        objectSize > body.size() - static_cast<std::size_t>(payloadOffset))
         return std::nullopt;
+    const int end = payloadOffset + static_cast<int>(objectSize);
 
     cursor = payloadOffset;
     if (cursor + static_cast<int>(kX25519KeySize) > end)
@@ -69,13 +72,15 @@ std::optional<X25519ObjectInfo> parseFirstX25519Object(const Bytes& body, int fr
 
     int nameLengthSize = 0;
     const auto nameLength = readEncodedSizeT(body, cursor, &nameLengthSize);
-    if (nameLengthSize <= 0 || cursor + nameLengthSize + static_cast<int>(nameLength) > end)
+    if (nameLengthSize <= 0 || cursor + nameLengthSize > end ||
+        nameLength > static_cast<std::uint64_t>(end - cursor - nameLengthSize))
         return std::nullopt;
     cursor += nameLengthSize + static_cast<int>(nameLength);
 
     int descriptionLengthSize = 0;
     const auto descriptionLength = readEncodedSizeT(body, cursor, &descriptionLengthSize);
-    if (descriptionLengthSize <= 0 || cursor + descriptionLengthSize + static_cast<int>(descriptionLength) > end)
+    if (descriptionLengthSize <= 0 || cursor + descriptionLengthSize > end ||
+        descriptionLength > static_cast<std::uint64_t>(end - cursor - descriptionLengthSize))
         return std::nullopt;
     cursor += descriptionLengthSize + static_cast<int>(descriptionLength);
 

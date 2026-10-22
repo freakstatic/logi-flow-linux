@@ -3,6 +3,7 @@
 
 #include "logi/flow/cli/ClipboardSyncState.hpp"
 #include "logi/flow/cli/ControlDispatcher.hpp"
+#include "logi/flow/cli/ControlInput.hpp"
 #include "logi/flow/cli/OutboundSessionState.hpp"
 #include "logi/flow/cli/PeerState.hpp"  // PersistedPeerState
 
@@ -24,14 +25,18 @@ struct PreSessionControlHandler {
 
     // --- pre-session outbound state (read+write via dispatcher) ---
     bool& outSessionActive;
+    bool& outUnpairRequested;
     int& outSessionSockFd;
     Bytes& outSessionKeyId;
     Bytes& outSessionKey;
-    bool& outSwitchReady;
+    SessionReadiness& readiness;
+    bool& outPendingInitiateFlow;
+    HidSwitchPolicy& outPendingHidPolicy;
     int& outSessionFrames;
     std::string& outPeerHostName;
     bool& outPeerChannelKnown;
     std::uint32_t& outPeerChannelSt;
+    std::uint32_t& outPeerKeyboardChannel;
     std::uint32_t& outLastSettingsCounterSt;
     std::optional<logi::flow::cli::OutboundSessionState::PendingSwitchRequest>& outPendingSwitchRequest;
 
@@ -55,9 +60,11 @@ struct PreSessionControlHandler {
 
     // --- callback supplied by the daemon runtime ---
     std::function<bool(const logi::flow::cli::PersistedPeerState&)> saveKnownPeerState;
-    std::function<void()> optimisticSwitchToPeerSlot;
+    std::function<void(const HidSwitchPolicy&)> optimisticSwitchToPeerSlot;
 
-    // Main entry point.  Accepts ONE pending control client,
+    ControlInput controlInput{};
+
+    // Main entry point. Advances pending nonblocking control clients,
     // dispatches through ControlDispatcher, handles the
     // `defer:unpair / disable / enable / clipboard` response, and
     // writes the reply.  No-op if `controlEnabled` is false or no
