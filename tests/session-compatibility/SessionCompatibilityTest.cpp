@@ -404,7 +404,11 @@ public:
     }
 
     void quiet(int milliseconds) {
-        require(buffer_.empty() && !readable(socket.get(), milliseconds), "unexpected extra packet or close");
+        if (buffer_.empty() && !readable(socket.get(), milliseconds))
+            return;
+        char byte;
+        require(!buffer_.empty() || recv(socket.get(), &byte, 1, MSG_PEEK) > 0, "unexpected close during quiet interval");
+        static_cast<void>(receive("<quiet interval>"));
     }
 
     void closed() {
@@ -571,11 +575,20 @@ void ownershipRoundTrip(Daemon& daemon, Peer& peer) {
     peer.send(flow::makeSetCurrentHostDeviceDataFrame(1, peer.bootstrapId, peer.bootstrapKey,
                                                      peer.keyId, peer.key, &peer.error));
     peer.quiet(150); // A switch ACK plus unknown mouse must not invent local ownership.
+    auto switchesBeforeReturn = readFile(daemon.directory.path / "hid-switches");
     for (unsigned direction : {0u, 1u}) {
         peer.send(flow::makeInitiateFlowDeviceDataFrame(1, direction, 0.5f, peer.bootstrapId,
             peer.bootstrapKey, peer.keyId, peer.key, &peer.error));
         const auto ack = peer.receive("DeviceDataPacket/SetCurrentHostPacket");
         require(ack.payload == Bytes(4, '\0'), "repeated incoming handoff did not acknowledge the local slot");
+        const auto expected = switchesBeforeReturn + "/dev/hidraw999:0\n";
+        const auto deadline = Clock::now() + 3s;
+        while (readFile(daemon.directory.path / "hid-switches") != expected && Clock::now() < deadline)
+            std::this_thread::sleep_for(10ms);
+        require(readFile(daemon.directory.path / "hid-switches") == expected,
+                "incoming handoff lost local-return HID switching");
+        switchesBeforeReturn = expected;
+        peer.quiet(150);
     }
     std::ofstream(daemon.directory.path / "owner-host") << "0\n";
     const auto localOwner = flow::parseSetOwnerPayloadResult(peer.receive("GlobalDataPacket/SetOwnerPacket").payload);
@@ -1429,6 +1442,7 @@ void hidControlSafety(const std::string& executable, bool outboundDirection) {
 
 void keyboardIdentityAndRefresh(const std::string& executable) {
     Daemon daemon;
+    std::ofstream(daemon.directory.path / "owner-host") << "-1\n";
     const auto config = daemon.directory.path / "config/logi-flow-cli";
     fs::create_directories(config);
     std::ofstream(config / "settings.conf") << "keyboardDevicePath=/dev/hidraw998\n"

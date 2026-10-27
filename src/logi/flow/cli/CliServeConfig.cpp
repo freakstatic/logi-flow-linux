@@ -17,7 +17,7 @@ using logi::flow::lib::flowSlotFromLocalChannel;
 namespace {
 
 bool looksLikeHidrawPath(const std::string& path) {
-    return path.rfind("/dev/hidraw", 0) == 0;
+    return path.starts_with("/dev/hidraw");
 }
 
 std::string hidrawUniqForPath(const std::string& path) {
@@ -31,7 +31,7 @@ std::string hidrawUniqForPath(const std::string& path) {
 std::optional<int> fallbackFlowChannel(const ServeConfig& cfg) {
     if (cfg.daemonSettings.flowDevice.has_value() &&
         cfg.daemonSettings.flowDevice.value().lastKnownFlowChannel.has_value()) {
-        return cfg.daemonSettings.flowDevice.value().lastKnownFlowChannel.value();
+        return cfg.daemonSettings.flowDevice.value().lastKnownFlowChannel;
     }
     if (cfg.peerState.valid)
         return static_cast<int>(cfg.peerState.localChannel);
@@ -212,7 +212,7 @@ std::string formatServeConfigBanner(const ServeConfig& cfg) {
     std::ostringstream out;
     out << (cfg.manualAdvertise ? "listening as " : "advertising/listening as ") << cfg.localHostName
         << " flowChannel=" << cfg.localChannel
-        << " flowSlot=" << flowSlotFromLocalChannel(std::uint32_t(cfg.localChannel));
+        << " flowSlot=" << flowSlotFromLocalChannel(static_cast<std::uint32_t>(cfg.localChannel));
     out << " tcp=" << cfg.bindAddress << ":" << kFlowTunnelPort << " broadcast=" << cfg.broadcastAddress
         << (cfg.runForever ? " forever" : "")
         << (cfg.controlPort > 0 ? " control=" + cfg.controlBindAddress + ":" + std::to_string(cfg.controlPort) : "")

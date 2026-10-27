@@ -53,7 +53,8 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
           << " enabled=" << (peerState.enabled ? "true" : "false")
           << " peerEnabled=" << (peerState.enabled ? "true" : "false")
           << " flowEnabled=" << (flowServiceEnabled ? 1 : 0) << " flowChannel=" << localChannel
-          << " flowSlot=" << flowSlotFromLocalChannel(std::uint32_t(localChannel)) << " sessionFrames=" << sessionFrames
+          << " flowSlot=" << flowSlotFromLocalChannel(static_cast<std::uint32_t>(localChannel))
+          << " sessionFrames=" << sessionFrames
           << " sessionKeyId=" << bytesToHex(logi::flow::cli::left(sessionKeyId, 8))
           << " clipboardPending=" << (clipboardState.remotePending || fileClipboardActive ? 1 : 0)
           << " clipboardId=" << (fileClipboardActive ? clipboardState.remoteFileClipboardId
@@ -95,18 +96,18 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
             adState.pingedBeaconSources.clear();
             return "ok advertising=0 pairing=0 advertiseRemainingMs=0\n";
         }
-        int durationMs = int(kMaxManualAdvertiseMs);
+        int durationMs = static_cast<int>(kMaxManualAdvertiseMs);
         bool valueOk = true;
         if (!msValue.empty()) {
             auto v = logi::flow::cli::parseInt(msValue);
-            valueOk = bool(v);
+            valueOk = v.has_value();
             if (v)
                 durationMs = *v;
         } else if (!secondsValue.empty()) {
             auto v = logi::flow::cli::parseDouble(secondsValue);
-            valueOk = bool(v);
-            if (v)
-                durationMs = int(*v * 1000.0);
+            valueOk = v && *v > 0.0 && *v <= 600.0;
+            if (valueOk)
+                durationMs = static_cast<int>(*v * 1000.0);
         }
         if (!peerValue.empty() && !logi::flow::cli::validIpOrAny(peerValue))
             return "error invalid advertise peer address\n";
@@ -128,7 +129,7 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
                 out << "warning: failed to remove last-peer state " << lastPeerFile << "\n";
             PersistedPeerState resetState;
             resetState.localHostName = peerState.localHostName;
-            resetState.localChannel = std::uint32_t(localChannel);
+            resetState.localChannel = static_cast<std::uint32_t>(localChannel);
             peerState = resetState;
             savedPeerPresenceEnabled = false;
             savedPeerReconnectEnabled = false;
@@ -214,18 +215,18 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
     if (tokens[0] == "scan") {
         std::string secondsValue = logi::flow::cli::tokenValue(tokens, "seconds");
         std::string timeoutValue = logi::flow::cli::tokenValue(tokens, "timeout-ms");
-        int scanMs = int(kDefaultControlScanMs);
+        int scanMs = static_cast<int>(kDefaultControlScanMs);
         bool ok = true;
         if (!timeoutValue.empty()) {
             auto v = logi::flow::cli::parseInt(timeoutValue);
-            ok = bool(v);
+            ok = v.has_value();
             if (v)
                 scanMs = *v;
         } else if (!secondsValue.empty()) {
             auto v = logi::flow::cli::parseDouble(secondsValue);
-            ok = bool(v);
-            if (v)
-                scanMs = int(*v * 1000.0);
+            ok = v && *v > 0.0 && *v <= 30.0;
+            if (ok)
+                scanMs = static_cast<int>(*v * 1000.0);
         }
         if (!ok || scanMs <= 0 || scanMs > kMaxManualAdvertiseMs)
             return "error invalid scan duration; use seconds/timeout-ms up to 30s\n";
@@ -245,7 +246,7 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
         }
         PersistedPeerState resetState;
         resetState.localHostName = peerState.localHostName;
-        resetState.localChannel = std::uint32_t(localChannel);
+        resetState.localChannel = static_cast<std::uint32_t>(localChannel);
         peerState = resetState;
         savedPeerPresenceEnabled = false;
         savedPeerReconnectEnabled = false;
@@ -329,6 +330,8 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
                         return Bytes("error clipboard file chunk is out of range\n");
                     const Bytes chunk = file.data.substr(static_cast<std::size_t>(*offset),
                                                          static_cast<std::size_t>(*length));
+                    out << "clipboard stage=ui-file-chunk fileIndex=" << *fileIndex << " offset=" << *offset
+                        << " bytes=" << chunk.size() << '\n';
                     r << "ok clipboard pending=1 type=file-chunk clipboardId=" << clipboardState.remoteFileClipboardId
                       << " fileIndex=" << *fileIndex << " offset=" << *offset << " totalSize=" << fileSize
                       << " hex=" << bytesToHex(chunk) << "\n";
@@ -353,6 +356,7 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
                 r << "ok clipboard pending=1 type=file clipboardId=" << clipboardState.remoteFileClipboardId
                   << " ready=" << (clipboardState.remoteFilePending ? 1 : 0);
                 if (clipboardState.remoteFilePending) {
+                    out << "clipboard stage=ui-file-metadata count=" << clipboardState.remoteFiles.size() << '\n';
                     r << " clipboardFileCount=" << clipboardState.remoteFiles.size();
                     for (std::size_t i = 0; i < clipboardState.remoteFiles.size(); ++i) {
                         const auto& file = clipboardState.remoteFiles[i];
@@ -382,6 +386,7 @@ Bytes ControlDispatcher::handleServerControl(const logi::flow::cli::Args& tokens
             }
             if (!clipboardState.remoteFileClipboardId.empty() &&
                 clipboardState.remoteFileClipboardId == clipboardId && clipboardState.remoteFilePending) {
+                out << "clipboard stage=ui-ack type=file count=" << clipboardState.remoteFiles.size() << '\n';
                 clearRemoteClipboardFiles(clipboardState);
                 return Bytes("ok clipboard acknowledged\n");
             }

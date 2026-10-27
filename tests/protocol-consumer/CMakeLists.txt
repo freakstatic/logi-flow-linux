@@ -12,3 +12,8 @@ target_compile_options(flow-protocol-consumer-smoke PRIVATE
 )
 
 add_test(NAME flow-protocol-consumer-smoke COMMAND flow-protocol-consumer-smoke)
+
+add_executable(flow-session-peer-example ${PROJECT_SOURCE_DIR}/examples/SessionPeer.cpp)
+target_link_libraries(flow-session-peer-example PRIVATE LogiFlow::Session)
+target_compile_options(flow-session-peer-example PRIVATE -Wall -Wextra -Werror -pedantic-errors)
+add_test(NAME flow-session-peer-example COMMAND flow-session-peer-example)

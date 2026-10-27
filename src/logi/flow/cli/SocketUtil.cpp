@@ -104,7 +104,7 @@ bool AsyncSessionWriter::flush() {
 }
 
 bool parseIp(const std::string& ip, in_addr* out) {
-    return inet_pton(AF_INET, ip.c_str(), out) == 1;
+    return out && ip.find('\0') == std::string::npos && inet_pton(AF_INET, ip.c_str(), out) == 1;
 }
 
 bool isAnyAddress(const std::string& ip) noexcept {
@@ -112,9 +112,10 @@ bool isAnyAddress(const std::string& ip) noexcept {
 }
 
 std::string sockaddrToIp(const sockaddr_in& addr) {
-    char buf[INET_ADDRSTRLEN] = {};
-    inet_ntop(AF_INET, &addr.sin_addr, buf, sizeof(buf));
-    return buf;
+    std::array<char, INET_ADDRSTRLEN> buffer{};
+    if (!inet_ntop(AF_INET, &addr.sin_addr, buffer.data(), buffer.size()))
+        return {};
+    return buffer.data();
 }
 
 std::set<std::string> localIpv4Addresses(bool includeLoopback) {
@@ -356,26 +357,28 @@ int connectTcp(const std::string& host, std::uint16_t port, int timeoutMs, std::
         return -1;
     }
     if (rc < 0) {
-        fd_set wfds;
-        FD_ZERO(&wfds);
-        FD_SET(fd.get(), &wfds);
-        timeval tv{};
-        tv.tv_sec = timeoutMs / 1000;
-        tv.tv_usec = (timeoutMs % 1000) * 1000;
-        rc = select(fd.get() + 1, nullptr, &wfds, nullptr, &tv);
-        if (rc <= 0) {
-            return -1;
+        const auto deadline = Clock::now() + std::chrono::milliseconds(std::max(0, timeoutMs));
+        pollfd pending{.fd = fd.get(), .events = POLLOUT, .revents = 0};
+        for (;;) {
+            const auto remaining = std::max(Clock::duration::zero(), deadline - Clock::now());
+            rc = poll(&pending, 1, static_cast<int>(std::chrono::ceil<std::chrono::milliseconds>(remaining).count()));
+            if (rc < 0 && errno == EINTR && Clock::now() < deadline)
+                continue;
+            if (rc <= 0 || (pending.revents & POLLNVAL) != 0)
+                return -1;
+            break;
         }
         int soerr = 0;
         socklen_t sl = sizeof(soerr);
-        getsockopt(fd.get(), SOL_SOCKET, SO_ERROR, &soerr, &sl);
+        if (getsockopt(fd.get(), SOL_SOCKET, SO_ERROR, &soerr, &sl) < 0)
+            return -1;
         if (soerr != 0) {
             errno = soerr;
             return -1;
         }
     }
     setNonblock(fd.get());
-    (void)err;
+    static_cast<void>(err);
     return fd.release();
 }
 

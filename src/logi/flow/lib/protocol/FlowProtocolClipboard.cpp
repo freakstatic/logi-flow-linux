@@ -1,5 +1,5 @@
-#include "logi/flow/lib/ClipboardInflate.hpp"
-#include "logi/flow/lib/FlowProtocolInternal.hpp"
+#include "logi/flow/lib/protocol/ClipboardInflate.hpp"
+#include "logi/flow/lib/protocol/FlowProtocolInternal.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -14,9 +14,9 @@ namespace {
 // Do not deserialize upstream strings, SerializableHeader or allocator objects
 // directly: their peer-declared lengths can allocate before bounds validation.
 constexpr std::size_t kMaxString = 4096;
-constexpr std::size_t kMaxMessage = 64 * 1024;
+constexpr std::size_t kMaxMessage = std::size_t{64} * 1024;
 constexpr std::size_t kMaxTraceback = 64;
-constexpr std::size_t kMaxBuffer = kMaxClipboardTextSize + 1024 * 1024;
+constexpr std::size_t kMaxBuffer = kMaxClipboardTextSize + (std::size_t{1024} * 1024);
 
 void check(bool valid, const char* message) {
     if (!valid)
@@ -49,7 +49,7 @@ struct Reader {
             ++width;
         std::uint64_t value = first;
         for (unsigned i = 1; i < width; ++i)
-            value |= std::uint64_t(byte()) << (i * 8);
+            value |= static_cast<std::uint64_t>(byte()) << (i * 8);
         return value >> width;
     }
     std::string string(std::size_t limit = kMaxString) {
@@ -62,7 +62,7 @@ struct Reader {
         check(value <= 1, "clipboard bool invalid");
         return value != 0;
     }
-    void end() { check(pos == bytes.size(), "clipboard trailing payload bytes"); }
+    void end() const { check(pos == bytes.size(), "clipboard trailing payload bytes"); }
 };
 
 struct Writer {
@@ -95,7 +95,7 @@ void writeCommon(Writer& writer, const std::string& host, const std::string& cli
 
 template <class T, class F> core::Result<T> parseChecked(const Bytes& payload, F parse) {
     try {
-        check(payload.size() <= kMaxBuffer + 1024 * 1024, "clipboard packet exceeds limit");
+        check(payload.size() <= kMaxBuffer + (std::size_t{1024} * 1024), "clipboard packet exceeds limit");
         Reader reader{payload};
         T parsed;
         parse(reader, parsed);
@@ -188,7 +188,8 @@ Bytes readBuffer(Reader& reader, std::size_t maxOutput, std::uint8_t& endian) {
     if (used.empty())
         return {};
     auto inflated = inflateClipboardPayloadChecked(Bytes(used), maxOutput);
-    check(inflated.has_value(), "clipboard zlib stream invalid or exceeds limit");
+    if (!inflated.has_value())
+        throw std::runtime_error("clipboard zlib stream invalid or exceeds limit");
     return std::move(*inflated);
 }
 

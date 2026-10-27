@@ -1,4 +1,4 @@
-#include "logi/flow/lib/FlowProtocol.hpp"
+#include "logi/flow/lib/protocol/FlowProtocol.hpp"
 
 #include <cstdlib>
 #include <iostream>

@@ -10,6 +10,7 @@
 #include <fstream>
 #include <fcntl.h>
 #include <map>
+#include <set>
 #include <sstream>
 #include <unistd.h>
 
@@ -41,9 +42,8 @@ namespace {
     if (!peerChannel || *peerChannel < 0 || *peerChannel > 255)
         return state;
     state.peerChannel = static_cast<std::uint32_t>(*peerChannel);
-    if (auto v = parseInt(valueOrEmpty(values, prefix + "settingsCounter"));
-        v.has_value() && v.value() >= 0) {
-        state.settingsCounter = static_cast<std::uint32_t>(v.value());
+    if (const auto counter = parseUint32(valueOrEmpty(values, prefix + "settingsCounter"))) {
+        state.settingsCounter = *counter;
     }
     if (const auto it = values.find(prefix + "confirmed"); it != values.end())
         state.confirmed = (it->second == "true" || it->second == "1");
@@ -65,14 +65,14 @@ void upsertPeer(std::vector<PersistedPeerState>* peers, const PersistedPeerState
         return !existing.peerHostName.empty() && !state.peerHostName.empty() && existing.peerHostName == state.peerHostName;
     };
 
-    auto it = std::find_if(peers->begin(), peers->end(), matchesPeer);
+    auto it = std::ranges::find_if(*peers, matchesPeer);
     if (it != peers->end()) {
         *it = state;
     } else {
         peers->push_back(state);
     }
 
-    std::sort(peers->begin(), peers->end(), [](const PersistedPeerState& left, const PersistedPeerState& right) {
+    std::ranges::sort(*peers, [](const PersistedPeerState& left, const PersistedPeerState& right) {
         if (left.peerChannel != right.peerChannel)
             return left.peerChannel < right.peerChannel;
         if (left.peerHostName != right.peerHostName)
@@ -83,7 +83,7 @@ void upsertPeer(std::vector<PersistedPeerState>* peers, const PersistedPeerState
 
 [[nodiscard]] PersistedPeerState preferredPeerState(const PersistedPeersState& state) {
     if (state.preferredPeerChannel.has_value()) {
-        const auto it = std::find_if(state.peers.begin(), state.peers.end(), [&](const PersistedPeerState& peer) {
+        const auto it = std::ranges::find_if(state.peers, [&](const PersistedPeerState& peer) {
             return peer.peerChannel == state.preferredPeerChannel.value();
         });
         if (it != state.peers.end())
@@ -113,7 +113,7 @@ bool writeSnapshotAtomically(const std::filesystem::path& path, const std::strin
         return false;
     struct Cleanup {
         const std::string& path;
-        ~Cleanup() { (void)unlink(path.c_str()); }
+        ~Cleanup() { static_cast<void>(unlink(path.c_str())); }
     } cleanup{temporary};
     std::size_t written = 0;
     while (written < contents.size()) {
@@ -125,7 +125,7 @@ bool writeSnapshotAtomically(const std::filesystem::path& path, const std::strin
             return false;
         written += static_cast<std::size_t>(n);
     }
-    int synced;
+    int synced = 0;
     do {
         synced = fsync(file.get());
     } while (synced < 0 && errno == EINTR);
@@ -172,20 +172,25 @@ PersistedPeersState loadPeerStates(const std::string& path) {
         state.preferredPeerChannel = static_cast<std::uint32_t>(v.value());
     }
 
-    bool hasIndexedPeers = false;
+    // Iterate stored indexes, not a potentially corrupt peerCount. Sparse
+    // snapshots remain readable and a huge count cannot cause billions of probes.
+    std::set<std::uint32_t> indexes;
     for (const auto& [key, _] : values) {
-        if (key.rfind("peer0.", 0) == 0 || key.rfind("peer1.", 0) == 0 || key.rfind("peer2.", 0) == 0) {
-            hasIndexedPeers = true;
-            break;
-        }
+        if (!key.starts_with("peer"))
+            continue;
+        const auto dot = key.find('.', 4);
+        if (dot == std::string::npos)
+            continue;
+        if (const auto index = parseUint32(std::string_view(key).substr(4, dot - 4)))
+            indexes.insert(*index);
     }
 
-    if (hasIndexedPeers) {
-        int peerCount = 0;
-        if (auto v = parseInt(valueOrEmpty(values, "peerCount")); v.has_value() && v.value() >= 0)
-            peerCount = v.value();
-        for (int i = 0; i < peerCount; ++i) {
-            PersistedPeerState peer = parsePeerStateFromValues(values, "peer" + std::to_string(i) + ".");
+    if (!indexes.empty()) {
+        const auto peerCount = parseUint32(valueOrEmpty(values, "peerCount")).value_or(0);
+        for (const auto index : indexes) {
+            if (index >= peerCount)
+                break;
+            PersistedPeerState peer = parsePeerStateFromValues(values, "peer" + std::to_string(index) + ".");
             if (peer.valid)
                 upsertPeer(&state.peers, peer);
         }
@@ -199,7 +204,7 @@ PersistedPeersState loadPeerStates(const std::string& path) {
 
     if (state.preferredPeerChannel.has_value()) {
         const bool preferredPresent =
-            std::any_of(state.peers.begin(), state.peers.end(), [&](const PersistedPeerState& peer) {
+            std::ranges::any_of(state.peers, [&](const PersistedPeerState& peer) {
                 return peer.peerChannel == state.preferredPeerChannel.value();
             });
         if (!preferredPresent)
@@ -250,16 +255,13 @@ bool removePeerState(const std::string& path, const PersistedPeerState& state) {
 
     PersistedPeersState peersState = loadPeerStates(path);
     const auto oldSize = peersState.peers.size();
-    peersState.peers.erase(std::remove_if(peersState.peers.begin(), peersState.peers.end(),
-                                          [&](const PersistedPeerState& existing) {
-                                              if (state.valid && existing.peerChannel == state.peerChannel)
-                                                  return true;
-                                              if (!state.peerAddress.empty() && existing.peerAddress == state.peerAddress)
-                                                  return true;
-                                              return !state.peerHostName.empty() &&
-                                                     existing.peerHostName == state.peerHostName;
-                                          }),
-                           peersState.peers.end());
+    std::erase_if(peersState.peers, [&](const PersistedPeerState& existing) {
+        if (state.valid && existing.peerChannel == state.peerChannel)
+            return true;
+        if (!state.peerAddress.empty() && existing.peerAddress == state.peerAddress)
+            return true;
+        return !state.peerHostName.empty() && existing.peerHostName == state.peerHostName;
+    });
     if (peersState.peers.size() == oldSize)
         return false;
 
@@ -268,7 +270,7 @@ bool removePeerState(const std::string& path, const PersistedPeerState& state) {
 
     if (peersState.preferredPeerChannel.has_value()) {
         const bool preferredStillPresent =
-            std::any_of(peersState.peers.begin(), peersState.peers.end(), [&](const PersistedPeerState& peer) {
+            std::ranges::any_of(peersState.peers, [&](const PersistedPeerState& peer) {
                 return peer.peerChannel == peersState.preferredPeerChannel.value();
             });
         if (!preferredStillPresent)

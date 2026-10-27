@@ -58,9 +58,9 @@ class AsyncSessionWriter {
 public:
     struct Limits {
         bool flushOnEnqueue = true;
-        std::size_t maxQueuedBytes = 128u * 1024u * 1024u;
+        std::size_t maxQueuedBytes = std::size_t{128} * 1024 * 1024;
         std::chrono::milliseconds frameTimeout{10000};
-        std::size_t maxFlushBytes = 256u * 1024u;
+        std::size_t maxFlushBytes = std::size_t{256} * 1024;
         std::chrono::milliseconds maxFlushTime{2};
     };
 

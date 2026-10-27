@@ -1,4 +1,5 @@
 #include "logi/flow/cli/CliCommandOptions.hpp"
+#include "logi/flow/cli/CliCommon.hpp"
 #include "logi/flow/cli/CliControlProtocol.hpp"
 #include "logi/flow/cli/CliClipboard.hpp"
 #include "logi/flow/cli/CliOptionParser.hpp"
@@ -7,6 +8,7 @@
 #include "logi/flow/cli/ControlDispatcher.hpp"
 #include "logi/flow/cli/DeviceIdentity.hpp"
 #include "logi/flow/cli/PeerState.hpp"
+#include "logi/flow/cli/PeerFlowState.hpp"
 #include "logi/flow/cli/PreSessionControlHandler.hpp"
 #include "logi/flow/cli/SessionReadiness.hpp"
 #include "logi/flow/cli/SetupDeviceSelection.hpp"
@@ -48,6 +50,25 @@ namespace cli = logi::flow::cli;
 void require(bool condition, const std::string& message) {
     if (!condition)
         throw std::runtime_error(message);
+}
+
+void testFiniteNumericInput() {
+    for (const auto& invalid : {std::string("nan"), std::string("inf"), std::string("-infinity"),
+                                std::string("0.5\0junk", 8), std::string(" "), std::string("1e9999")}) {
+        require(!cli::parseDouble(invalid), "invalid numeric input accepted: " + invalid);
+    }
+    require(cli::parseDouble("0.5") == 0.5 && cli::parseDouble("-1") == -1.0,
+            "valid numeric input changed");
+    in_addr address{};
+    require(!cli::parseIp(std::string("127.0.0.1\0junk", 14), &address), "embedded-NUL IPv4 accepted");
+    cli::PeerFlowState state;
+    std::ostringstream output;
+    for (const auto* payload : {"000000007fc00000", "000000007f800000", "00000000ff800000"}) {
+        cli::notePeerInitiateFlow(cli::hexToBytes(payload), "test", &state, output);
+        require(!state.seen && state.seq == 0, "non-finite peer position changed flow state");
+    }
+    cli::notePeerInitiateFlow(cli::hexToBytes("000000003f800000"), "test", &state, output);
+    require(state.seen && state.seq == 1 && state.position == 1.0F, "valid peer position rejected");
 }
 
 std::array<cli::UniqueFd, 2> socketPair() {
@@ -714,6 +735,12 @@ void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
         .handleDeviceSettings = {},
     };
 
+    for (const auto& tokens : {cli::Args{"advertise", "seconds=1e308"}, cli::Args{"scan", "seconds=1e308"},
+                               cli::Args{"advertise", "seconds=nan"}, cli::Args{"scan", "seconds=inf"}}) {
+        require(dispatcher.handleServerControl(tokens, false, false, {}, false, 0, 0, {}, {}, {}).starts_with("error"),
+                "invalid control duration accepted");
+    }
+
     // Exercise the real outbound deferred-command branch without a daemon,
     // network peer, HID access, or the host clipboard.
     const auto clipboardPath = root / "advertised clipboard file.txt";
@@ -840,6 +867,7 @@ void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
 
 int main() {
     try {
+        testFiniteNumericInput();
         testOptionParsing();
         testSessionReadinessTransitions();
         testSetupDeviceSelectionAndIdentity();

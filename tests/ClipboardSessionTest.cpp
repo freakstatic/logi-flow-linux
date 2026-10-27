@@ -278,6 +278,52 @@ void testErrorsAndReset() {
     session.receive();
 }
 
+void testReceiveDiagnosticsDoNotExposeClipboard() {
+    Session session;
+    session.inject(flow::makeClipboardUpdateBody("remote", "clip", {"file", "SECRET FORMAT"}));
+    require(session.receive().klass == "GetFileDescriptorsPacket", "file update lost descriptor request");
+    require(cli::handleClipboardPacket(session.sender.get(), session.keyId, session.key, "local", session.state,
+        "FileDescriptorsPacket", "SECRET MALFORMED PAYLOAD", session.out, session.err), "malformed packet unrecognized");
+    require(session.state.requestActive, "diagnostics changed malformed-response behavior");
+    const auto request = session.state.lastRequestedRemoteRequestId;
+    auto descriptor = file("C:\\SECRET PATH", 4);
+    descriptor.fileName = "SECRET NAME";
+    session.inject(flow::makeFileDescriptorsBody("SECRET HOST", "clip", request, {descriptor}));
+    require(session.state.remoteFiles.empty(), "diagnostics changed response correlation");
+    session.descriptors({descriptor});
+    require(session.receive().klass == "GetFileDataPacket", "descriptor diagnostics lost file request");
+    auto altered = descriptor;
+    altered.lastWriteTime = 7;
+    session.inject(flow::makeFileDataBody("remote", "clip", session.state.lastRequestedRemoteRequestId,
+        descriptor.filePath, altered, "DATA", 0, 4));
+    const auto trace = session.out.str();
+    require(trace.find("stage=update formats=2 offersFile=1 selected=file") != std::string::npos &&
+                trace.find("stage=request kind=file-descriptors attempt=1") != std::string::npos &&
+                trace.find("stage=file-descriptors result=parse-rejected") != std::string::npos &&
+                trace.find("result=correlation-or-state-mismatch") != std::string::npos &&
+                trace.find("stage=file-descriptors result=accepted count=1 bytes=4") != std::string::npos &&
+                trace.find("stage=request kind=file-data attempt=1 offset=0 count=4") != std::string::npos &&
+                trace.find("stage=file-data result=range-rejected descriptorMatch=0") != std::string::npos,
+            "receive diagnostic missed the failing stage");
+    require(trace.find("SECRET") == std::string::npos && trace.find("DATA") == std::string::npos &&
+                session.err.str().find("SECRET") == std::string::npos,
+            "receive diagnostics exposed remote names, paths, formats or payloads");
+
+    Session completed;
+    completed.update("file");
+    completed.receive();
+    completed.descriptors({descriptor});
+    completed.receive();
+    completed.inject(flow::makeFileDataBody("remote", "clip", completed.state.lastRequestedRemoteRequestId,
+        descriptor.filePath, descriptor, "DATA", 0, 4));
+    require(completed.state.remoteFilePending &&
+                completed.out.str().find("stage=files-ready count=1") != std::string::npos &&
+                completed.out.str().find("stage=file-data result=accepted bytes=4 received=4 total=4") != std::string::npos &&
+                completed.out.str().find("SECRET") == std::string::npos &&
+                completed.out.str().find("DATA") == std::string::npos,
+            "completion diagnostic changed transfer or exposed content");
+}
+
 struct TemporaryFile {
     std::string path;
     flow::FileDescriptor descriptor;
@@ -389,6 +435,7 @@ int main() {
         testSequentialRangesAndStaleFiles();
         testRejectedDescriptorSetsAndRanges();
         testErrorsAndReset();
+        testReceiveDiagnosticsDoNotExposeClipboard();
         testBackgroundServingAndAdvertisementValidation();
         testResetCancelsPreparedFrames();
         testSameSizeEditRejectsRemainingRanges();

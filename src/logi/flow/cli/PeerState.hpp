@@ -1,5 +1,7 @@
 #pragma once
 
+#include "logi/flow/session/PeerState.hpp"
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -7,19 +9,7 @@
 
 namespace logi::flow::cli {
 
-struct PersistedPeerState {
-    bool valid = false;
-    // A valid address/channel can be used to finish a saved-peer handshake,
-    // but it is not a paired peer until Settings confirms both rows.
-    bool confirmed = true;
-    std::string peerAddress;
-    std::string peerHostName;
-    std::string localHostName;
-    std::uint32_t localChannel = 0;
-    std::uint32_t peerChannel = 0;
-    std::uint32_t settingsCounter = 0;
-    bool enabled = true;
-};
+using PersistedPeerState = session::PeerState;
 
 struct PersistedPeersState {
     std::vector<PersistedPeerState> peers;

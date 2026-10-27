@@ -35,12 +35,12 @@ std::vector<Peer> scanPeers(const std::string& bindAddress, const std::string& b
             err << "failed to build discovery packet: " << error << "\n";
         } else {
             for (int i = 0; i < 3; ++i)
-                (void)writeUdpDatagram(frame, broadcastAddress, kDiscoveryPort);
+                static_cast<void>(writeUdpDatagram(frame, broadcastAddress, kDiscoveryPort));
         }
     }
     const auto start = Clock::now();
     while (elapsedMs(start) < timeoutMs) {
-        int remaining = std::max(50, timeoutMs - int(elapsedMs(start)));
+        int remaining = std::max(50, timeoutMs - static_cast<int>(elapsedMs(start)));
         if (!fdReadable(fd.get(), std::min(remaining, 250)))
             continue;
         UdpDatagram datagram;
@@ -54,7 +54,7 @@ std::vector<Peer> scanPeers(const std::string& bindAddress, const std::string& b
                       observation->flowChannel,
                       observation->packetClass,
                       bytesToHex(observation->keyId),
-                      int(datagram.data.size())};
+                      static_cast<int>(datagram.data.size())};
             std::string id = peer.address + "|" + peer.hostName + "|" + peer.packetClass;
             if (!seen.insert(id).second)
                 continue;

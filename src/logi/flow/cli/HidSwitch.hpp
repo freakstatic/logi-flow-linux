@@ -35,6 +35,7 @@ struct HidppFeatureProbe {
     std::uint8_t featureType = 0;
     std::uint8_t featureVersion = 0;
     Bytes response;
+    std::string diagnostic;
 };
 struct HidppHostInfo {
     bool valid = false;
@@ -42,6 +43,7 @@ struct HidppHostInfo {
     std::optional<int> currentHost;
     int flags = 0;
     Bytes response;
+    std::string diagnostic;
 };
 struct HidppSwitchTarget {
     HidRawDeviceInfo device;

@@ -1,6 +1,7 @@
 #pragma once
 
-#include "logi/flow/lib/FlowProtocol.hpp"
+#include "logi/flow/lib/protocol/FlowProtocol.hpp"
+#include "logi/flow/lib/protocol/ProtocolContext.hpp"
 #include "thekogans/util/Buffer.h"
 
 #include <algorithm>
@@ -24,13 +25,13 @@ inline constexpr std::uint32_t kUnsetChannel = 0xffffffffu;
 // Read peer strings only after validating their length against the input and
 // a caller-selected policy. Upstream string extraction allocates first.
 inline bool readBoundedString(const Bytes& data, std::size_t* cursor, std::size_t limit, std::string* value) {
-    if (!cursor || !value || *cursor >= data.size() || *cursor > std::size_t(INT32_MAX))
+    if (!cursor || !value || *cursor >= data.size() || *cursor > static_cast<std::size_t>(INT32_MAX))
         return false;
     int width = 0;
     const auto length = readEncodedSizeT(data, static_cast<int>(*cursor), &width);
-    if (width <= 0 || length > limit || std::size_t(width) > data.size() - *cursor)
+    if (width <= 0 || length > limit || static_cast<std::size_t>(width) > data.size() - *cursor)
         return false;
-    const auto start = *cursor + std::size_t(width);
+    const auto start = *cursor + static_cast<std::size_t>(width);
     if (length > data.size() - start)
         return false;
     value->assign(data.data() + start, static_cast<std::size_t>(length));
@@ -52,11 +53,12 @@ inline Bytes bytesFromBuffer(const tutil::Buffer& buffer) {
 /// Returns std::nullopt on bounds or parse failure.
 template <typename T>
 std::optional<T> readNetworkValue(const Bytes& data, int offset) noexcept {
-    if (offset < 0 || offset + static_cast<int>(sizeof(T)) > static_cast<int>(data.size()))
+    if (offset < 0 || static_cast<std::size_t>(offset) > data.size() ||
+        sizeof(T) > data.size() - static_cast<std::size_t>(offset))
         return std::nullopt;
     try {
         tutil::TenantReadBuffer reader(tutil::NetworkEndian,
-                                       const_cast<char*>(data.data() + static_cast<std::size_t>(offset)), sizeof(T));
+                                       data.data() + static_cast<std::size_t>(offset), sizeof(T));
         T value{};
         reader >> value;
         return value;
@@ -68,13 +70,13 @@ std::optional<T> readNetworkValue(const Bytes& data, int offset) noexcept {
 /// Read a pair of big-endian network values from a byte range.
 template <typename T1, typename T2>
 bool readNetworkPair(const Bytes& data, int offset, T1* first, T2* second) noexcept {
-    if (!first || !second || offset < 0 ||
-        offset + static_cast<int>(sizeof(T1) + sizeof(T2)) > static_cast<int>(data.size())) {
+    if (!first || !second || offset < 0 || static_cast<std::size_t>(offset) > data.size() ||
+        sizeof(T1) + sizeof(T2) > data.size() - static_cast<std::size_t>(offset)) {
         return false;
     }
     try {
         tutil::TenantReadBuffer reader(tutil::NetworkEndian,
-                                       const_cast<char*>(data.data() + static_cast<std::size_t>(offset)),
+                                       data.data() + static_cast<std::size_t>(offset),
                                        sizeof(T1) + sizeof(T2));
         reader >> *first >> *second;
         return true;
@@ -92,16 +94,16 @@ inline std::uint8_t u8(char c) {
 }
 
 inline std::string lowerAscii(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::ranges::transform(s, s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return s;
 }
 
 inline bool startsWithAscii(std::string_view s, std::string_view p) {
-    return s.size() >= p.size() && s.substr(0, p.size()) == p;
+    return s.starts_with(p);
 }
 
 inline bool endsWithAscii(std::string_view s, std::string_view p) {
-    return s.size() >= p.size() && s.substr(s.size() - p.size()) == p;
+    return s.ends_with(p);
 }
 
 void setFlowProtocolError(std::string* error, std::string message);
@@ -115,6 +117,17 @@ void setFlowProtocolError(std::string* error, std::string message);
 bool captureCurrentException(std::string* error, std::string_view fallback);
 
 [[nodiscard]] Bytes deviceIdentity();
+[[nodiscard]] ProtocolIdentity legacyProtocolIdentity();
+[[nodiscard]] Bytes deviceConnectBodyWithIdentity(const ProtocolIdentity&, const char*, const std::string&, std::uint32_t);
+[[nodiscard]] std::optional<DeviceConnectInfo> deviceConnectWithIdentity(const ProtocolIdentity&, const Bytes&);
+[[nodiscard]] Bytes deviceDataBodyWithIdentity(const ProtocolIdentity&, const Bytes&, std::uint32_t, const Bytes&);
+[[nodiscard]] core::Result<Bytes> deviceInnerFrameWithIdentity(const ProtocolIdentity&, const Bytes&);
+[[nodiscard]] Bytes settingsBodyWithIdentity(const ProtocolIdentity&, const SettingsPacket&);
+[[nodiscard]] Bytes removalBodyWithIdentity(const ProtocolIdentity&, std::uint32_t, std::uint32_t, std::uint32_t);
+[[nodiscard]] core::Result<DecodedSettings> settingsWithIdentity(const ProtocolIdentity&, const Bytes&);
+[[nodiscard]] core::Result<std::uint32_t> settingsCounterWithIdentity(const ProtocolIdentity&, const Bytes&);
+[[nodiscard]] Bytes discoveryBodyWithIdentity(const ProtocolIdentity&, DiscoveryKind, const std::string&,
+                                               std::uint32_t, std::uint8_t, const Bytes&);
 [[nodiscard]] Bytes makeFarsPacket(std::string_view packetClass, std::uint16_t version, const Bytes& payload);
 [[nodiscard]] bool replacePacketHostAndResize(Bytes* body, const std::string& hostName, std::string* error = nullptr);
 

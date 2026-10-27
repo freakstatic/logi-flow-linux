@@ -62,3 +62,11 @@ target_compile_features(logi-flow-ui-clipboard-tests PRIVATE cxx_std_20)
 target_compile_options(logi-flow-ui-clipboard-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 add_test(NAME logi-flow-ui-clipboard-tests COMMAND logi-flow-ui-clipboard-tests)
+
+add_executable(logi-flow-ui-edge-tests ${PROJECT_SOURCE_DIR}/tests/EdgeDetectorTest.cpp EdgeDetector.cpp EdgeDetector.hpp)
+set_target_properties(logi-flow-ui-edge-tests PROPERTIES AUTOMOC ON)
+target_include_directories(logi-flow-ui-edge-tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(logi-flow-ui-edge-tests PRIVATE Qt5::Widgets Threads::Threads)
+target_compile_features(logi-flow-ui-edge-tests PRIVATE cxx_std_20)
+add_test(NAME logi-flow-ui-edge-tests COMMAND logi-flow-ui-edge-tests)
+set_tests_properties(logi-flow-ui-edge-tests PROPERTIES TIMEOUT 10 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

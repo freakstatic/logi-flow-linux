@@ -1,6 +1,6 @@
-#include "logi/flow/lib/MarconiCrypto.hpp"
+#include "logi/flow/lib/protocol/MarconiCrypto.hpp"
 
-#include "logi/flow/lib/FlowProtocolInternal.hpp"
+#include "logi/flow/lib/protocol/FlowProtocolInternal.hpp"
 #include "thekogans/crypto/Cipher.h"
 #include "thekogans/crypto/CiphertextHeader.h"
 #include "thekogans/crypto/Curve25519.h"
@@ -89,7 +89,7 @@ bool extractIpPayload(std::string_view packet, PcapPacket* out) {
     if (!out)
         return false;
 
-    std::optional<int> ipOffset;
+    std::optional<std::size_t> ipOffset;
     if (packet.size() >= 34 && be16(packet, 12) == 0x0800) {
         ipOffset = 14;
     } else if (packet.size() >= 20) {
@@ -97,16 +97,16 @@ bool extractIpPayload(std::string_view packet, PcapPacket* out) {
         // a synthetic Ethernet frame with an unknown ethertype. Scan the early
         // bytes for a plausible IPv4 header instead of requiring ethertype
         // 0x0800 at byte 12.
-        const int scanLimit = std::min<int>(static_cast<int>(packet.size()) - 20, 96);
-        for (int offset = 0; offset <= scanLimit; ++offset) {
+        const auto scanLimit = std::min<std::size_t>(packet.size() - 20, 96);
+        for (std::size_t offset = 0; offset <= scanLimit; ++offset) {
             const auto versionIhl = byteAt(packet, offset);
             if ((versionIhl >> 4) != 4)
                 continue;
-            const int ihl = (versionIhl & 0x0f) * 4;
-            if (ihl < 20 || packet.size() < static_cast<std::size_t>(offset + ihl))
+            const auto ihl = static_cast<std::size_t>(versionIhl & 0x0f) * 4;
+            if (ihl < 20 || ihl > packet.size() - offset)
                 continue;
-            const int totalLength = be16(packet, offset + 2);
-            if (totalLength < ihl || packet.size() < static_cast<std::size_t>(offset + totalLength))
+            const auto totalLength = static_cast<std::size_t>(be16(packet, offset + 2));
+            if (totalLength < ihl || totalLength > packet.size() - offset)
                 continue;
             const auto protocol = byteAt(packet, offset + 9);
             if (protocol != 6 && protocol != 17)
@@ -123,24 +123,24 @@ bool extractIpPayload(std::string_view packet, PcapPacket* out) {
     if ((versionIhl >> 4) != 4)
         return false;
 
-    const int ihl = (versionIhl & 0x0f) * 4;
-    if (ihl < 20 || packet.size() < static_cast<std::size_t>(ipOffset.value() + ihl))
+    const auto ihl = static_cast<std::size_t>(versionIhl & 0x0f) * 4;
+    if (ihl < 20 || ihl > packet.size() - *ipOffset)
         return false;
 
-    const int totalLength = be16(packet, ipOffset.value() + 2);
-    if (totalLength < ihl || packet.size() < static_cast<std::size_t>(ipOffset.value() + totalLength))
+    const auto totalLength = static_cast<std::size_t>(be16(packet, *ipOffset + 2));
+    if (totalLength < ihl || totalLength > packet.size() - *ipOffset)
         return false;
 
     const auto protocol = byteAt(packet, ipOffset.value() + 9);
-    const int bodyOffset = ipOffset.value() + ihl;
-    const int bodyLength = totalLength - ihl;
+    const std::size_t bodyOffset = *ipOffset + ihl;
+    const std::size_t bodyLength = totalLength - ihl;
 
     if (protocol == 17) {  // UDP
         if (bodyLength < 8)
             return false;
         const auto src = be16(packet, bodyOffset);
         const auto dst = be16(packet, bodyOffset + 2);
-        const auto udpLength = be16(packet, bodyOffset + 4);
+        const auto udpLength = static_cast<std::size_t>(be16(packet, bodyOffset + 4));
         if (udpLength < 8 || udpLength > bodyLength)
             return false;
         out->protocol = "udp";
@@ -157,7 +157,7 @@ bool extractIpPayload(std::string_view packet, PcapPacket* out) {
             return false;
         const auto src = be16(packet, bodyOffset);
         const auto dst = be16(packet, bodyOffset + 2);
-        const int tcpHeaderLength = ((byteAt(packet, bodyOffset + 12) >> 4) & 0x0f) * 4;
+        const auto tcpHeaderLength = static_cast<std::size_t>((byteAt(packet, bodyOffset + 12) >> 4) & 0x0f) * 4;
         if (tcpHeaderLength < 20 || tcpHeaderLength > bodyLength)
             return false;
         out->protocol = "tcp";
@@ -394,7 +394,7 @@ bool parseMarconiFrame(const Bytes& payload, Frame* frame, std::string* error) {
         return false;
     }
     try {
-        tutil::TenantReadBuffer buffer(tutil::NetworkEndian, const_cast<char*>(payload.data()), payload.size());
+        tutil::TenantReadBuffer buffer(tutil::NetworkEndian, payload.data(), payload.size());
         tcrypto::FrameHeader frameHeader;
         tcrypto::CiphertextHeader ciphertextHeader;
         buffer >> frameHeader >> ciphertextHeader;
@@ -425,15 +425,15 @@ bool parseMarconiFrame(const Bytes& payload, Frame* frame, std::string* error) {
         parsed.ciphertextLength = ciphertextHeader.ciphertextLength;
         parsed.macLength = ciphertextHeader.macLength;
 
-        const auto noncePtr = reinterpret_cast<const char*>(buffer.GetReadPtr());
+        const auto* noncePtr = reinterpret_cast<const char*>(buffer.GetReadPtr());
         parsed.nonce.assign(noncePtr, noncePtr + parsed.ivLength);
         buffer.AdvanceReadOffset(parsed.ivLength);
 
-        const auto ciphertextPtr = reinterpret_cast<const char*>(buffer.GetReadPtr());
+        const auto* ciphertextPtr = reinterpret_cast<const char*>(buffer.GetReadPtr());
         parsed.ciphertext.assign(ciphertextPtr, ciphertextPtr + parsed.ciphertextLength);
         buffer.AdvanceReadOffset(parsed.ciphertextLength);
 
-        const auto tagPtr = reinterpret_cast<const char*>(buffer.GetReadPtr());
+        const auto* tagPtr = reinterpret_cast<const char*>(buffer.GetReadPtr());
         parsed.tag.assign(tagPtr, tagPtr + parsed.macLength);
 
         *frame = std::move(parsed);
@@ -482,13 +482,13 @@ std::optional<int> plaintextPacketOffset(const Bytes& plaintext) noexcept {
     if (plaintext.size() < tpacket::PlaintextHeader::SIZE)
         return std::nullopt;
     try {
-        tutil::TenantReadBuffer buffer(tutil::NetworkEndian, const_cast<char*>(plaintext.data()), plaintext.size());
+        tutil::TenantReadBuffer buffer(tutil::NetworkEndian, plaintext.data(), plaintext.size());
         tpacket::PlaintextHeader header;
         buffer >> header;
         int offset = static_cast<int>(tpacket::PlaintextHeader::SIZE + header.randomLength);
         if ((header.flags & tpacket::PlaintextHeader::FLAGS_SESSION_HEADER) != 0)
             offset += static_cast<int>(tpacket::Session::Header::SIZE);
-        if (offset > static_cast<int>(plaintext.size()))
+        if (static_cast<std::size_t>(offset) > plaintext.size())
             return std::nullopt;
         return offset;
     } catch (...) {

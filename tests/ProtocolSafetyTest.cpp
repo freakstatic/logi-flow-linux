@@ -3,6 +3,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <new>
 #include <stdexcept>
 
@@ -73,6 +74,22 @@ void testFrameBoundaries() {
             "invalid cipher header waited for the entire frame");
 }
 
+void testExtremeReadOffsets() {
+    const flow::Bytes bytes("\x01\x02\x03\x04", 4);
+    require(flow::readU32BeAt(bytes, 0) == 0x01020304U, "valid network integer changed");
+    for (const int offset : {-1, 1, 4, std::numeric_limits<int>::max() - 1, std::numeric_limits<int>::max()}) {
+        require(flow::readU32BeAt(bytes, offset) == 0, "out-of-bounds integer read was accepted");
+    }
+    for (const int offset : {-1, 4, std::numeric_limits<int>::max() - 1, std::numeric_limits<int>::max()}) {
+        int width = 123;
+        require(flow::readEncodedSizeT(bytes, offset, &width) == 0 && width == 0,
+                "invalid SizeT offset was accepted or retained a length");
+    }
+    require(flow::makeInitiateFlowBody(0, std::numeric_limits<float>::quiet_NaN()).empty() &&
+                flow::makeInitiateFlowBody(0, std::numeric_limits<float>::infinity()).empty(),
+            "non-finite outgoing position accepted");
+}
+
 void testHostnameSizeBoundaries() {
     const auto id = flow::hexToBytes(flow::kBootstrapKeyIdHex);
     const auto key = flow::hexToBytes(flow::kBootstrapKeyHex);
@@ -112,6 +129,7 @@ int main() {
     try {
         testBoundedPeerStrings();
         testFrameBoundaries();
+        testExtremeReadOffsets();
         testHostnameSizeBoundaries();
         testConfiguredKeyboardIdentity();
     } catch (const std::exception& error) {

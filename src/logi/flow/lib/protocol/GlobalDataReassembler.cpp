@@ -1,4 +1,4 @@
-#include "logi/flow/lib/GlobalDataReassembler.hpp"
+#include "logi/flow/lib/protocol/GlobalDataReassembler.hpp"
 
 #include <stdexcept>
 #include <string_view>
@@ -49,8 +49,8 @@ private:
 
 struct Fragment {
     std::string_view owner;
-    std::uint64_t number;
-    std::uint64_t count;
+    std::uint64_t number = 0;
+    std::uint64_t count = 0;
     std::string_view used;
 };
 

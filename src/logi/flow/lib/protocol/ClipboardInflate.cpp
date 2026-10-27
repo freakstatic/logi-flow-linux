@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include "logi/flow/lib/ClipboardInflate.hpp"
+#include "logi/flow/lib/protocol/ClipboardInflate.hpp"
 
 #include <array>
 #include <limits>
@@ -25,7 +25,7 @@ std::optional<Bytes> inflateWithWindow(const Bytes& input, std::size_t maxOutput
     stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(input.data()));
     stream.avail_in = static_cast<uInt>(input.size());
     Bytes output;
-    std::array<char, 64 * 1024> chunk{};
+    std::array<char, std::size_t{64} * 1024> chunk{};
     int rc = Z_OK;
     while (rc == Z_OK) {
         stream.next_out = reinterpret_cast<Bytef*>(chunk.data());

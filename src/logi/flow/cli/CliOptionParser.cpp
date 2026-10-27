@@ -8,7 +8,7 @@
 namespace logi::flow::cli {
 
 bool ParsedCliOptions::has(std::string_view name) const {
-    return flags.find(std::string(name)) != flags.end();
+    return flags.contains(std::string(name));
 }
 
 std::optional<std::string> ParsedCliOptions::value(std::string_view name) const {
@@ -40,7 +40,7 @@ std::optional<ParsedCliOptions> parseCliOptions(const Args& args,
 
         const auto equals = token.find('=');
         const std::string name = token.substr(0, equals);
-        const auto definition = std::find_if(definitions.begin(), definitions.end(), [&](const auto& item) {
+        const auto definition = std::ranges::find_if(definitions, [&](const auto& item) {
             return item.name == name;
         });
         if (definition == definitions.end())
@@ -48,7 +48,7 @@ std::optional<ParsedCliOptions> parseCliOptions(const Args& args,
 
         const bool hasInlineValue = equals != std::string::npos;
         if (definition->takesValue) {
-            if (parsed.values.find(name) != parsed.values.end())
+            if (parsed.values.contains(name))
                 return fail("duplicate option: " + name);
 
             std::string value;

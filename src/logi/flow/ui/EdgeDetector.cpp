@@ -1,7 +1,6 @@
 #include "logi/flow/ui/EdgeDetector.hpp"
 
 #include <QCursor>
-#include <QDateTime>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
@@ -25,6 +24,10 @@
 #include <chrono>
 #include <cstring>
 #include <optional>
+#include <cmath>
+#include <mutex>
+#include <poll.h>
+#include <vector>
 
 namespace logi::flow::ui {
 
@@ -52,8 +55,9 @@ QRect locateScreenForCursor(const QVector<QRect>& screens, QPointF* cursor) {
     QPointF snapped = *cursor;
     double bestDistance = 0.0;
     for (const QRect& screen : screens) {
-        const QPointF clamped(std::clamp(cursor->x(), double(screen.left()), double(screen.right())),
-                              std::clamp(cursor->y(), double(screen.top()), double(screen.bottom())));
+        const QPointF clamped(
+            std::clamp(cursor->x(), static_cast<double>(screen.left()), static_cast<double>(screen.right())),
+            std::clamp(cursor->y(), static_cast<double>(screen.top()), static_cast<double>(screen.bottom())));
         const double dx = cursor->x() - clamped.x();
         const double dy = cursor->y() - clamped.y();
         const double distance = (dx * dx) + (dy * dy);
@@ -71,12 +75,12 @@ QRect locateScreenForCursor(const QVector<QRect>& screens, QPointF* cursor) {
 
 double normalizedScreenPosition(const QRect& screen, double y) {
     const double span = std::max(1, screen.height() - 1);
-    return (y - double(screen.top())) / span;
+    return (y - static_cast<double>(screen.top())) / span;
 }
 
 double normalizedScreenHorizontalPosition(const QRect& screen, double x) {
     const double span = std::max(1, screen.width() - 1);
-    return (x - double(screen.left())) / span;
+    return (x - static_cast<double>(screen.left())) / span;
 }
 
 }  // namespace
@@ -104,7 +108,7 @@ void EdgeDetector::updateScreenGeometry() {
         total = total.isValid() ? total.united(geometry) : geometry;
     }
 
-    QMutexLocker lock(&m_geometryMutex);
+    const std::scoped_lock lock(m_geometryMutex, m_cursorMutex);
     m_virtualGeometry = total;
     m_screenGeometries.clear();
     for (const QRect& screen : screens)
@@ -121,11 +125,13 @@ void EdgeDetector::updateScreenGeometry() {
 }
 
 void EdgeDetector::setEdgeThreshold(int pixels) {
-    m_edgeThreshold = pixels;
+    QMutexLocker lock(&m_geometryMutex);
+    m_edgeThreshold = std::max(0, pixels);
 }
 
 void EdgeDetector::setCooldownMs(int ms) {
-    m_cooldownMs = ms;
+    QMutexLocker lock(&m_geometryMutex);
+    m_cooldownMs = std::max(0, ms);
 }
 
 bool EdgeDetector::isRunning() const {
@@ -133,10 +139,11 @@ bool EdgeDetector::isRunning() const {
 }
 
 void EdgeDetector::setCursorPosition(double x, double y, bool disarmIfAtEdge) {
-    QMutexLocker geomLock(&m_geometryMutex);
-    QMutexLocker cursorLock(&m_cursorMutex);
-    const double maxX = m_screenWidth > 0 ? double(m_screenWidth - 1) : 0.0;
-    const double maxY = m_screenHeight > 0 ? double(m_screenHeight - 1) : 0.0;
+    if (!std::isfinite(x) || !std::isfinite(y))
+        return;
+    const std::scoped_lock lock(m_geometryMutex, m_cursorMutex);
+    const double maxX = m_screenWidth > 0 ? static_cast<double>(m_screenWidth - 1) : 0.0;
+    const double maxY = m_screenHeight > 0 ? static_cast<double>(m_screenHeight - 1) : 0.0;
     m_cursorX = std::clamp(x, 0.0, maxX);
     m_cursorY = std::clamp(y, 0.0, maxY);
     m_cursorInitialized = true;
@@ -172,15 +179,25 @@ void EdgeDetector::setCursorPosition(double x, double y, bool disarmIfAtEdge) {
 }
 
 bool EdgeDetector::syncCursorPositionFromSystem(bool disarmIfAtEdge) {
-    QPoint globalPos;
-    if (QThread::currentThread() == thread()) {
-        globalPos = QCursor::pos();
-    } else {
+    if (QThread::currentThread() != thread()) {
+        // Never block the input worker on the GUI: stop() joins that worker
+        // on the GUI thread. Coalesce requests and invalidate them on stop.
+        if (m_cursorSyncPending.exchange(true))
+            return true;
+        const auto generation = m_generation.load();
         const bool invoked = QMetaObject::invokeMethod(
-            this, [&globalPos]() { globalPos = QCursor::pos(); }, Qt::BlockingQueuedConnection);
+            this, [this, generation, disarmIfAtEdge]() {
+                if (generation != m_generation.load())
+                    return;
+                m_cursorSyncPending.store(false);
+                if (m_running.load())
+                    syncCursorPositionFromSystem(disarmIfAtEdge);
+            }, Qt::QueuedConnection);
         if (!invoked)
-            return false;
+            m_cursorSyncPending.store(false);
+        return invoked;
     }
+    const QPoint globalPos = QCursor::pos();
 
     QRect virtualGeometry;
     {
@@ -190,8 +207,8 @@ bool EdgeDetector::syncCursorPositionFromSystem(bool disarmIfAtEdge) {
     if (!virtualGeometry.isValid() || virtualGeometry.isEmpty())
         return false;
 
-    setCursorPosition(double(globalPos.x() - virtualGeometry.left()), double(globalPos.y() - virtualGeometry.top()),
-                      disarmIfAtEdge);
+    setCursorPosition(static_cast<double>(globalPos.x()) - virtualGeometry.left(),
+                      static_cast<double>(globalPos.y()) - virtualGeometry.top(), disarmIfAtEdge);
     return true;
 }
 
@@ -325,8 +342,8 @@ QStringList EdgeDetector::findMouseDevices() const {
             // key codes via the bitset passed to EVIOCGBIT.
             constexpr size_t kKeyBitsetBytes = (KEY_CNT + 7) / 8;
             constexpr size_t kKeyBitsetWords = (kKeyBitsetBytes + sizeof(unsigned long) - 1) / sizeof(unsigned long);
-            unsigned long keybits[kKeyBitsetWords] = {};
-            if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybits)), keybits) >= 0) {
+            std::array<unsigned long, kKeyBitsetWords> keybits{};
+            if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybits)), keybits.data()) >= 0) {
                 constexpr size_t kBitsPerWord = sizeof(unsigned long) * 8;
                 const size_t word = BTN_MOUSE / kBitsPerWord;
                 const size_t bit = BTN_MOUSE % kBitsPerWord;
@@ -382,6 +399,7 @@ QStringList EdgeDetector::findMouseDevices() const {
 }
 
 void EdgeDetector::setPreferredDevice(const QString& path) {
+    QMutexLocker lock(&m_geometryMutex);
     m_preferredDevicePath = path;
 }
 
@@ -456,6 +474,7 @@ bool EdgeDetector::start() {
     if (m_running.load()) {
         return true;
     }
+    stop(); // Also reap a worker that exited on an input error.
 
     auto devices = findMouseDevices();
     if (devices.isEmpty()) {
@@ -487,33 +506,33 @@ bool EdgeDetector::start() {
 }
 
 void EdgeDetector::stop() {
-    if (!m_running.load()) {
-        return;
-    }
     m_running.store(false);
     if (m_thread) {
-        // The read loop polls m_running every 100ms via select(), so
-        // wait(2000) should always succeed.  Do not use terminate()
-        // as it can leave mutexes locked and resources leaked.
-        m_thread->wait(2000);
-        m_thread->deleteLater();
+        // poll() and bounded nonblocking reads observe shutdown without any
+        // GUI round trip. Never close descriptors while their worker is alive.
+        m_thread->wait();
+        delete m_thread;
         m_thread = nullptr;
     }
+    ++m_generation;
+    m_cursorSyncPending.store(false);
     closeDevices();
 }
 
 void EdgeDetector::readLoop() {
-    // Build fd_set for select()
-    fd_set readfds;
-    int maxFd = 0;
-    for (int fd : m_fds) {
-        if (fd > maxFd) {
-            maxFd = fd;
-        }
-    }
-    maxFd += 1;
+    // poll supports descriptors beyond FD_SETSIZE without indexing a fixed
+    // stack bitset. Rebuild after the probe closes inactive devices.
+    const auto pollDevices = [this] {
+        std::vector<pollfd> pending;
+        pending.reserve(static_cast<std::size_t>(m_fds.size()));
+        for (const int fd : m_fds)
+            pending.push_back({.fd = fd, .events = POLLIN, .revents = 0});
+        return pending;
+    };
+    auto pending = pollDevices();
 
-    qint64 lastTriggerMs = 0;
+    using TriggerClock = std::chrono::steady_clock;
+    std::optional<TriggerClock::time_point> lastTrigger;
 
     {
         QMutexLocker gl(&m_geometryMutex);
@@ -536,21 +555,18 @@ void EdgeDetector::readLoop() {
         // Observe briefly after the first pointer-axis event so simultaneous
         // devices can be compared. Scroll-only events must not select a mouse.
         while (ProbeClock::now() - probeStart < probeDuration && m_running.load()) {
-            FD_ZERO(&readfds);
-            for (int fd : m_fds)
-                FD_SET(fd, &readfds);
-            struct timeval ptv;
-            ptv.tv_sec = 0;
-            ptv.tv_usec = 100000;
-            int r = select(maxFd, &readfds, nullptr, nullptr, &ptv);
+            const int r = poll(pending.data(), pending.size(), 100);
+            if (r < 0 && errno != EINTR)
+                break;
             if (r <= 0)
                 continue;
-            for (int fd : m_fds) {
-                if (!FD_ISSET(fd, &readfds))
+            for (const auto& device : pending) {
+                const int fd = device.fd;
+                if ((device.revents & POLLIN) == 0)
                     continue;
-                struct input_event ev;
+                input_event ev{};
                 int drained = 0;
-                while (read(fd, &ev, sizeof(ev)) == sizeof(ev)) {
+                while (m_running.load() && read(fd, &ev, sizeof(ev)) == sizeof(ev)) {
                     if (ev.type == EV_REL && (ev.code == REL_X || ev.code == REL_Y)) {
                         eventCounts[fd] = eventCounts.value(fd, 0) + 1;
                         if (!firstPointerMotion.has_value())
@@ -602,11 +618,6 @@ void EdgeDetector::readLoop() {
                     ::close(fd);
             }
             m_fds = keep;
-            // Rebuild maxFd now that we've closed most fds.
-            maxFd = 0;
-            for (int fd : m_fds)
-                maxFd = std::max(maxFd, fd);
-            maxFd += 1;
         } else {
             emitStatus(tr("probe: no motion on any of %1 devices, keeping first").arg(m_fds.size()));
             if (m_fds.size() > 1) {
@@ -616,16 +627,20 @@ void EdgeDetector::readLoop() {
                         ::close(fd);
                 }
                 m_fds = QList<int>{keepFd};
-                maxFd = keepFd + 1;
             }
         }
     }
     // --- End probe -------------------------------------------------------
+    pending = pollDevices();
 
     if (!m_fds.isEmpty()) {
         const QString prettyName =
             m_selectedDeviceName.isEmpty() ? QStringLiteral("unknown device") : m_selectedDeviceName;
-        const QString mode = m_preferredDevicePath.isEmpty() ? QStringLiteral("auto") : QStringLiteral("pinned");
+        QString mode;
+        {
+            QMutexLocker lock(&m_geometryMutex);
+            mode = m_preferredDevicePath.isEmpty() ? QStringLiteral("auto") : QStringLiteral("pinned");
+        }
         emitStatus(tr("monitoring fd=%1 (%2) [mode=%3]").arg(m_fds.first()).arg(prettyName).arg(mode));
     }
 
@@ -633,17 +648,7 @@ void EdgeDetector::readLoop() {
     int edgeCheckCount = 0;
 
     while (m_running.load()) {
-        FD_ZERO(&readfds);
-        for (int fd : m_fds) {
-            FD_SET(fd, &readfds);
-        }
-
-        // Use select with 100ms timeout for responsiveness
-        struct timeval tv;
-        tv.tv_sec = 0;
-        tv.tv_usec = 100000;  // 100ms
-
-        int ret = select(maxFd, &readfds, nullptr, nullptr, &tv);
+        const int ret = poll(pending.data(), pending.size(), 100);
         if (ret < 0) {
             if (errno == EINTR) {
                 continue;
@@ -654,16 +659,22 @@ void EdgeDetector::readLoop() {
             continue;  // timeout, check m_running
         }
 
-        for (int fd : m_fds) {
-            if (FD_ISSET(fd, &readfds)) {
-                processEvent(fd);
+        bool inputFailed = false;
+        for (const auto& device : pending) {
+            if ((device.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                inputFailed = true;
+                break;
+            }
+            if ((device.revents & POLLIN) != 0) {
+                processEvent(device.fd);
                 eventCount++;
             }
         }
+        if (inputFailed || !m_running.load())
+            break;
 
         // Check if cursor is at edge
-        QMutexLocker cursorLock(&m_cursorMutex);
-        QMutexLocker geomLock(&m_geometryMutex);
+        const std::scoped_lock lock(m_geometryMutex, m_cursorMutex);
 
         if (m_screenWidth <= 0 || m_screenHeight <= 0) {
             if (edgeCheckCount++ % 100 == 0)
@@ -726,9 +737,9 @@ void EdgeDetector::readLoop() {
 
         if (side.has_value() && direction.has_value()) {
             // Cooldown check
-            qint64 now = QDateTime::currentMSecsSinceEpoch();
-            if (now - lastTriggerMs >= m_cooldownMs) {
-                lastTriggerMs = now;
+            const auto now = TriggerClock::now();
+            if (!lastTrigger || now - *lastTrigger >= std::chrono::milliseconds(m_cooldownMs)) {
+                lastTrigger = now;
                 pos = std::clamp(pos, 0.0, 1.0);
                 qDebug() << "EdgeDetector: FIRING edgeTriggered side=" << side.value()
                          << " direction=" << direction.value() << "pos=" << pos << "cursor=" << x << "," << y;
@@ -737,12 +748,14 @@ void EdgeDetector::readLoop() {
             }
         }
     }
+    m_running.store(false);
 }
 
 void EdgeDetector::processEvent(int fd) {
-    struct input_event ev;
+    input_event ev{};
     bool sawPointerMotion = false;
-    while (true) {
+    // A continuously active device must not starve edge checks or shutdown.
+    for (int drained = 0; drained < 256 && m_running.load(); ++drained) {
         ssize_t n = read(fd, &ev, sizeof(ev));
         if (n != sizeof(ev)) {
             break;
@@ -757,8 +770,8 @@ void EdgeDetector::processEvent(int fd) {
                 screenHeight = m_screenHeight;
             }
             QMutexLocker lock(&m_cursorMutex);
-            const double maxX = screenWidth > 0 ? double(screenWidth - 1) : 0.0;
-            const double maxY = screenHeight > 0 ? double(screenHeight - 1) : 0.0;
+            const double maxX = screenWidth > 0 ? static_cast<double>(screenWidth - 1) : 0.0;
+            const double maxY = screenHeight > 0 ? static_cast<double>(screenHeight - 1) : 0.0;
             switch (ev.code) {
                 case REL_X:
                     m_cursorX += ev.value;
@@ -774,7 +787,6 @@ void EdgeDetector::processEvent(int fd) {
                 case REL_WHEEL:
                 case REL_HWHEEL:
                     // Ignore scroll events
-                    break;
                 default:
                     break;
             }
@@ -794,8 +806,8 @@ void EdgeDetector::processEvent(int fd) {
                     // assigned directly to pixel coordinates, leaving the
                     // cursor stuck in the top-left quadrant.
                     if (m_absMaxX > m_absMinX && screenWidth > 0) {
-                        m_cursorX = static_cast<double>(ev.value - m_absMinX) /
-                                    static_cast<double>(m_absMaxX - m_absMinX) * static_cast<double>(screenWidth - 1);
+                        m_cursorX = (static_cast<double>(ev.value) - m_absMinX) /
+                                    (static_cast<double>(m_absMaxX) - m_absMinX) * static_cast<double>(screenWidth - 1);
                     } else {
                         m_cursorX = static_cast<double>(ev.value);
                     }
@@ -803,14 +815,18 @@ void EdgeDetector::processEvent(int fd) {
                     break;
                 case ABS_Y:
                     if (m_absMaxY > m_absMinY && screenHeight > 0) {
-                        m_cursorY = static_cast<double>(ev.value - m_absMinY) /
-                                    static_cast<double>(m_absMaxY - m_absMinY) * static_cast<double>(screenHeight - 1);
+                        m_cursorY = (static_cast<double>(ev.value) - m_absMinY) /
+                                    (static_cast<double>(m_absMaxY) - m_absMinY) * static_cast<double>(screenHeight - 1);
                     } else {
                         m_cursorY = static_cast<double>(ev.value);
                     }
                     sawPointerMotion = true;
                     break;
+                default:
+                    break;
             }
+            m_cursorX = std::clamp(m_cursorX, 0.0, static_cast<double>(std::max(0, screenWidth - 1)));
+            m_cursorY = std::clamp(m_cursorY, 0.0, static_cast<double>(std::max(0, screenHeight - 1)));
         } else if (ev.type == EV_SYN) {
             // End of event frame — position updated for this frame
         }

@@ -46,8 +46,8 @@ bool DiscoveryPolicy::shouldAnswerInitiateDiscovery(const std::string& address,
 
 bool DiscoveryPolicy::shouldAnswerBeacon(const std::string& address, const std::optional<std::uint32_t>& channel,
                                          const std::string& hostName) const {
-    (void)channel;
-    (void)hostName;
+    static_cast<void>(channel);
+    static_cast<void>(hostName);
     if (logi::flow::cli::elapsedMs(daemonStart) < adState.pairAfterRemoveDiscoveryOnlyUntilMs)
         return false;
     if (adState.pairingAdvertiseActive(daemonStart) && adState.pairAdvertiseAfterRemove && peerAddress.empty() &&

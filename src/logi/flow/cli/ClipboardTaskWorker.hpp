@@ -33,7 +33,10 @@ private:
     void run();
     std::mutex mutex_;
     std::condition_variable ready_;
-    struct Job { std::uint64_t generation; Task task; };
+    struct Job {
+        std::uint64_t generation = 0;
+        Task task;
+    };
     std::deque<Job> pending_;
     std::vector<Result> completed_;
     std::uint64_t generation_ = 0;

@@ -40,7 +40,7 @@ bool parseSetupOptions(const Args& args, SetupOptions* options, std::string* err
                 *error = "invalid --channel; use 0..255";
             return false;
         }
-        options->channel = *channel;
+        options->channel = channel;
     }
 
     if (options->dryRun && options->start) {

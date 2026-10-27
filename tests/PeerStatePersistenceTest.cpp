@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -138,12 +139,31 @@ void testPeerChannelZero() {
     std::ofstream(path) << "peerAddress=127.0.0.2\npeerChannel=invalid\n";
     require(!cli::loadPeerState(path).valid, "malformed channel was mistaken for valid zero");
 }
+
+void testFullWidthCountersAndSparseIndexes() {
+    TempDirectory temp;
+    const auto path = (temp.path / "peer.conf").string();
+    auto state = peer();
+    for (const auto counter : {0x80000000U, std::numeric_limits<std::uint32_t>::max()}) {
+        state.settingsCounter = counter;
+        require(cli::savePeerState(path, state), "large counter save failed");
+        require(cli::loadPeerState(path).settingsCounter == counter, "unsigned Settings counter was lost");
+    }
+    // Only visit entries actually present, even when a damaged count is huge.
+    std::ofstream(path) << "peerCount=2147483647\n"
+                           "peer20.peerAddress=127.0.0.2\npeer20.peerChannel=1\n"
+                           "peer20.settingsCounter=4294967295\n";
+    const auto loaded = cli::loadPeerStates(path);
+    require(loaded.peers.size() == 1 && loaded.peers.front().settingsCounter == 0xffffffffU,
+            "sparse indexed peer was not recovered");
+}
 }  // namespace
 
 int main() {
     try {
         testAtomicPeerSnapshots();
         testPeerChannelZero();
+        testFullWidthCountersAndSparseIndexes();
         std::cout << "peer snapshot persistence tests passed\n";
     } catch (const std::exception& error) {
         std::cerr << "peer snapshot persistence test failed: " << error.what() << '\n';

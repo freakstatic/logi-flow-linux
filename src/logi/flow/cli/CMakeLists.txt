@@ -16,6 +16,13 @@ add_executable(logi-flow-cli
     SessionReadiness.hpp
     SessionSettings.cpp
     SessionSettings.hpp
+    SessionEffects.cpp
+    SessionEffects.hpp
+    SessionRuntime.cpp
+    SessionRuntime.hpp
+    SessionControlBridge.hpp
+    InboundSessionRunner.cpp
+    InboundSessionRunner.hpp
     PeerFlowState.cpp
     PeerFlowState.hpp
     FlowOwnership.hpp
@@ -57,6 +64,8 @@ add_executable(logi-flow-cli
     HidSwitch.cpp
     HidSwitch.hpp
     HidppReply.hpp
+    HidppIo.cpp
+    HidppIo.hpp
 
     # Persistence, sockets, and shared CLI utilities.
     PeerState.cpp
@@ -97,7 +106,7 @@ add_executable(logi-flow-cli
 )
 
 target_link_libraries(logi-flow-cli
-    logi-flow-protocol
+    logi-flow-session
     Threads::Threads
 )
 
@@ -127,6 +136,7 @@ add_executable(logi-flow-cli-tests
     OutboundQueue.cpp
     PeerMatcher.cpp
     PeerState.cpp
+    PeerFlowState.cpp
     CliPeers.cpp
     CliSetup.cpp
     CliUsage.cpp
@@ -142,7 +152,7 @@ add_executable(logi-flow-cli-tests
 )
 
 target_include_directories(logi-flow-cli-tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(logi-flow-cli-tests PRIVATE logi-flow-protocol Threads::Threads)
+target_link_libraries(logi-flow-cli-tests PRIVATE logi-flow-session Threads::Threads)
 target_compile_features(logi-flow-cli-tests PRIVATE cxx_std_20)
 target_compile_options(logi-flow-cli-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
@@ -160,6 +170,14 @@ target_compile_features(flow-hid-switcher-tests PRIVATE cxx_std_20)
 add_test(NAME flow-hid-switcher-tests COMMAND flow-hid-switcher-tests)
 set_tests_properties(flow-hid-switcher-tests PROPERTIES TIMEOUT 20)
 
+add_executable(flow-hid-io-tests ${PROJECT_SOURCE_DIR}/tests/HidppIoTest.cpp
+    HidppIo.cpp SocketUtil.cpp)
+target_link_libraries(flow-hid-io-tests PRIVATE logi-flow-protocol Threads::Threads)
+target_compile_features(flow-hid-io-tests PRIVATE cxx_std_20)
+target_compile_options(flow-hid-io-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+add_test(NAME flow-hid-io-tests COMMAND flow-hid-io-tests)
+set_tests_properties(flow-hid-io-tests PROPERTIES TIMEOUT 20)
+
 add_executable(flow-session-writer-tests ${PROJECT_SOURCE_DIR}/tests/SessionWriterTest.cpp SocketUtil.cpp)
 target_link_libraries(flow-session-writer-tests PRIVATE logi-flow-protocol Threads::Threads)
 target_compile_features(flow-session-writer-tests PRIVATE cxx_std_20)
@@ -172,14 +190,14 @@ add_test(NAME flow-clipboard-worker-tests COMMAND flow-clipboard-worker-tests)
 
 add_executable(flow-clipboard-session-tests ${PROJECT_SOURCE_DIR}/tests/ClipboardSessionTest.cpp
     ClipboardSession.cpp ClipboardTaskWorker.cpp CliClipboard.cpp SocketUtil.cpp)
-target_link_libraries(flow-clipboard-session-tests PRIVATE logi-flow-protocol Threads::Threads)
+target_link_libraries(flow-clipboard-session-tests PRIVATE logi-flow-session Threads::Threads)
 target_compile_features(flow-clipboard-session-tests PRIVATE cxx_std_20)
 add_test(NAME flow-clipboard-session-tests COMMAND flow-clipboard-session-tests)
 
 add_executable(flow-session-settings-tests
     ${PROJECT_SOURCE_DIR}/tests/SessionSettingsTest.cpp
     SessionSettings.cpp)
-target_link_libraries(flow-session-settings-tests PRIVATE logi-flow-protocol)
+target_link_libraries(flow-session-settings-tests PRIVATE logi-flow-session)
 target_compile_features(flow-session-settings-tests PRIVATE cxx_std_20)
 target_compile_options(flow-session-settings-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
 add_test(NAME flow-session-settings-tests COMMAND flow-session-settings-tests)
@@ -198,12 +216,12 @@ set_tests_properties(flow-peer-state-tests PROPERTIES LABELS "failure-path;persi
 # Compile the production session/control loops unchanged, replacing only host
 # HID access. The loopback harness must never probe or switch real devices.
 get_target_property(_session_test_sources logi-flow-cli SOURCES)
-list(REMOVE_ITEM _session_test_sources HidSwitch.cpp)
+list(REMOVE_ITEM _session_test_sources HidSwitch.cpp HidppIo.cpp)
 add_executable(logi-flow-session-test-peer
     ${_session_test_sources}
     ${PROJECT_SOURCE_DIR}/tests/session-compatibility/HidStubs.cpp
     ${PROJECT_SOURCE_DIR}/tests/session-compatibility/TransportFaults.cpp)
-target_link_libraries(logi-flow-session-test-peer PRIVATE logi-flow-protocol Threads::Threads)
+target_link_libraries(logi-flow-session-test-peer PRIVATE logi-flow-session Threads::Threads)
 target_link_options(logi-flow-session-test-peer PRIVATE LINKER:--wrap=send LINKER:--wrap=poll)
 target_compile_features(logi-flow-session-test-peer PRIVATE cxx_std_20)
 target_compile_options(logi-flow-session-test-peer PRIVATE -Wall -Wextra -Wno-unused-parameter)

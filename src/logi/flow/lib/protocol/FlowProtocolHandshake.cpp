@@ -1,4 +1,4 @@
-#include "logi/flow/lib/FlowProtocolInternal.hpp"
+#include "logi/flow/lib/protocol/FlowProtocolInternal.hpp"
 
 namespace logi::flow::lib {
 namespace {
@@ -41,7 +41,7 @@ Bytes x25519ObjectMarker() {
 }
 
 std::optional<X25519ObjectInfo> parseFirstX25519Object(const Bytes& body, int fromOffset = 0) {
-    if (fromOffset < 0 || body.size() > 64 * 1024)
+    if (fromOffset < 0 || body.size() > std::size_t{64} * 1024)
         return std::nullopt;
     const Bytes marker = x25519ObjectMarker();
     const auto markerIndex = body.find(marker, static_cast<std::size_t>(fromOffset));
@@ -187,7 +187,7 @@ PeerServerHandshakeMaterial makePeerServerHelloMaterial(const Bytes& clientBody,
     if (!extractClientHandshakeMaterial(clientBody, &clientPublic, &sessionKeyId, &clientObject, error))
         return material;
 
-    const auto keyPair = generateX25519KeyPair(error);
+    auto keyPair = generateX25519KeyPair(error);
     const Bytes serverObjectId = randomBytes(kX25519KeySize, error);
     if (keyPair.privateKey.size() != kX25519KeySize || keyPair.publicKey.size() != kX25519KeySize ||
         serverObjectId.size() != kX25519KeySize) {
@@ -209,7 +209,7 @@ PeerServerHandshakeMaterial makePeerServerHelloMaterial(const Bytes& clientBody,
     salt += clientObject;
     salt += serverObject;
 
-    const Bytes sessionKey = deriveFromSecretAndSalt(secret, salt, 32, 1, "SHA512", error);
+    Bytes sessionKey = deriveFromSecretAndSalt(secret, salt, 32, 1, "SHA512", error);
     if (sessionKey.size() != 32)
         return material;
 
@@ -231,7 +231,7 @@ PeerClientHelloMaterial makePeerClientHelloMaterial(const std::string& localHost
     if (!ok)
         return material;
 
-    const auto keyPair = generateX25519KeyPair(error);
+    auto keyPair = generateX25519KeyPair(error);
     const Bytes clientObjectId = randomBytes(kX25519KeySize, error);
     if (keyPair.privateKey.size() != kX25519KeySize || keyPair.publicKey.size() != kX25519KeySize ||
         clientObjectId.size() != kX25519KeySize) {

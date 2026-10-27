@@ -1,6 +1,6 @@
 #include "core/Log.hpp"
-#include "logi/flow/lib/FlowProtocolInternal.hpp"
-#include "logi/flow/lib/GlobalDataReassembler.hpp"
+#include "logi/flow/lib/protocol/FlowProtocolInternal.hpp"
+#include "logi/flow/lib/protocol/GlobalDataReassembler.hpp"
 #include "thekogans/packet/PlaintextHeader.h"
 #include "thekogans/packet/Session.h"
 #include "thekogans/util/Buffer.h"
@@ -14,6 +14,7 @@
 #include <cctype>
 #include <bit>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -27,9 +28,6 @@
 namespace logi::flow::lib {
 namespace tpacket = thekogans::packet;
 namespace tutil = thekogans::util;
-
-// Forward declaration for runtime device identity (defined later in this TU).
-Bytes deviceIdentity();
 
 namespace {
 
@@ -63,21 +61,21 @@ Bytes encodeSizeT(std::uint64_t value) {
 }
 
 std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength) {
-    if (offset < 0 || offset >= static_cast<int>(data.size())) {
+    if (offset < 0 || static_cast<std::size_t>(offset) >= data.size()) {
         if (encodedLength)
             *encodedLength = 0;
         return 0;
     }
 
     const std::size_t length = tutil::SizeT::Size(byteAt(data, offset));
-    if (offset + static_cast<int>(length) > static_cast<int>(data.size())) {
+    if (length > data.size() - static_cast<std::size_t>(offset)) {
         if (encodedLength)
             *encodedLength = 0;
         return 0;
     }
     try {
         tutil::TenantReadBuffer buffer(tutil::NetworkEndian,
-                                       const_cast<char*>(data.data() + static_cast<std::size_t>(offset)), length);
+                                       data.data() + static_cast<std::size_t>(offset), length);
         tutil::SizeT size;
         buffer >> size;
         if (encodedLength)
@@ -303,10 +301,7 @@ std::optional<DiscoveryObservation> parseDiscoveryDatagram(const Bytes& datagram
 // nextFlowChannel() and flowSlotFromLocalChannel() are header-only constexpr.
 
 Bytes buildDiscoveryBody(std::uint32_t channel, std::uint8_t presenceFlag) {
-    tutil::NetworkBuffer payload(deviceIdentity().size() + sizeof(tutil::ui32) + sizeof(tutil::ui8));
-    payload.Write(deviceIdentity().data(), deviceIdentity().size());
-    payload << static_cast<tutil::ui32>(channel) << static_cast<tutil::ui8>(presenceFlag);
-    return makeFarsPacket("InitiateDiscoveryPacket", 1, bytesFromBuffer(payload));
+    return discoveryBodyWithIdentity(legacyProtocolIdentity(), DiscoveryKind::Initiate, {}, channel, presenceFlag, {});
 }
 
 Bytes buildDiscoveryPlaintext(std::uint32_t channel, std::string* error, std::uint8_t presenceFlag, int randomLength) {
@@ -323,23 +318,28 @@ Bytes makeDiscoveryFrame(std::uint32_t channel, const Bytes& bootstrapKeyId, con
 
 Bytes buildBeaconBody(const std::string& hostName, std::uint32_t channel, std::uint8_t presenceFlag,
                       const Bytes& tail) {
-    tutil::NetworkBuffer payload(deviceIdentity().size() + sizeof(tutil::ui32) + tutil::Serializer::Size(hostName) +
-                                 sizeof(tutil::ui8) + tail.size());
-    payload.Write(deviceIdentity().data(), deviceIdentity().size());
-    payload << static_cast<tutil::ui32>(channel) << hostName << static_cast<tutil::ui8>(presenceFlag);
-    if (!tail.empty())
-        payload.Write(tail.data(), tail.size());
-    return makeFarsPacket("BeaconPacket", 2, bytesFromBuffer(payload));
+    return discoveryBodyWithIdentity(legacyProtocolIdentity(), DiscoveryKind::Beacon, hostName, channel, presenceFlag, tail);
 }
 
 Bytes buildPingBody(const std::string& hostName, std::uint32_t channel, std::uint8_t presenceFlag) {
-    const Bytes tail = hexToBytes("e9dd");
-    tutil::NetworkBuffer payload(deviceIdentity().size() + sizeof(tutil::ui32) + tutil::Serializer::Size(hostName) +
-                                 sizeof(tutil::ui8) + tail.size());
-    payload.Write(deviceIdentity().data(), deviceIdentity().size());
-    payload << static_cast<tutil::ui32>(channel) << hostName << static_cast<tutil::ui8>(presenceFlag);
-    payload.Write(tail.data(), tail.size());
-    return makeFarsPacket("PingPacket", 2, bytesFromBuffer(payload));
+    return discoveryBodyWithIdentity(legacyProtocolIdentity(), DiscoveryKind::Ping, hostName, channel, presenceFlag, {});
+}
+
+Bytes discoveryBodyWithIdentity(const ProtocolIdentity& identity, DiscoveryKind kind, const std::string& host,
+                                  std::uint32_t channel, std::uint8_t presence, const Bytes& beaconTail) {
+    const bool initiate = kind == DiscoveryKind::Initiate;
+    const auto tail = kind == DiscoveryKind::Ping ? hexToBytes("e9dd") : beaconTail;
+    tutil::NetworkBuffer payload(identity.device.size() + sizeof(tutil::ui32) + sizeof(tutil::ui8) +
+                                  (initiate ? 0 : tutil::Serializer::Size(host) + tail.size()));
+    payload.Write(identity.device.data(), identity.device.size());
+    payload << static_cast<tutil::ui32>(channel);
+    if (!initiate)
+        payload << host;
+    payload << static_cast<tutil::ui8>(presence);
+    if (!initiate && !tail.empty())
+        payload.Write(tail.data(), tail.size());
+    return makeFarsPacket(initiate ? "InitiateDiscoveryPacket" : kind == DiscoveryKind::Beacon ? "BeaconPacket" : "PingPacket",
+                           initiate ? 1 : 2, bytesFromBuffer(payload));
 }
 
 Bytes makeBeaconFrame(const std::string& hostName, std::uint32_t channel, const Bytes& bootstrapKeyId,
@@ -419,14 +419,22 @@ Bytes configuredKeyboardIdentity() {
     return configuredKeyboardIdentityStorage();
 }
 
+ProtocolIdentity legacyProtocolIdentity() {
+    std::lock_guard lock(deviceIdentityMutex());
+    return {configuredDeviceIdentityStorage().value_or(fallbackDeviceIdentity()), configuredKeyboardIdentityStorage()};
+}
+
+ProtocolIdentity legacyIdentitySnapshot() { return legacyProtocolIdentity(); }
+
 // --- deviceIdentity() is in the logi::flow::lib namespace (not anonymous) so that
 //     all functions in this TU, including those in the anonymous namespace
 //     above, can call it.
 
 Bytes deviceIdentity() {
     std::lock_guard lock(deviceIdentityMutex());
-    if (configuredDeviceIdentityStorage().has_value())
-        return configuredDeviceIdentityStorage().value();
+    const auto& identity = configuredDeviceIdentityStorage();
+    if (identity.has_value())
+        return *identity;
     return fallbackDeviceIdentity();
 }
 
@@ -441,7 +449,7 @@ Bytes makeFarsPacket(std::string_view packetClass, std::uint16_t version, const 
 }
 
 bool replacePacketHostAndResize(Bytes* body, const std::string& hostName, std::string* error) {
-    const Bytes newHost = hostName;
+    const Bytes& newHost = hostName;
     if (!body || body->empty() || newHost.empty()) {
         setFlowProtocolError(error, "invalid hostname replacement");
         return false;
@@ -509,9 +517,14 @@ Bytes makeWrappedMarconiFrame(const Bytes& body, int randomLength, const Bytes& 
 }
 
 Bytes makeDeviceConnectBody(const char* packetClass, const std::string& hostName, std::uint32_t channel) {
+    return deviceConnectBodyWithIdentity(legacyProtocolIdentity(), packetClass, hostName, channel);
+}
+
+Bytes deviceConnectBodyWithIdentity(const ProtocolIdentity& identity, const char* packetClass,
+                                     const std::string& hostName, std::uint32_t channel) {
     logi::log::info("flowproto %s host=%s channel=%u", packetClass, hostName.c_str(), static_cast<unsigned>(channel));
-    tutil::NetworkBuffer payload(deviceIdentity().size() + sizeof(tutil::ui32) + tutil::Serializer::Size(hostName));
-    payload.Write(deviceIdentity().data(), deviceIdentity().size());
+    tutil::NetworkBuffer payload(identity.device.size() + sizeof(tutil::ui32) + tutil::Serializer::Size(hostName));
+    payload.Write(identity.device.data(), identity.device.size());
     payload << static_cast<tutil::ui32>(channel) << hostName;
     return makeFarsPacket(packetClass, 1, bytesFromBuffer(payload));
 }
@@ -525,7 +538,11 @@ Bytes makeServerDeviceConnectBody(const std::string& hostName, std::uint32_t cha
 }
 
 std::optional<DeviceConnectInfo> parseDeviceConnectPayload(const Bytes& payload) {
-    const auto identity = deviceIdentity();
+    return deviceConnectWithIdentity(legacyProtocolIdentity(), payload);
+}
+
+std::optional<DeviceConnectInfo> deviceConnectWithIdentity(const ProtocolIdentity& context, const Bytes& payload) {
+    const auto& identity = context.device;
     if (payload.size() < identity.size() + 5 || payload.substr(0, identity.size()) != identity)
         return std::nullopt;
 
@@ -549,6 +566,8 @@ Bytes buildHeartbeatBody(std::int64_t lastReceivedPacketTime, std::int64_t curre
 }
 
 Bytes makeInitiateFlowBody(std::uint32_t direction, float normalizedPosition) {
+    if (!std::isfinite(normalizedPosition))
+        return {};
     normalizedPosition = std::clamp(normalizedPosition, 0.0f, 1.0f);
     tutil::NetworkBuffer payload(sizeof(tutil::ui32) + sizeof(float));
     payload << static_cast<tutil::ui32>(direction) << std::bit_cast<tutil::ui32>(normalizedPosition);
@@ -699,9 +718,10 @@ core::Result<GlobalDataPayload> parseGlobalDataPayloadResult(const Bytes& payloa
     auto result = reassembler.accept(payload);
     if (!result)
         return result.error();
-    if (!result.value())
+    auto& complete = result.value();
+    if (!complete)
         return core::Error(core::ErrorCode::Protocol, "GlobalData single-fragment parser needs a complete packet");
-    return std::move(*result.value());
+    return std::move(*complete);
 }
 
 }  // namespace logi::flow::lib

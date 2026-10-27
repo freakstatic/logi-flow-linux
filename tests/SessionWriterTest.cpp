@@ -1,15 +1,19 @@
 #include "logi/flow/cli/SocketUtil.hpp"
 
 #include <sys/socket.h>
+#include <sys/resource.h>
 #include <sys/time.h>
+#include <fcntl.h>
 
 #include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 namespace cli = logi::flow::cli;
@@ -278,6 +282,35 @@ void testInterruptedDirectWriteDeadline() {
     require(alarmSignals && !result && elapsed >= 15ms && elapsed < 300ms,
             "EINTR retries did not respect the total deadline");
 }
+
+void testHighDescriptorConnect() {
+    rlimit limit{};
+    require(getrlimit(RLIMIT_NOFILE, &limit) == 0, "descriptor limit lookup failed");
+    if (limit.rlim_cur <= FD_SETSIZE + 4) {
+        std::cout << "high descriptor TCP case skipped: RLIMIT_NOFILE too low\n";
+        return;
+    }
+    std::ostringstream errors;
+    cli::UniqueFd server(cli::createTcpServer("127.0.0.1", 0, errors, "high-fd test"));
+    require(static_cast<bool>(server), "loopback listener failed");
+    sockaddr_in address{};
+    socklen_t length = sizeof(address);
+    require(getsockname(server.get(), reinterpret_cast<sockaddr*>(&address), &length) == 0,
+            "listener address lookup failed");
+    std::vector<cli::UniqueFd> reserved;
+    do {
+        reserved.emplace_back(open("/dev/null", O_RDONLY | O_CLOEXEC));
+        require(static_cast<bool>(reserved.back()), "high descriptor reservation failed");
+    } while (reserved.back().get() < FD_SETSIZE);
+    cli::UniqueFd connected(cli::connectTcp("127.0.0.1", ntohs(address.sin_port), 1000, errors));
+    require(connected.get() > FD_SETSIZE, "high descriptor TCP connection failed");
+    cli::UniqueFd accepted(cli::acceptPending(server.get()));
+    require(static_cast<bool>(accepted), "high descriptor connection was not accepted");
+    require(cli::writeAll(connected.get(), "connected"), "high descriptor connection is not usable");
+    std::string received;
+    drain(accepted.get(), &received);
+    require(received == "connected", "high descriptor connection lost data");
+}
 }  // namespace
 
 int main() {
@@ -292,6 +325,7 @@ int main() {
         testAbandonedQueueShutdown();
         testDirectWriteTotalDeadline();
         testInterruptedDirectWriteDeadline();
+        testHighDescriptorConnect();
     } catch (const std::exception& error) {
         std::cerr << "Session writer test failed: " << error.what() << '\n';
         return 1;

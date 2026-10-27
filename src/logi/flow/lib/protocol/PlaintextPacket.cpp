@@ -1,6 +1,6 @@
-#include "logi/flow/lib/PlaintextPacket.hpp"
+#include "logi/flow/lib/protocol/PlaintextPacket.hpp"
 
-#include "logi/flow/lib/MarconiCrypto.hpp"
+#include "logi/flow/lib/protocol/MarconiCrypto.hpp"
 
 namespace logi::flow::lib {
 

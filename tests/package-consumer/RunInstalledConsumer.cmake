@@ -27,9 +27,11 @@ foreach(export IN LISTS exports)
     endforeach()
 endforeach()
 
+configure_file("${LOGIFLOW_SOURCE_DIR}/examples/SessionPeer.cpp" "${stage}/SessionPeer.cpp" COPYONLY)
 run_checked("${CMAKE_COMMAND}" -S "${LOGIFLOW_SOURCE_DIR}/tests/package-consumer" -B "${stage}/consumer"
     -G "${LOGIFLOW_GENERATOR}" "-DCMAKE_PREFIX_PATH=${relocated}"
     "-DCMAKE_CXX_COMPILER=${LOGIFLOW_CXX_COMPILER}" "-DCMAKE_BUILD_TYPE=${LOGIFLOW_CONFIG}"
+    "-DLOGIFLOW_SESSION_EXAMPLE=${stage}/SessionPeer.cpp"
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF
     -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF)
 run_checked("${CMAKE_COMMAND}" --build "${stage}/consumer" --config "${LOGIFLOW_CONFIG}" --parallel 2)

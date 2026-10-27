@@ -22,18 +22,19 @@ std::vector<logi::flow::cli::Peer> ScanRunner::scan(int scanMs, bool active) {
     std::set<std::string> seen;
     if (active) {
         const Bytes frame =
-            makeDiscoveryFrame(std::uint32_t(localChannel), bootstrapKeyId, bootstrapKey, &error);
+            makeDiscoveryFrame(static_cast<std::uint32_t>(localChannel), bootstrapKeyId, bootstrapKey, &error);
         if (!frame.empty())
             for (int i = 0; i < 3; ++i) {
-                (void)logi::flow::cli::writeUdpDatagram(frame, broadcastAddress, kDiscoveryPort);
+                static_cast<void>(logi::flow::cli::writeUdpDatagram(frame, broadcastAddress, kDiscoveryPort));
                 if (!peerAddress.empty())
-                    (void)logi::flow::cli::writeUdpDatagram(frame, peerAddress, kDiscoveryPort);
+                    static_cast<void>(logi::flow::cli::writeUdpDatagram(frame, peerAddress, kDiscoveryPort));
             }
     }
     auto st = logi::flow::cli::Clock::now();
     while (logi::flow::cli::elapsedMs(st) < scanMs) {
-        int wait = std::min(int(kScanFromDaemonPollMaxMs),
-                            std::max(int(kScanFromDaemonPollMinMs), scanMs - int(logi::flow::cli::elapsedMs(st))));
+        int wait = std::min(static_cast<int>(kScanFromDaemonPollMaxMs),
+                            std::max(static_cast<int>(kScanFromDaemonPollMinMs),
+                                     scanMs - static_cast<int>(logi::flow::cli::elapsedMs(st))));
         if (udpFd >= 0 && !logi::flow::cli::fdReadable(udpFd, wait))
             continue;
         logi::flow::cli::UdpDatagram dg;
@@ -51,7 +52,7 @@ std::vector<logi::flow::cli::Peer> ScanRunner::scan(int scanMs, bool active) {
                                        .flowChannel = observation->flowChannel,
                                        .packetClass = observation->packetClass,
                                        .keyId = bytesToHex(observation->keyId),
-                                       .packetSize = int(dg.data.size())};
+                                       .packetSize = static_cast<int>(dg.data.size())};
             std::string id = peer.address + "|" + peer.hostName + "|" + peer.packetClass;
             if (seen.insert(id).second)
                 peers.push_back(peer);

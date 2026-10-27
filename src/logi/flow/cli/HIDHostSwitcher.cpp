@@ -74,6 +74,23 @@ bool HIDHostSwitcher::serviceOwnership(FlowOwnership& ownership, bool canPublish
                                        bool* announced, std::ostream& err) {
     if (announced)
         *announced = false;
+    pollOwnership(ownership, localSlot, err);
+    if (!canPublish || keyId.empty() || !ownership.pendingLocalClaim())
+        return true;
+    std::string error;
+    const auto claim = ownership.localClaim(localHost);
+    const auto frame = lib::makeGlobalSetOwnerFrame(localHost, claim, keyId, key, &error);
+    if (frame.empty() || !queueSessionFrame(socket, frame)) {
+        err << "local mouse SetOwner send failed: " << error << "\n";
+        return false;
+    }
+    ownership.commitLocalClaim(localHost);
+    if (announced)
+        *announced = true;
+    return true;
+}
+
+void HIDHostSwitcher::pollOwnership(FlowOwnership& ownership, std::uint32_t localSlot, std::ostream& err) {
     drainLogs();
     const auto now = Clock::now();
     if (ownerProbe.valid() && ownerProbe.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
@@ -117,21 +134,6 @@ bool HIDHostSwitcher::serviceOwnership(FlowOwnership& ownership, bool canPublish
             err << "mouse ownership probe unavailable: " << ex.what() << "\n";
         }
     }
-    if (!canPublish || keyId.empty() || !ownership.pendingLocalClaim())
-        return true;
-    std::string error;
-    const auto claim = ownership.localClaim(localHost);
-    const auto frame = lib::makeGlobalSetOwnerFrame(localHost, claim, keyId, key, &error);
-    if (frame.empty() || !queueSessionFrame(socket, frame)) {
-        err << "local mouse SetOwner send failed: " << error << "\n";
-        return false;
-    }
-    ownership.commitLocalClaim(localHost);
-    out << "sent GlobalData(SetOwnerPacket local mouse) previous=" << claim.previousHostName
-        << " previousOs=" << unsigned(claim.previousOs) << " current=" << localHost << " currentOs=2\n";
-    if (announced)
-        *announced = true;
-    return true;
 }
 
 void HIDHostSwitcher::resolveDevicePaths() {
@@ -251,41 +253,59 @@ void HIDHostSwitcher::runWorker() {
             pendingJob.reset();
         }
         try {
-            std::vector<std::pair<std::string, std::uint32_t>> targets;
+            auto record = [&](std::string message) {
+                std::lock_guard lock(workMutex);
+                if (completedLogs.size() < 32)
+                    completedLogs.push_back(std::move(message));
+            };
+            struct Target {
+                std::string path;
+                std::uint32_t host;
+                const char* role;
+            };
+            std::vector<Target> targets;
             auto add = [&](const std::optional<ConfiguredFlowDevice>& configured, std::string path,
-                           std::uint32_t target, bool keyboard) {
-                if (target > 3 || path.empty())
-                    return; // Unknown keyboard mappings are never guessed from the mouse.
+                            std::uint32_t target, bool keyboard) {
+                const char* role = keyboard ? "keyboard" : "mouse";
+                const auto prefix = job.prefix + " async HID ChangeHost device=" + role + " path=" + path;
+                if (target > 3 || path.empty()) {
+                    if (configured || !path.empty())
+                        record(prefix + (target > 3 ? " result=unknown-host-mapping" : " result=device-unavailable"));
+                    return;
+                }
                 if (configured && !configured->uniq.empty()) {
                     const auto resolved = keyboard ? resolveConfiguredKeyboardDevice(job.settings)
                                                    : resolveConfiguredFlowDevice(job.settings);
-                    if (!resolved)
+                    if (!resolved) {
+                        record(prefix + " stage=device-resolution result=device-unavailable");
                         return;
+                    }
                     path = resolved->path;
                 }
-                targets.emplace_back(std::move(path), target);
+                targets.push_back({std::move(path), target, role});
             };
             add(job.settings.keyboardDevice, job.keyboardPath, job.keyboardTarget, true);
             add(job.settings.flowDevice, job.mousePath, job.mouseTarget, false);
             if (targets.empty() && job.allowFallback) {
                 if (const auto* path = std::getenv("LOGI_FLOW_DEVICE"); path && *path)
-                    targets.emplace_back(path, job.mouseTarget);
+                    targets.push_back({path, job.mouseTarget, "mouse"});
                 else for (const auto& device : enumerateHidrawDevices())
                     if (device.isLogitech && looksLikePointerDevice(device))
-                        targets.emplace_back(device.path, job.mouseTarget);
+                        targets.push_back({device.path, job.mouseTarget, "mouse"});
             }
-            for (const auto& [path, target] : targets) {
+            for (const auto& [path, target, role] : targets) {
                 std::lock_guard ioLock(*hidIoMutex);
                 if (job.generation != switchGeneration.load())
                     break;
+                std::ostringstream diagnostics;
                 const auto result = switchDiscoveredHidToHostIndex(target, job.policy.index,
-                    job.policy.timeoutMs.value_or(perDeviceTimeoutMs), false, nullptr, path);
+                    job.policy.timeoutMs.value_or(perDeviceTimeoutMs), false, &diagnostics, path);
                 std::ostringstream log;
-                log << job.prefix << " async HID ChangeHost path=" << path << " -> hidHostValue=" << target
-                    << ' ' << (result.ok ? "ok " : "error ") << result.message;
-                std::lock_guard lock(workMutex);
-                if (completedLogs.size() < 32)
-                    completedLogs.push_back(log.str());
+                log << job.prefix << " async HID ChangeHost device=" << role << " path=" << path
+                    << " -> hidHostValue=" << target << ' ' << (result.ok ? "ok " : "error ") << result.message;
+                if (!diagnostics.str().empty())
+                    log << '\n' << diagnostics.str();
+                record(log.str());
             }
         } catch (...) {
             std::lock_guard lock(workMutex);

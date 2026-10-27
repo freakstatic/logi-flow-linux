@@ -46,6 +46,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <functional>
 #include <limits>
@@ -1259,6 +1260,8 @@ void MainWindow::onEdgeDetectorStatus(const QString& message) {
 }
 
 void MainWindow::positionCursorFromPeerFlow(int direction, double pos) {
+    if (!std::isfinite(pos))
+        return;
     const int placementSide = resolvedPeerPlacementSide().value_or(
         direction == EdgeDetector::Reverse ? EdgeDetector::Left : EdgeDetector::Right);
     QVector<QRect> screens;
@@ -1277,8 +1280,10 @@ void MainWindow::positionCursorFromPeerFlow(int direction, double pos) {
     const bool horizontalPlacement = placementSide == EdgeDetector::Left || placementSide == EdgeDetector::Right;
     const bool enterFromLeft = placementSide == EdgeDetector::Left;
     const bool enterFromTop = placementSide == EdgeDetector::Top;
-    const int desiredPrimary = horizontalPlacement ? total.top() + int(pos * double(std::max(1, total.height() - 1)))
-                                                   : total.left() + int(pos * double(std::max(1, total.width() - 1)));
+    const int desiredPrimary =
+        horizontalPlacement
+            ? total.top() + static_cast<int>(pos * static_cast<double>(std::max(1, total.height() - 1)))
+            : total.left() + static_cast<int>(pos * static_cast<double>(std::max(1, total.width() - 1)));
 
     auto hasScreenAt = [&screens](const QPoint& point) {
         return std::ranges::any_of(screens, [&point](const QRect& screen) { return screen.contains(point); });
@@ -1341,7 +1346,8 @@ void MainWindow::positionCursorFromPeerFlow(int direction, double pos) {
     }
     QCursor::setPos(x, y);
     if (m_edgeDetector)
-        m_edgeDetector->setCursorPosition(double(x - total.left()), double(y - total.top()), true);
+        m_edgeDetector->setCursorPosition(static_cast<double>(x - total.left()), static_cast<double>(y - total.top()),
+                                          true);
     m_logView->append(
         QString("[%1] Peer Flow positioned cursor: side=%2 direction=%3 pos=%4 -> x=%5 y=%6 screen=%7,%8 %9x%10")
             .arg(QDateTime::currentDateTime().toString("HH:mm:ss"))

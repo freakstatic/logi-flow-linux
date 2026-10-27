@@ -1,5 +1,5 @@
 #include "logi/flow/cli/HidSwitch.hpp"
-#include "logi/flow/cli/HidppReply.hpp"
+#include "logi/flow/cli/HidppIo.hpp"
 
 #include "logi/flow/cli/CliCommon.hpp"
 #include "logi/flow/cli/CliUsage.hpp"
@@ -25,12 +25,10 @@
 
 namespace logi::flow::cli {
 
-constexpr std::uint8_t kHidppReportShort = 0x10;
 constexpr std::uint8_t kHidppReportLong = 0x11;
 constexpr std::uint8_t kHidppDeviceReceiver = 0xff;
 constexpr std::uint16_t kHidppVendorLogitech = 0x046d;
 constexpr std::uint16_t kHidppFeatureChangeHost = 0x1814;
-constexpr std::uint8_t kHidppSoftwareId = 0x08;
 
 const std::string kNoHidChangeHostTargetsMessage =
     "no online HID++ ChangeHost-capable devices found; paired Logitech devices may currently be offline or switched to "
@@ -145,60 +143,23 @@ std::vector<HidRawDeviceInfo> enumerateHidrawDevices() {
 
 UniqueFd openHidraw(const std::string& path, std::ostream* err = nullptr) {
     UniqueFd fd(open(path.c_str(), O_RDWR | O_NONBLOCK));
-    if (!fd && err)
-        *err << "failed to open " << path << ": " << strerror(errno) << "\n";
+    if (!fd && err) {
+        const auto error = errno;
+        *err << "hid path=" << path << " stage=device-open result=open-failed errno=" << error
+             << " message=" << strerror(error) << '\n';
+    }
     return fd;
-}
-
-void drainHidraw(int fd) {
-    std::array<unsigned char, 64> buf{};
-    for (int i = 0; i < 16; ++i) {
-        if (!fdReadable(fd, 0))
-            break;
-        const ssize_t n = read(fd, buf.data(), buf.size());
-        if (n <= 0)
-            break;
-    }
-}
-
-Bytes hidppSendAndReceive(int fd, std::uint8_t deviceIndex, std::uint8_t featureIndex, std::uint8_t function,
-                          const Bytes& params, int timeoutMs, std::vector<Bytes>* allResponses = nullptr) {
-    if (fd < 0)
-        return {};
-    drainHidraw(fd);
-    std::array<unsigned char, 20> report{};
-    report[0] = kHidppReportLong;
-    report[1] = deviceIndex;
-    report[2] = featureIndex;
-    report[3] = (function & 0xf0) | kHidppSoftwareId;
-    std::memcpy(report.data() + 4, params.data(), std::min<std::size_t>(params.size(), report.size() - 4));
-    if (write(fd, report.data(), report.size()) != static_cast<ssize_t>(report.size()))
-        return {};
-    const auto start = Clock::now();
-    while (elapsedMs(start) < timeoutMs) {
-        const int remaining = std::max(1, timeoutMs - static_cast<int>(elapsedMs(start)));
-        if (!fdReadable(fd, remaining))
-            break;
-        std::array<unsigned char, 64> buf{};
-        const ssize_t n = read(fd, buf.data(), buf.size());
-        if (n <= 0)
-            continue;
-        Bytes response(reinterpret_cast<const char*>(buf.data()), static_cast<std::size_t>(n));
-        if (allResponses)
-            allResponses->push_back(response);
-        if (matchesHidppReply(response, deviceIndex, featureIndex, report[3]))
-            return response;
-    }
-    return {};
 }
 
 HidppFeatureProbe probeHidppFeature(int fd, std::uint8_t deviceIndex, std::uint16_t featureId, int timeoutMs) {
     HidppFeatureProbe probe;
     probe.requestedDeviceIndex = deviceIndex;
     Bytes params;
-    params.push_back(char((featureId >> 8) & 0xff));
-    params.push_back(char(featureId & 0xff));
-    probe.response = hidppSendAndReceive(fd, deviceIndex, 0x00, 0x00, params, timeoutMs);
+    params.push_back(static_cast<char>((featureId >> 8) & 0xff));
+    params.push_back(static_cast<char>(featureId & 0xff));
+    const auto io = exchangeHidpp(fd, deviceIndex, 0x00, 0x00, params, timeoutMs);
+    probe.response = io.response;
+    probe.diagnostic = io.diagnostic();
     if (probe.response.size() >= 7 && u8(probe.response[0]) == kHidppReportLong && u8(probe.response[2]) == 0x00 &&
         (u8(probe.response[3]) & 0xf0) == 0x00) {
         probe.responseDeviceIndex = u8(probe.response[1]);
@@ -212,7 +173,9 @@ HidppFeatureProbe probeHidppFeature(int fd, std::uint8_t deviceIndex, std::uint1
 
 HidppHostInfo getHidppHostInfo(int fd, std::uint8_t deviceIndex, std::uint8_t changeHostFeatureIndex, int timeoutMs) {
     HidppHostInfo info;
-    info.response = hidppSendAndReceive(fd, deviceIndex, changeHostFeatureIndex, 0x00, {}, timeoutMs);
+    const auto io = exchangeHidpp(fd, deviceIndex, changeHostFeatureIndex, 0x00, {}, timeoutMs);
+    info.response = io.response;
+    info.diagnostic = io.diagnostic();
     if (info.response.size() >= 7 && u8(info.response[0]) == kHidppReportLong &&
         u8(info.response[2]) == changeHostFeatureIndex && (u8(info.response[3]) & 0xf0) == 0x00) {
         info.valid = true;
@@ -222,20 +185,6 @@ HidppHostInfo getHidppHostInfo(int fd, std::uint8_t deviceIndex, std::uint8_t ch
         info.flags = u8(info.response[6]);
     }
     return info;
-}
-
-bool setHidppCurrentHost(int fd, std::uint8_t deviceIndex, std::uint8_t changeHostFeatureIndex, std::uint8_t hostIndex,
-                         int timeoutMs, Bytes* response) {
-    Bytes params(1, char(hostIndex));
-    Bytes reply = hidppSendAndReceive(fd, deviceIndex, changeHostFeatureIndex, 0x10, params, timeoutMs);
-    if (response)
-        *response = reply;
-    if (reply.empty())
-        return true;
-    if (reply.size() >= 4 && u8(reply[2]) == 0x8f)
-        return false;
-    return reply.size() >= 4 && u8(reply[0]) == kHidppReportLong && u8(reply[2]) == changeHostFeatureIndex &&
-           (u8(reply[3]) & 0xf0) == 0x10;
 }
 
 std::vector<std::uint8_t> hidppProbeDeviceIndexesFor(const HidRawDeviceInfo& device) {
@@ -253,11 +202,13 @@ std::vector<HidppSwitchTarget> discoverHidppSwitchTargets(int timeoutMs, std::os
                                                           const std::string& onlyPath) {
     std::vector<HidppSwitchTarget> targets;
     std::set<std::string> seen;
+    bool foundDevice = false;
     for (const auto& device : enumerateHidrawDevices()) {
         if (!device.isLogitech)
             continue;
         if (!onlyPath.empty() && device.path != onlyPath)
             continue;
+        foundDevice = true;
         UniqueFd fd = openHidraw(device.path, err);
         if (!fd)
             continue;
@@ -267,8 +218,13 @@ std::vector<HidppSwitchTarget> discoverHidppSwitchTargets(int timeoutMs, std::os
         for (std::uint8_t requestedIndex : probeIndexes) {
             const HidppFeatureProbe changeHost =
                 probeHidppFeature(fd.get(), requestedIndex, kHidppFeatureChangeHost, timeoutMs);
-            if (!changeHost.supported)
+            if (!changeHost.supported) {
+                if (err && !onlyPath.empty())
+                    *err << "hid path=" << device.path << " stage=feature-discovery requestedDeviceIdx="
+                         << static_cast<int>(requestedIndex) << " supported=0 result=" << changeHost.diagnostic
+                         << " response=" << bytesToHex(changeHost.response) << '\n';
                 continue;
+            }
             const std::string key = device.path + ":" + std::to_string(changeHost.responseDeviceIndex) + ":" +
                                     std::to_string(changeHost.featureIndex);
             if (!seen.insert(key).second)
@@ -280,9 +236,18 @@ std::vector<HidppSwitchTarget> discoverHidppSwitchTargets(int timeoutMs, std::os
             target.changeHostFeatureIndex = changeHost.featureIndex;
             target.hostInfo =
                 getHidppHostInfo(fd.get(), changeHost.responseDeviceIndex, changeHost.featureIndex, timeoutMs);
+            if (err && !onlyPath.empty())
+                *err << "hid path=" << device.path << " stage=current-host responseDeviceIdx="
+                     << static_cast<int>(changeHost.responseDeviceIndex) << " valid=" << target.hostInfo.valid
+                     << " observedCurrentHost="
+                     << (target.hostInfo.currentHost ? std::to_string(*target.hostInfo.currentHost) : "unknown")
+                     << " result=" << target.hostInfo.diagnostic << " response="
+                     << bytesToHex(target.hostInfo.response) << '\n';
             targets.push_back(target);
         }
     }
+    if (err && !onlyPath.empty() && !foundDevice)
+        *err << "hid path=" << onlyPath << " stage=device-resolution result=device-unavailable\n";
     return targets;
 }
 
@@ -313,9 +278,9 @@ int commandHidList(const Args& args, std::ostream& out, std::ostream& err) {
         for (std::size_t i = 0; i < targets.size(); ++i) {
             const auto& t = targets[i];
             out << "    {\"index\":" << i << ",\"path\":" << jq(t.device.path) << ",\"name\":" << jq(t.device.hidName)
-                << ",\"requestedDeviceIndex\":" << int(t.requestedDeviceIndex)
-                << ",\"responseDeviceIndex\":" << int(t.responseDeviceIndex)
-                << ",\"changeHostFeatureIndex\":" << int(t.changeHostFeatureIndex)
+                << ",\"requestedDeviceIndex\":" << static_cast<int>(t.requestedDeviceIndex)
+                << ",\"responseDeviceIndex\":" << static_cast<int>(t.responseDeviceIndex)
+                << ",\"changeHostFeatureIndex\":" << static_cast<int>(t.changeHostFeatureIndex)
                 << ",\"numHosts\":" << t.hostInfo.numHosts
                 << ",\"currentHost\":"
                 << (t.hostInfo.currentHost.has_value() ? std::to_string(t.hostInfo.currentHost.value()) : "null")
@@ -335,8 +300,9 @@ int commandHidList(const Args& args, std::ostream& out, std::ostream& err) {
     for (std::size_t i = 0; i < targets.size(); ++i) {
         const auto& t = targets[i];
         out << "  [" << i << "] " << t.device.path << " " << t.device.hidName
-            << " requestDeviceIdx=" << int(t.requestedDeviceIndex)
-            << " responseDeviceIdx=" << int(t.responseDeviceIndex) << " featureIdx=" << int(t.changeHostFeatureIndex);
+            << " requestDeviceIdx=" << static_cast<int>(t.requestedDeviceIndex)
+            << " responseDeviceIdx=" << static_cast<int>(t.responseDeviceIndex)
+            << " featureIdx=" << static_cast<int>(t.changeHostFeatureIndex);
         if (t.hostInfo.valid)
             out << " hosts=" << t.hostInfo.numHosts << " current="
                 << (t.hostInfo.currentHost.has_value() ? std::to_string(t.hostInfo.currentHost.value()) : "?")
@@ -364,7 +330,8 @@ HidSwitchResult switchDiscoveredHidToHostIndex(std::uint32_t hostIndex, std::opt
             onlyPath.empty() ? kNoHidChangeHostTargetsMessage : "no HID++ ChangeHost target found for " + onlyPath;
         return result;
     }
-    if (selectedIndex.has_value() && (selectedIndex.value() < 0 || selectedIndex.value() >= int(targets.size()))) {
+    if (selectedIndex.has_value() &&
+        (selectedIndex.value() < 0 || static_cast<std::size_t>(*selectedIndex) >= targets.size())) {
         result.message = "invalid hid-index " + std::to_string(selectedIndex.value()) + "; run hid-list first";
         return result;
     }
@@ -375,7 +342,7 @@ HidSwitchResult switchDiscoveredHidToHostIndex(std::uint32_t hostIndex, std::opt
         }
         selectedIndex = 0;
     }
-    const auto& target = targets[std::size_t(selectedIndex.value())];
+    const auto& target = targets[static_cast<std::size_t>(selectedIndex.value())];
     std::string prefix =
         "hid target index=" + std::to_string(selectedIndex.value()) + " path=" + target.device.path + " name=" +
         target.device.hidName + " responseDeviceIdx=" + std::to_string(target.responseDeviceIndex) +
@@ -393,10 +360,12 @@ HidSwitchResult switchDiscoveredHidToHostIndex(std::uint32_t hostIndex, std::opt
         return result;
     }
     Bytes response;
+    std::string diagnostic;
     bool switched = setHidppCurrentHost(fd.get(), target.responseDeviceIndex, target.changeHostFeatureIndex,
-                                        static_cast<std::uint8_t>(hostIndex), timeoutMs, &response);
+                                        static_cast<std::uint8_t>(hostIndex), timeoutMs, &response, &diagnostic);
     result.ok = switched;
-    result.message = prefix + " setCurrentHost response=" + bytesToHex(response);
+    result.message = prefix + " stage=change-host result=" + diagnostic + " response=" + bytesToHex(response) +
+                     " destinationConfirmed=0";
     return result;
 }
 
@@ -418,7 +387,7 @@ HidSwitchResult switchAllDiscoveredHidToChannel(std::uint32_t channel, int timeo
     }
     if (timeoutMs <= 0)
         timeoutMs = 1000;
-    const int hostIndex = int(channel) - 1;
+    const int hostIndex = static_cast<int>(channel) - 1;
     const auto targets = discoverHidppSwitchTargets(timeoutMs, err);
     if (targets.empty()) {
         result.message = kNoHidChangeHostTargetsMessage;
@@ -461,8 +430,8 @@ HidSwitchResult switchAllDiscoveredHidToChannel(std::uint32_t channel, int timeo
     for (std::size_t selectedIndex : selected) {
         const auto& target = targets[selectedIndex];
         msg << "; [" << selectedIndex << "] " << target.device.path << " " << target.device.hidName
-            << " responseDeviceIdx=" << int(target.responseDeviceIndex)
-            << " featureIdx=" << int(target.changeHostFeatureIndex)
+            << " responseDeviceIdx=" << static_cast<int>(target.responseDeviceIndex)
+            << " featureIdx=" << static_cast<int>(target.changeHostFeatureIndex)
             << " current="
             << (target.hostInfo.currentHost.has_value() ? std::to_string(target.hostInfo.currentHost.value()) : "?");
         if (dryRun) {
@@ -476,10 +445,12 @@ HidSwitchResult switchAllDiscoveredHidToChannel(std::uint32_t channel, int timeo
             continue;
         }
         Bytes response;
+        std::string diagnostic;
         const bool switched = setHidppCurrentHost(fd.get(), target.responseDeviceIndex, target.changeHostFeatureIndex,
-                                                  static_cast<std::uint8_t>(hostIndex), timeoutMs, &response);
+                                                  static_cast<std::uint8_t>(hostIndex), timeoutMs, &response, &diagnostic);
         allOk = allOk && switched;
-        msg << " " << (switched ? "ok" : "error") << " response=" << bytesToHex(response);
+        msg << " " << (switched ? "ok" : "error") << " stage=change-host result=" << diagnostic
+            << " response=" << bytesToHex(response) << " destinationConfirmed=0";
     }
     result.ok = dryRun || allOk;
     result.message = msg.str();
@@ -554,7 +525,7 @@ std::optional<int> inferHidSwitchChannelFromDaemon(const Args& args, std::ostrea
             return std::nullopt;
         auto parsed = parseInt(value);
         if (parsed && *parsed > 0 && *parsed <= 256)
-            return *parsed;
+            return parsed;
         return std::nullopt;
     }
     return std::nullopt;
@@ -580,7 +551,7 @@ int commandHidSwitch(const Args& args, std::ostream& out, std::ostream& err) {
             err << "invalid --host-index; use raw HID++ host index 0..255\n";
             return 2;
         }
-        hostIndex = v.value();
+        hostIndex = v;
     } else {
         auto channel = inferHidSwitchChannelFromDaemon(args, err);
         if (!channel.has_value()) {
@@ -627,9 +598,11 @@ int commandHidSwitch(const Args& args, std::ostream& out, std::ostream& err) {
         if (!fd)
             return 1;
         Bytes response;
+        std::string diagnostic;
         bool switched = setHidppCurrentHost(fd.get(), static_cast<std::uint8_t>(*dev), static_cast<std::uint8_t>(*feat),
-                                            static_cast<std::uint8_t>(hostIndex.value()), timeoutMs, &response);
-        out << (switched ? "ok" : "error") << " setCurrentHost response=" << bytesToHex(response) << "\n";
+                                            static_cast<std::uint8_t>(hostIndex.value()), timeoutMs, &response, &diagnostic);
+        out << (switched ? "ok" : "error") << " setCurrentHost result=" << diagnostic
+            << " response=" << bytesToHex(response) << " destinationConfirmed=0\n";
         return switched ? 0 : 1;
     }
     const auto targets = discoverHidppSwitchTargets(timeoutMs, &err, pathValue);
@@ -641,11 +614,11 @@ int commandHidSwitch(const Args& args, std::ostream& out, std::ostream& err) {
     const std::string indexValue = argValue(args, "--index");
     if (!indexValue.empty()) {
         auto idx = parseInt(indexValue);
-        if (!idx || *idx < 0 || *idx >= int(targets.size())) {
+        if (!idx || *idx < 0 || static_cast<std::size_t>(*idx) >= targets.size()) {
             err << "invalid --index; run hid-list first\n";
             return 2;
         }
-        selectedIndex = *idx;
+        selectedIndex = idx;
     } else if (!pathValue.empty()) {
         for (std::size_t i = 0; i < targets.size(); ++i) {
             if (targets[i].device.path != pathValue)
@@ -655,7 +628,7 @@ int commandHidSwitch(const Args& args, std::ostream& out, std::ostream& err) {
                     << "; pass --index or direct --device-idx/--feature-idx\n";
                 return 2;
             }
-            selectedIndex = int(i);
+            selectedIndex = static_cast<int>(i);
         }
         if (!selectedIndex.has_value()) {
             err << "no HID++ ChangeHost target found for " << pathValue << "\n";
@@ -672,20 +645,20 @@ int commandHidSwitch(const Args& args, std::ostream& out, std::ostream& err) {
                 directDeviceIndex.reset();
                 break;
             }
-            directDeviceIndex = int(i);
+            directDeviceIndex = static_cast<int>(i);
         }
         if (directDeviceIndex.has_value())
-            selectedIndex = directDeviceIndex.value();
+            selectedIndex = directDeviceIndex;
         else {
             err << "multiple HID++ targets found; pass --device /dev/hidrawN or --index N from hid-list\n";
             return 2;
         }
     }
-    const auto& target = targets[std::size_t(selectedIndex.value())];
+    const auto& target = targets[static_cast<std::size_t>(selectedIndex.value())];
     out << "target index=" << selectedIndex.value() << " path=" << target.device.path << " name=" << target.device.hidName
-        << " requestDeviceIdx=" << int(target.requestedDeviceIndex)
-        << " responseDeviceIdx=" << int(target.responseDeviceIndex)
-        << " featureIdx=" << int(target.changeHostFeatureIndex) << " current="
+        << " requestDeviceIdx=" << static_cast<int>(target.requestedDeviceIndex)
+        << " responseDeviceIdx=" << static_cast<int>(target.responseDeviceIndex)
+        << " featureIdx=" << static_cast<int>(target.changeHostFeatureIndex) << " current="
         << (target.hostInfo.currentHost.has_value() ? std::to_string(target.hostInfo.currentHost.value()) : "?")
         << " -> hostIndex=" << hostIndex.value() << " channel=" << (hostIndex.value() + 1) << " direct=0"
         << (inferredChannel ? " inferred=daemon" : "") << "\n";
@@ -695,9 +668,11 @@ int commandHidSwitch(const Args& args, std::ostream& out, std::ostream& err) {
     if (!fd)
         return 1;
     Bytes response;
+    std::string diagnostic;
     bool switched = setHidppCurrentHost(fd.get(), target.responseDeviceIndex, target.changeHostFeatureIndex,
-                                        static_cast<std::uint8_t>(hostIndex.value()), timeoutMs, &response);
-    out << (switched ? "ok" : "error") << " setCurrentHost response=" << bytesToHex(response) << "\n";
+                                        static_cast<std::uint8_t>(hostIndex.value()), timeoutMs, &response, &diagnostic);
+    out << (switched ? "ok" : "error") << " setCurrentHost result=" << diagnostic
+        << " response=" << bytesToHex(response) << " destinationConfirmed=0\n";
     return switched ? 0 : 1;
 }
 

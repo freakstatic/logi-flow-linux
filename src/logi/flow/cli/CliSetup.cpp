@@ -261,7 +261,7 @@ int runSetup(const SetupOptions& options, SetupRuntime& runtime, std::istream& i
                 return 2;
             const auto parsed = parseInt(trim(response));
             if (parsed && *parsed >= 0 && *parsed <= 255)
-                flowChannel = *parsed;
+                flowChannel = parsed;
         }
         if (!flowChannel && mouseWasSelected && !dryRun) {
             err << "Could not determine the Flow channel for " << mouse.path
@@ -336,7 +336,7 @@ int commandSetup(const Args& args, std::ostream& out, std::ostream& err, bool* s
         return 2;
     }
     if (options.help) {
-        (void)usageForTopic("setup", out);
+        static_cast<void>(usageForTopic("setup", out));
         return 0;
     }
 

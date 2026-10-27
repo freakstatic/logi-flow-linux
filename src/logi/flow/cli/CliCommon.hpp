@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <iomanip>
@@ -54,7 +55,7 @@ inline std::string trim(std::string s) {
 }
 
 inline std::string lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::ranges::transform(s, s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return s;
 }
 
@@ -72,7 +73,7 @@ inline std::string lower(std::string s) {
 }
 
 [[nodiscard]] inline bool startsWith(std::string_view s, std::string_view p) {
-    return s.size() >= p.size() && s.substr(0, p.size()) == p;
+    return s.starts_with(p);
 }
 [[nodiscard]] inline bool containsCi(std::string_view hay, std::string_view needle) {
     return lower(std::string(hay)).find(lower(std::string(needle))) != std::string::npos;
@@ -99,13 +100,13 @@ inline std::string lower(std::string s) {
 }
 
 [[nodiscard]] inline bool hasArg(const Args& args, const std::string& name) {
-    return std::find(args.begin(), args.end(), name) != args.end();
+    return std::ranges::find(args, name) != args.end();
 }
 
 inline void removeAll(Args* args, const std::string& name) {
     if (!args)
         return;
-    args->erase(std::remove(args->begin(), args->end(), name), args->end());
+    std::erase(*args, name);
 }
 
 [[nodiscard]] inline std::string flowChannelValue(const Args& args) {
@@ -129,10 +130,20 @@ inline void removeAll(Args* args, const std::string& name) {
         return std::nullopt;
     char* end = nullptr;
     errno = 0;
-    double v = std::strtod(s.c_str(), &end);
-    if (errno || !end || *end != '\0')
+    const double v = std::strtod(s.c_str(), &end);
+    if (errno != 0 || end == s.c_str() || end != s.data() + s.size() || !std::isfinite(v))
         return std::nullopt;
     return v;
+}
+
+[[nodiscard]] inline std::optional<std::uint32_t> parseUint32(std::string_view text) {
+    if (text.empty())
+        return std::nullopt;
+    std::uint32_t value = 0;
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (result.ec != std::errc{} || result.ptr != text.data() + text.size())
+        return std::nullopt;
+    return value;
 }
 
 inline std::string fmtFloat(double value, int precision = 3) {
@@ -184,7 +195,7 @@ inline bool parseDirectionValue(const std::string& value, std::uint32_t* directi
 [[nodiscard]] inline bool isHexString(const std::string& value) {
     if (value.empty() || (value.size() % 2) != 0)
         return false;
-    return std::all_of(value.begin(), value.end(), [](unsigned char c) { return std::isxdigit(c); });
+    return std::ranges::all_of(value, [](unsigned char c) { return std::isxdigit(c); });
 }
 
 }  // namespace logi::flow::cli

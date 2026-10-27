@@ -9,10 +9,10 @@ int main(int argc, char* argv[]) {
     QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
 
     QApplication app(argc, argv);
-    app.setApplicationName("Logi Flow GUI");
-    app.setApplicationVersion("0.2.0");
-    app.setOrganizationName("LogiOptionsLinux");
-    app.setQuitOnLastWindowClosed(false);  // keep running in tray
+    QApplication::setApplicationName("Logi Flow GUI");
+    QApplication::setApplicationVersion("0.2.0");
+    QApplication::setOrganizationName("LogiOptionsLinux");
+    QApplication::setQuitOnLastWindowClosed(false);  // keep running in tray
 
     QCommandLineParser parser;
     parser.addHelpOption();
@@ -28,6 +28,5 @@ int main(int argc, char* argv[]) {
     logi::flow::ui::TrayIcon tray(&window);
     tray.show();
 
-    const int rc = app.exec();
-    return rc;
+    return QApplication::exec();
 }

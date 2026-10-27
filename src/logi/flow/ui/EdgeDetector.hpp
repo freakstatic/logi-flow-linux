@@ -7,6 +7,7 @@
 #include <QVector>
 
 #include <atomic>
+#include <cstdint>
 
 namespace logi::flow::ui {
 
@@ -98,6 +99,7 @@ signals:
     void statusMessage(const QString& message);
 
 private:
+    friend struct EdgeDetectorTestAccess;
     void readLoop();
     QStringList findMouseDevices() const;
     int openDevices(const QStringList& devices);
@@ -120,6 +122,8 @@ private:
     int m_edgeThreshold = 5;
     int m_cooldownMs = 500;
     std::atomic<bool> m_running{false};
+    std::atomic<bool> m_cursorSyncPending{false};
+    std::atomic<std::uint64_t> m_generation{0};
 
     // Cursor tracking
     QMutex m_cursorMutex;

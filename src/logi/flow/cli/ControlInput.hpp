@@ -19,7 +19,7 @@ namespace logi::flow::cli {
 // Flow heartbeats. The bound includes the terminating newline.
 class ControlInput {
 public:
-    static constexpr std::size_t kMaxRequestBytes = 2 * 1024 * 1024;
+    static constexpr std::size_t kMaxRequestBytes = std::size_t{2} * 1024 * 1024;
     using Clock = std::chrono::steady_clock;
 
     bool addClient(UniqueFd fd, Clock::time_point now = Clock::now()) {

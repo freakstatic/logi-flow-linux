@@ -20,7 +20,7 @@ namespace logi::flow::cli {
 
 namespace {
 
-constexpr std::size_t kMaxControlLineBytes = 2 * 1024 * 1024;
+constexpr std::size_t kMaxControlLineBytes = std::size_t{2} * 1024 * 1024;
 
 std::string stdinToHex() {
     std::ostringstream buffer;
@@ -88,13 +88,13 @@ int commandClipboardPull(const std::string& host, int port, const Bytes& initial
         out << initialReply;
         return 1;
     }
-    if (metadata.find("pending") == metadata.end() || metadata.at("pending") != "1") {
+    if (!metadata.contains("pending") || metadata.at("pending") != "1") {
         out << initialReply;
         return 0;
     }
 
-    const std::string clipboardId = metadata.count("clipboardId") ? metadata.at("clipboardId") : std::string{};
-    const std::string type = metadata.count("type") ? metadata.at("type") : std::string{};
+    const std::string clipboardId = metadata.contains("clipboardId") ? metadata.at("clipboardId") : std::string{};
+    const std::string type = metadata.contains("type") ? metadata.at("type") : std::string{};
     if (clipboardId.empty()) {
         err << "clipboard pull response omitted clipboardId\n";
         return 1;
@@ -133,10 +133,10 @@ int commandClipboardPull(const std::string& host, int port, const Bytes& initial
             offset += chunk.size();
         }
         result << "ok clipboard pending=1 type=text clipboardId=" << clipboardId << " format="
-               << (metadata.count("format") ? metadata.at("format") : std::string{}) << " hex=" << bytesToHex(data)
+               << (metadata.contains("format") ? metadata.at("format") : std::string{}) << " hex=" << bytesToHex(data)
                << "\n";
     } else if (type == "file") {
-        if (!metadata.count("ready") || metadata.at("ready") != "1") {
+        if (!metadata.contains("ready") || metadata.at("ready") != "1") {
             out << initialReply;
             return 0;
         }
@@ -155,7 +155,7 @@ int commandClipboardPull(const std::string& host, int port, const Bytes& initial
         std::uint64_t totalBytes = 0;
         for (std::size_t i = 0; i < static_cast<std::size_t>(count); ++i) {
             const std::string prefix = "clipboardFile" + std::to_string(i);
-            if (!metadata.count(prefix + "NameHex")) {
+            if (!metadata.contains(prefix + "NameHex")) {
                 err << "clipboard file metadata omitted a filename\n";
                 return 1;
             }
@@ -241,7 +241,7 @@ int commandStatus(const Args& args, std::ostream& out, std::ostream& err) {
         return 2;
     }
     if (options.help) {
-        (void)usageForTopic("status", out);
+        static_cast<void>(usageForTopic("status", out));
         return 0;
     }
 
@@ -343,15 +343,15 @@ int commandControl(const Args& args, std::ostream& out, std::ostream& err) {
             bool ok = true;
             if (!msValue.empty()) {
                 auto v = parseInt(msValue);
-                ok = bool(v);
+                ok = v.has_value();
                 if (v)
                     advertiseBlockMs = *v;
                 request = "advertise ms=" + msValue;
             } else if (!secondsValue.empty()) {
                 auto v = parseDouble(secondsValue);
-                ok = bool(v);
-                if (v)
-                    advertiseBlockMs = int(*v * 1000.0);
+                ok = v && *v > 0.0 && *v <= 600.0;
+                if (ok)
+                    advertiseBlockMs = static_cast<int>(*v * 1000.0);
                 request = "advertise seconds=" + secondsValue;
             } else {
                 advertiseBlockMs = 30000;
@@ -384,15 +384,15 @@ int commandControl(const Args& args, std::ostream& out, std::ostream& err) {
         request = "scan";
         if (!timeoutValue.empty()) {
             auto v = parseInt(timeoutValue);
-            ok = bool(v);
+            ok = v.has_value();
             if (v)
                 scanMs = *v;
             request += " timeout-ms=" + timeoutValue;
         } else if (!secondsValue.empty()) {
             auto v = parseDouble(secondsValue);
-            ok = bool(v);
-            if (v)
-                scanMs = int(*v * 1000.0);
+            ok = v && *v > 0.0 && *v <= 30.0;
+            if (ok)
+                scanMs = static_cast<int>(*v * 1000.0);
             request += " seconds=" + secondsValue;
         }
         if (!ok || scanMs <= 0 || scanMs > 30000) {
@@ -518,7 +518,7 @@ int commandControl(const Args& args, std::ostream& out, std::ostream& err) {
         err << "unknown control command: " << mode << "\n";
         return 2;
     }
-    UniqueFd fd(connectTcp(host, std::uint16_t(port), 2000, err));
+    UniqueFd fd(connectTcp(host, static_cast<std::uint16_t>(port), 2000, err));
     if (!fd) {
         err << "failed to connect to control " << host << ":" << port << ": " << strerror(errno) << "\n";
         return 1;

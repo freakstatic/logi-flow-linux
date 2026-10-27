@@ -1,4 +1,4 @@
-#include "logi/flow/lib/FlowProtocolInternal.hpp"
+#include "logi/flow/lib/protocol/FlowProtocolInternal.hpp"
 #include "thekogans/util/Buffer.h"
 
 namespace logi::flow::lib {
@@ -11,32 +11,22 @@ constexpr int kClipboardDeviceDataOuterPad = 15;
 }  // namespace
 
 Bytes makeDeviceDataBody(const Bytes& innerFrame, std::uint32_t channel) {
-    const Bytes marker = hexToBytes("030302");
-    tutil::NetworkBuffer payload(deviceIdentity().size() + sizeof(tutil::ui32) + marker.size() +
-                                 tutil::SizeT(innerFrame.size() + kDeviceDataTailLength).Size() + sizeof(tutil::ui8) +
-                                 tutil::SizeT(innerFrame.size()).Size() +
-                                 tutil::SizeT(kDefaultAllocator.size()).Size() + kDefaultAllocator.size() +
-                                 innerFrame.size() + kDeviceDataTailLength);
-    payload.Write(deviceIdentity().data(), deviceIdentity().size());
-    payload << static_cast<tutil::ui32>(channel);
-    payload.Write(marker.data(), marker.size());
-    payload << tutil::SizeT(innerFrame.size() + kDeviceDataTailLength) << static_cast<tutil::ui8>(1)
-            << tutil::SizeT(innerFrame.size()) << tutil::SizeT(kDefaultAllocator.size());
-    payload.Write(kDefaultAllocator.data(), kDefaultAllocator.size());
-    payload.Write(innerFrame.data(), innerFrame.size());
-    const std::string zeroTail(kDeviceDataTailLength, '\0');
-    payload.Write(zeroTail.data(), zeroTail.size());
-    return makeFarsPacket("DeviceDataPacket", 1, bytesFromBuffer(payload));
+    return deviceDataBodyWithIdentity(legacyProtocolIdentity(), innerFrame, channel, {});
 }
 
 Bytes makeDeviceDataBody(const Bytes& innerFrame, std::uint32_t channel, const Bytes& kbdLinkTail) {
+    return deviceDataBodyWithIdentity(legacyProtocolIdentity(), innerFrame, channel, kbdLinkTail);
+}
+
+Bytes deviceDataBodyWithIdentity(const ProtocolIdentity& identity, const Bytes& innerFrame,
+                                   std::uint32_t channel, const Bytes& kbdLinkTail) {
     const Bytes marker = hexToBytes("030302");
-    tutil::NetworkBuffer payload(deviceIdentity().size() + sizeof(tutil::ui32) + marker.size() +
+    tutil::NetworkBuffer payload(identity.device.size() + sizeof(tutil::ui32) + marker.size() +
                                  tutil::SizeT(innerFrame.size() + kDeviceDataTailLength).Size() + sizeof(tutil::ui8) +
                                  tutil::SizeT(innerFrame.size()).Size() +
                                  tutil::SizeT(kDefaultAllocator.size()).Size() + kDefaultAllocator.size() +
                                  innerFrame.size() + kDeviceDataTailLength);
-    payload.Write(deviceIdentity().data(), deviceIdentity().size());
+    payload.Write(identity.device.data(), identity.device.size());
     payload << static_cast<tutil::ui32>(channel);
     payload.Write(marker.data(), marker.size());
     payload << tutil::SizeT(innerFrame.size() + kDeviceDataTailLength) << static_cast<tutil::ui8>(1)
@@ -391,7 +381,11 @@ bool extractDeviceDataInnerFrame(const Bytes& devicePayload, Bytes* innerFrame, 
 }
 
 core::Result<Bytes> extractDeviceDataInnerFrameResult(const Bytes& devicePayload) {
-    const auto identity = deviceIdentity();
+    return deviceInnerFrameWithIdentity(legacyProtocolIdentity(), devicePayload);
+}
+
+core::Result<Bytes> deviceInnerFrameWithIdentity(const ProtocolIdentity& context, const Bytes& devicePayload) {
+    const auto& identity = context.device;
     if (devicePayload.size() < identity.size() || devicePayload.substr(0, identity.size()) != identity)
         return core::Error(core::ErrorCode::Protocol, "DeviceData payload identity invalid");
 
@@ -473,7 +467,7 @@ Bytes extractDeviceDataSettingsTail(const Bytes& devicePayload, const Bytes& boo
     if (innerFrameTotal + kSettingsTailBytes > devicePayload.size())
         return {};
 
-    return Bytes(devicePayload.begin() + innerFrameTotal, devicePayload.begin() + innerFrameTotal + kSettingsTailBytes);
+    return devicePayload.substr(innerFrameTotal, kSettingsTailBytes);
 }
 
 }  // namespace logi::flow::lib

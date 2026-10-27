@@ -34,12 +34,10 @@ std::optional<ConfiguredFlowDevice> loadConfiguredDevice(const std::map<std::str
     }
     if (const auto it = values.find(prefix + "LastKnownFlowChannel"); it != values.end()) {
         if (const auto value = parseInt(it->second); value && *value >= 0 && *value <= 255)
-            device.lastKnownFlowChannel = *value;
+            device.lastKnownFlowChannel = value;
     }
     if (const auto it = values.find(prefix + "ProtocolDeviceId"); it != values.end()) {
-        std::uint32_t id = 0;
-        const auto result = std::from_chars(it->second.data(), it->second.data() + it->second.size(), id);
-        if (result.ec == std::errc{} && result.ptr == it->second.data() + it->second.size() && id != 0xffffffffu)
+        if (const auto id = parseUint32(it->second); id && *id != 0xffffffffU)
             device.protocolDeviceId = id;
     }
     return device;
@@ -107,7 +105,7 @@ bool saveDaemonSettings(const std::string& path, const DaemonSettings& settings)
         saveConfiguredDevice(out, "flowDevice", settings.flowDevice.value());
     if (settings.keyboardDevice.has_value())
         saveConfiguredDevice(out, "keyboardDevice", settings.keyboardDevice.value());
-    return bool(out);
+    return static_cast<bool>(out);
 }
 
 bool removeDaemonSettingsFile(const std::string& path) {

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <ostream>
 
 namespace logi::flow::cli {
@@ -16,8 +17,13 @@ void notePeerInitiateFlow(const Bytes& innerPayload, const char* prefix, PeerFlo
         out << prefix << " InitiateFlowPacket malformed\n";
         return;
     }
+    const auto position = std::bit_cast<float>(readU32BeAt(innerPayload, 4));
+    if (!std::isfinite(position)) {
+        out << prefix << " InitiateFlowPacket non-finite position\n";
+        return;
+    }
     stats->direction = readU32BeAt(innerPayload, 0);
-    stats->position = std::clamp(std::bit_cast<float>(readU32BeAt(innerPayload, 4)), 0.0f, 1.0f);
+    stats->position = std::clamp(position, 0.0F, 1.0F);
     stats->seen = true;
     ++stats->seq;
     out << prefix << " InitiateFlowPacket direction=" << stats->direction

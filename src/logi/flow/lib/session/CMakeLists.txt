@@ -1,0 +1,12 @@
+add_library(logi-flow-session STATIC SessionSettings.cpp FlowSession.cpp ClipboardSession.cpp)
+add_library(LogiFlow::Session ALIAS logi-flow-session)
+target_link_libraries(logi-flow-session PUBLIC LogiFlow::Protocol)
+target_compile_features(logi-flow-session PUBLIC cxx_std_20)
+target_compile_options(logi-flow-session PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
+if(BUILD_TESTING)
+    add_executable(flow-session-engine-tests ${PROJECT_SOURCE_DIR}/tests/FlowSessionTest.cpp)
+    target_link_libraries(flow-session-engine-tests PRIVATE LogiFlow::Session)
+    target_compile_options(flow-session-engine-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    add_test(NAME flow-session-engine-tests COMMAND flow-session-engine-tests)
+endif()

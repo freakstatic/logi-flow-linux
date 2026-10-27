@@ -3,6 +3,7 @@
 #include "logi/flow/cli/CliCommon.hpp"
 #include "logi/flow/cli/ClipboardSourceIdentity.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
+#include "logi/flow/session/ClipboardSession.hpp"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -39,19 +40,7 @@ std::string makeClipboardToken(std::string* error) {
 }  // namespace
 
 std::optional<std::string> preferredClipboardFormat(const std::vector<std::string>& formats) {
-    for (const auto& format : formats) {
-        if (format == "text/plain")
-            return format;
-    }
-    for (const auto& format : formats) {
-        if (startsWith(format, "text/plain;"))
-            return format;
-    }
-    for (const auto& format : formats) {
-        if (format == "file")
-            return format;
-    }
-    return std::nullopt;
+    return session::preferredClipboardFormat(formats);
 }
 
 Bytes sendClipboardControlFrames(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
@@ -126,14 +115,13 @@ Bytes sendClipboardFileControlFrames(int sock, const Bytes& sessionKeyId, const 
     if (sock < 0 || sessionKeyId.empty() || sessionKey.empty())
         return {"error no active Flow session\n"};
 
-    // Build FileDescriptor structs from the file paths
     std::vector<logi::flow::lib::FileDescriptor> descriptors;
     std::set<std::string> uniquePaths;
     std::uint64_t totalFileSize = 0;
     for (const auto& path : filePaths) {
         if (path.empty() || path.size() > 4096 || path.find('\0') != std::string::npos || !uniquePaths.insert(path).second)
             return {"error invalid or duplicate clipboard file path\n"};
-        struct stat st;
+        struct stat st{};
         UniqueFd source(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
         if (!source || fstat(source.get(), &st) != 0)
             return {"error cannot open regular clipboard file\n"};
@@ -147,7 +135,6 @@ Bytes sendClipboardFileControlFrames(int sock, const Bytes& sessionKeyId, const 
         desc.fileSystem = logi::flow::lib::FileDescriptor::POSIX;
         desc.entryType = logi::flow::lib::FileDescriptor::File;
         desc.mode = static_cast<std::int32_t>(st.st_mode);
-        // Extract just the filename from the path
         const auto lastSlash = path.find_last_of('/');
         desc.fileName = lastSlash != std::string::npos ? path.substr(lastSlash + 1) : path;
         if (desc.fileName.empty() || desc.fileName == "." || desc.fileName == "..")
@@ -161,7 +148,6 @@ Bytes sendClipboardFileControlFrames(int sock, const Bytes& sessionKeyId, const 
         descriptors.push_back(desc);
     }
 
-    // Send ClipboardUpdatePacket(format=file) to the peer
     std::string error;
     const std::string token = makeClipboardToken(&error);
     if (token.empty())

@@ -36,13 +36,15 @@ std::optional<HidRawDeviceInfo> resolveConfiguredKeyboardDevice(const DaemonSett
 bool looksLikePointerDevice(const HidRawDeviceInfo&) { return true; }
 std::optional<int> inferFlowChannelFromHidDevice(const std::string&, int, std::ostream*, std::string*) { return {}; }
 HidSwitchResult switchDiscoveredHidToHostIndex(std::uint32_t target, std::optional<int>, int, bool,
-                                             std::ostream*, const std::string& path) {
+                                             std::ostream* diagnostics, const std::string& path) {
     std::unique_lock lock(mutex);
     calls.push_back({path, target, std::this_thread::get_id()});
     entered = true;
     ready.notify_all();
     ready.wait(lock, [] { return !block; });
-    return {true, "synthetic HID"};
+    if (diagnostics)
+        *diagnostics << "stage=current-host observedCurrentHost=unknown\n";
+    return {true, "stage=change-host result=no-reply-unconfirmed destinationConfirmed=0"};
 }
 }
 
@@ -108,6 +110,24 @@ int main() {
                 "removed keyboard/stale mouse path survived reconfiguration");
         require(calls[before].path == "/test/keyboard" && calls[before + 1].path != "/test/keyboard",
                 "stale departure or removed keyboard ran after cancellation");
+        require(log.str().find("device=keyboard path=/test/keyboard") != std::string::npos &&
+                    log.str().find("observedCurrentHost=unknown") != std::string::npos &&
+                    log.str().find("result=no-reply-unconfirmed destinationConfirmed=0") != std::string::npos,
+                "worker discarded per-device diagnostics or implied destination confirmation");
+
+        const auto beforeUnavailable = calls.size();
+        settings.keyboardDevice.emplace();
+        settings.keyboardDevice->path = "/test/missing-keyboard";
+        settings.keyboardDevice->uniq = "unavailable-identity";
+        settings.keyboardDevice->lastKnownFlowChannel = 0;
+        std::ostringstream unavailableLog;
+        cli::HIDHostSwitcher unavailable(peer, settings, unavailableLog, 1, 0);
+        unavailable.switchLocalHidToFlowChannel(1, "return", false);
+        awaitCalls(beforeUnavailable + 1);
+        unavailable.joinPendingThreads();
+        require(unavailableLog.str().find("device=keyboard path=/test/missing-keyboard stage=device-resolution "
+                                          "result=device-unavailable") != std::string::npos,
+                "missing configured keyboard was silently skipped");
     } catch (const std::exception& error) {
         unblock();
         std::cerr << "HID worker regression: " << error.what() << '\n';

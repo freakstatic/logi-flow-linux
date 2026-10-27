@@ -28,7 +28,7 @@ enum class DeviceRole {
 }
 
 std::string deviceTokenValue(const Args& args, std::string_view bareName, std::string_view optionName) {
-    const std::string optionValue = argValue(args, std::string(optionName));
+    std::string optionValue = argValue(args, std::string(optionName));
     if (!optionValue.empty())
         return optionValue;
     return tokenValue(args, std::string(bareName));

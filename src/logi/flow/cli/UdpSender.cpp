@@ -25,27 +25,27 @@ using logi::flow::lib::makePingFrame;
 void UdpSender::sendUdpPayload(const std::string& address, std::uint16_t port, const Bytes& frame) {
     if (frame.empty())
         return;
-    (void)cli::writeUdpDatagram(frame, address, port);
+    static_cast<void>(cli::writeUdpDatagram(frame, address, port));
 }
 
 void UdpSender::sendDiscoveryTo(const std::string& address, std::uint16_t port, std::uint8_t presenceFlag,
                                 int randomLength) {
     sendUdpPayload(address, port,
-                   makeDiscoveryFrame(flowSlotFromLocalChannel(std::uint32_t(localChannel)), bootstrapKeyId,
-                                      bootstrapKey, &error, presenceFlag, randomLength));
+                   makeDiscoveryFrame(flowSlotFromLocalChannel(static_cast<std::uint32_t>(localChannel)),
+                                      bootstrapKeyId, bootstrapKey, &error, presenceFlag, randomLength));
 }
 
 void UdpSender::sendBeaconTo(const std::string& address, std::uint16_t port, std::uint8_t presenceFlag,
                              int randomLength, const Bytes& tail) {
     sendUdpPayload(address, port,
-                   makeBeaconFrame(localHostName, flowSlotFromLocalChannel(std::uint32_t(localChannel)),
+                   makeBeaconFrame(localHostName, flowSlotFromLocalChannel(static_cast<std::uint32_t>(localChannel)),
                                    bootstrapKeyId, bootstrapKey, &error, presenceFlag, randomLength, tail));
 }
 
 void UdpSender::sendPingTo(const std::string& address, std::uint16_t port, std::uint8_t presenceFlag,
                            int randomLength) {
     sendUdpPayload(address, port,
-                   makePingFrame(localHostName, flowSlotFromLocalChannel(std::uint32_t(localChannel)),
+                   makePingFrame(localHostName, flowSlotFromLocalChannel(static_cast<std::uint32_t>(localChannel)),
                                  bootstrapKeyId, bootstrapKey, &error, presenceFlag, randomLength));
 }
 

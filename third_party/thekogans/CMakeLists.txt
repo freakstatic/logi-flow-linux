@@ -158,10 +158,10 @@ target_compile_definitions(thekogans_util
 )
 target_include_directories(thekogans_util
     PUBLIC
-    "${THEKOGANS_UTIL_ROOT}/include"
-    "${THEKOGANS_UTIL_ROOT}/include/3rdparty"
-    "${THEKOGANS_UTIL_ROOT}/include/3rdparty/private"
-    "${THEKOGANS_UTIL_ROOT}/include/3rdparty/private/zlib"
+    "$<BUILD_INTERFACE:${THEKOGANS_UTIL_ROOT}/include>"
+    "$<BUILD_INTERFACE:${THEKOGANS_UTIL_ROOT}/include/3rdparty>"
+    "$<BUILD_INTERFACE:${THEKOGANS_UTIL_ROOT}/include/3rdparty/private>"
+    "$<BUILD_INTERFACE:${THEKOGANS_UTIL_ROOT}/include/3rdparty/private/zlib>"
     PRIVATE
     "${THEKOGANS_UTIL_ROOT}/src"
 )
@@ -205,7 +205,7 @@ target_compile_definitions(thekogans_stream
 )
 target_include_directories(thekogans_stream
     PUBLIC
-    "${THEKOGANS_STREAM_ROOT}/include"
+    "$<BUILD_INTERFACE:${THEKOGANS_STREAM_ROOT}/include>"
 )
 target_link_libraries(thekogans_stream
     PUBLIC
@@ -222,7 +222,7 @@ set(thekogans_crypto_sources
     # util::TimeInsensitiveCompare (thekogans bug).  We compile a
     # no-op stub from cmake_includes/ instead.  See root CMakeLists.txt
     # for details.  The submodule working tree is never modified.
-    "${CMAKE_SOURCE_DIR}/cmake_includes/thekogans/crypto/src/bcrypt.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake_includes/thekogans/crypto/src/bcrypt.cpp"
     "${THEKOGANS_CRYPTO_ROOT}/src/Cipher.cpp"
     "${THEKOGANS_CRYPTO_ROOT}/src/CipherSuite.cpp"
     "${THEKOGANS_CRYPTO_ROOT}/src/CMAC.cpp"
@@ -289,8 +289,8 @@ target_compile_definitions(thekogans_crypto
 )
 target_include_directories(thekogans_crypto
     PUBLIC
-    "${THEKOGANS_CRYPTO_ROOT}/include"
-    "${THEKOGANS_CRYPTO_ROOT}/include/3rdparty/private"
+    "$<BUILD_INTERFACE:${THEKOGANS_CRYPTO_ROOT}/include>"
+    "$<BUILD_INTERFACE:${THEKOGANS_CRYPTO_ROOT}/include/3rdparty/private>"
 )
 target_link_libraries(thekogans_crypto
     PUBLIC
@@ -340,7 +340,7 @@ if(LOGI_ENABLE_THEKOGANS_PACKET)
     )
     target_include_directories(thekogans_packet
         PUBLIC
-        "${THEKOGANS_PACKET_ROOT}/include"
+        "$<BUILD_INTERFACE:${THEKOGANS_PACKET_ROOT}/include>"
     )
     target_link_libraries(thekogans_packet
         PUBLIC
