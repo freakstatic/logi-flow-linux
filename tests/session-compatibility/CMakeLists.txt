@@ -13,7 +13,8 @@ foreach(scenario inbound inbound-peer-removal outbound outbound-local-removal ou
         LABELS "session-compatibility" TIMEOUT 60 RESOURCE_LOCK flow-session-loopback)
 endforeach()
 
-foreach(scenario input-safety keyboard-identity-refresh hid-control-inbound hid-control-outbound)
+foreach(scenario input-safety keyboard-identity-refresh hid-control-inbound hid-control-outbound
+                 scan-inbound scan-outbound scan-transition)
     add_test(NAME flow-session-${scenario}
         COMMAND flow-session-compatibility-tests $<TARGET_FILE:logi-flow-session-test-peer> ${scenario})
     set_tests_properties(flow-session-${scenario} PROPERTIES

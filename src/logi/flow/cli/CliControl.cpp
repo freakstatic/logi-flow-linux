@@ -10,9 +10,9 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
-#include <cstring>
 #include <iostream>
 #include <sstream>
+#include <system_error>
 #include <unistd.h>
 #include <vector>
 
@@ -67,7 +67,8 @@ bool controlRoundTrip(const std::string& host, int port, const std::string& requ
                       std::ostream& err) {
     UniqueFd fd(connectTcp(host, static_cast<std::uint16_t>(port), 2000, err));
     if (!fd) {
-        err << "failed to connect to control " << host << ":" << port << ": " << strerror(errno) << "\n";
+        const std::error_code error(errno, std::generic_category());
+        err << "failed to connect to control " << host << ":" << port << ": " << error.message() << "\n";
         return false;
     }
     if (!writeAll(fd.get(), request)) {
@@ -520,7 +521,8 @@ int commandControl(const Args& args, std::ostream& out, std::ostream& err) {
     }
     UniqueFd fd(connectTcp(host, static_cast<std::uint16_t>(port), 2000, err));
     if (!fd) {
-        err << "failed to connect to control " << host << ":" << port << ": " << strerror(errno) << "\n";
+        const std::error_code error(errno, std::generic_category());
+        err << "failed to connect to control " << host << ":" << port << ": " << error.message() << "\n";
         return 1;
     }
     if (!writeAll(fd.get(), request)) {

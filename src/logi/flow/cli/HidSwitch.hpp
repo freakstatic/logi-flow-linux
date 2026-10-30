@@ -53,21 +53,31 @@ struct HidppSwitchTarget {
     HidppHostInfo hostInfo;
 };
 
+// A hint for one stable, device-specific endpoint, never a cached host state.
+// Discovery revalidates identity, feature routing and currentHost on every use.
+// Caller owns synchronization; only kernel logitech-hidpp-device endpoints are
+// eligible. Receiver-wide, unknown-driver and ambiguous discovery is not cached.
+struct HidppDiscoveryCache {
+    std::optional<HidppSwitchTarget> target;
+};
+
 extern const std::string kNoHidChangeHostTargetsMessage;
 
 std::vector<HidRawDeviceInfo> enumerateHidrawDevices();
 [[nodiscard]] bool looksLikeKeyboardDevice(const HidRawDeviceInfo& device);
 [[nodiscard]] bool looksLikePointerDevice(const HidRawDeviceInfo& device);
 std::vector<HidppSwitchTarget> discoverHidppSwitchTargets(int timeoutMs, std::ostream* err = nullptr,
-                                                          const std::string& onlyPath = {});
+                                                          const std::string& onlyPath = {},
+                                                          HidppDiscoveryCache* cache = nullptr);
 int commandHidList(const Args& args, std::ostream& out, std::ostream& err);
 HidSwitchResult switchDiscoveredHidToHostIndex(std::uint32_t hostIndex, std::optional<int> selectedIndex, int timeoutMs,
-                                               bool dryRun, std::ostream* err, const std::string& onlyPath = {});
+                                               bool dryRun, std::ostream* err, const std::string& onlyPath = {},
+                                               HidppDiscoveryCache* cache = nullptr);
 HidSwitchResult switchDiscoveredHidToChannel(std::uint32_t channel, std::optional<int> selectedIndex, int timeoutMs,
                                              bool dryRun, std::ostream* err, const std::string& onlyPath = {});
 HidSwitchResult switchAllDiscoveredHidToChannel(std::uint32_t channel, int timeoutMs, bool dryRun, std::ostream* err);
 std::optional<int> inferFlowChannelFromHidDevice(const std::string& path, int timeoutMs, std::ostream* err,
-                                                 std::string* message = nullptr);
+                                                  std::string* message = nullptr, HidppDiscoveryCache* cache = nullptr);
 std::optional<int> inferHidSwitchChannelFromDaemon(const Args& args, std::ostream& err);
 int commandHidSwitch(const Args& args, std::ostream& out, std::ostream& err);
 

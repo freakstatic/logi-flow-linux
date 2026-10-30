@@ -1,64 +1,57 @@
-
 #include "logi/flow/cli/ScanRunner.hpp"
 
-#include "logi/flow/cli/CliCommon.hpp"       // elapsedMs
-#include "logi/flow/cli/CliServeConfig.hpp"  // kFlowDiscoveryPort
-#include "logi/flow/cli/SocketUtil.hpp"  // cli::recvUdpDatagram, cli::writeUdpDatagram, cli::UdpDatagram, fdReadable
+#include "logi/flow/cli/CliCommon.hpp"
+#include "logi/flow/cli/CliServeConfig.hpp"
+#include "logi/flow/cli/SocketUtil.hpp"
 
 namespace logi::flow::cli {
 
-using logi::flow::lib::makeDiscoveryFrame;
-using logi::flow::lib::parseDiscoveryDatagram;
-
-namespace {
-// Daemon-local timeouts (ms) used only by ScanRunner.
-constexpr std::int64_t kScanFromDaemonPollMinMs = 50;
-constexpr std::int64_t kScanFromDaemonPollMaxMs = 250;
-constexpr std::uint16_t kDiscoveryPort = logi::flow::cli::kFlowDiscoveryPort;
-}  // namespace
-
-std::vector<logi::flow::cli::Peer> ScanRunner::scan(int scanMs, bool active) {
-    std::vector<logi::flow::cli::Peer> peers;
-    std::set<std::string> seen;
+PendingControlReply ScanRunner::begin(int scanMs, bool active, bool debug, Clock::time_point now) {
+    std::erase_if(scans, [](const auto& scan) { return scan.expired(); });
+    auto scan = std::make_shared<Scan>();
+    scan->deadline = now + std::chrono::milliseconds(scanMs);
+    scans.push_back(scan);
     if (active) {
-        const Bytes frame =
-            makeDiscoveryFrame(static_cast<std::uint32_t>(localChannel), bootstrapKeyId, bootstrapKey, &error);
-        if (!frame.empty())
+        const auto frame = lib::makeDiscoveryFrame(static_cast<std::uint32_t>(localChannel),
+                                                   bootstrapKeyId, bootstrapKey, &error);
+        if (!frame.empty()) {
             for (int i = 0; i < 3; ++i) {
-                static_cast<void>(logi::flow::cli::writeUdpDatagram(frame, broadcastAddress, kDiscoveryPort));
+                static_cast<void>(writeUdpDatagram(frame, broadcastAddress, kFlowDiscoveryPort));
                 if (!peerAddress.empty())
-                    static_cast<void>(logi::flow::cli::writeUdpDatagram(frame, peerAddress, kDiscoveryPort));
+                    static_cast<void>(writeUdpDatagram(frame, peerAddress, kFlowDiscoveryPort));
             }
-    }
-    auto st = logi::flow::cli::Clock::now();
-    while (logi::flow::cli::elapsedMs(st) < scanMs) {
-        int wait = std::min(static_cast<int>(kScanFromDaemonPollMaxMs),
-                            std::max(static_cast<int>(kScanFromDaemonPollMinMs),
-                                     scanMs - static_cast<int>(logi::flow::cli::elapsedMs(st))));
-        if (udpFd >= 0 && !logi::flow::cli::fdReadable(udpFd, wait))
-            continue;
-        logi::flow::cli::UdpDatagram dg;
-        while (udpFd >= 0 && logi::flow::cli::recvUdpDatagram(udpFd, &dg)) {
-            if (dg.senderAddress.empty() || localIps.contains(dg.senderAddress))
-                continue;
-            const auto observation = parseDiscoveryDatagram(dg.data, bootstrapKeyId, bootstrapKey);
-            if (!observation)
-                continue;
-            if (observation->packetClass == "InitiateDiscoveryPacket" && adState.advertisingActive(daemonStart))
-                continue;
-            logi::flow::cli::Peer peer{.address = dg.senderAddress,
-                                       .port = dg.senderPort,
-                                       .hostName = observation->hostName,
-                                       .flowChannel = observation->flowChannel,
-                                       .packetClass = observation->packetClass,
-                                       .keyId = bytesToHex(observation->keyId),
-                                       .packetSize = static_cast<int>(dg.data.size())};
-            std::string id = peer.address + "|" + peer.hostName + "|" + peer.packetClass;
-            if (seen.insert(id).second)
-                peers.push_back(peer);
         }
     }
-    return peers;
+    return {
+        .expiresAt = scan->deadline + std::chrono::seconds(2),
+        .poll = [scan, debug](Clock::time_point time) -> std::optional<Bytes> {
+            if (time < scan->deadline)
+                return std::nullopt;
+            return peersControlReply(scan->peers, debug);
+        },
+    };
+}
+
+void ScanRunner::observe(const UdpDatagram& datagram, std::uint16_t port,
+                          const lib::DiscoveryObservation& observation, Clock::time_point now) {
+    // The original daemon scan reports only broadcast-discovery observations.
+    if (port != kFlowDiscoveryPort || datagram.senderAddress.empty() || localIps.contains(datagram.senderAddress))
+        return;
+    if (observation.packetClass == "InitiateDiscoveryPacket" && adState.advertisingActive(daemonStart))
+        return;
+    std::erase_if(scans, [](const auto& scan) { return scan.expired(); });
+    for (const auto& weak : scans) {
+        const auto scan = weak.lock();
+        if (!scan || now >= scan->deadline)
+            continue;
+        auto id = datagram.senderAddress + "|" + observation.hostName + "|" + observation.packetClass;
+        if (scan->seen.size() >= 1024 || !scan->seen.insert(std::move(id)).second)
+            continue;
+        scan->peers.push_back({.address = datagram.senderAddress, .port = datagram.senderPort,
+                              .hostName = observation.hostName, .flowChannel = observation.flowChannel,
+                              .packetClass = observation.packetClass, .keyId = lib::bytesToHex(observation.keyId),
+                              .packetSize = static_cast<int>(datagram.data.size())});
+    }
 }
 
 }  // namespace logi::flow::cli

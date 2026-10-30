@@ -66,6 +66,7 @@ add_executable(logi-flow-cli
     HidppReply.hpp
     HidppIo.cpp
     HidppIo.hpp
+    HidppDiscovery.cpp
 
     # Persistence, sockets, and shared CLI utilities.
     PeerState.cpp
@@ -128,6 +129,8 @@ endif()
 
 add_executable(logi-flow-cli-tests
     ${PROJECT_SOURCE_DIR}/tests/CliBehaviorTest.cpp
+    ScanRunner.cpp
+    SessionControlHandler.cpp
     CliClipboard.cpp
     PreSessionControlHandler.cpp
     CliSettings.cpp
@@ -158,6 +161,15 @@ target_compile_options(logi-flow-cli-tests PRIVATE -Wall -Wextra -Wno-unused-par
 
 add_test(NAME logi-flow-cli-tests COMMAND logi-flow-cli-tests)
 
+add_executable(flow-log-tests ${PROJECT_SOURCE_DIR}/tests/LogTest.cpp)
+target_include_directories(flow-log-tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(flow-log-tests PRIVATE Threads::Threads)
+target_compile_features(flow-log-tests PRIVATE cxx_std_20)
+target_compile_options(flow-log-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+add_test(NAME flow-log-tests COMMAND flow-log-tests)
+set_tests_properties(flow-log-tests PROPERTIES TIMEOUT 20)
+logi_flow_configure_target(flow-log-tests)
+
 add_executable(flow-ownership-tests ${PROJECT_SOURCE_DIR}/tests/FlowOwnershipTest.cpp)
 target_link_libraries(flow-ownership-tests PRIVATE logi-flow-protocol)
 target_compile_features(flow-ownership-tests PRIVATE cxx_std_20)
@@ -177,6 +189,15 @@ target_compile_features(flow-hid-io-tests PRIVATE cxx_std_20)
 target_compile_options(flow-hid-io-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
 add_test(NAME flow-hid-io-tests COMMAND flow-hid-io-tests)
 set_tests_properties(flow-hid-io-tests PROPERTIES TIMEOUT 20)
+
+add_executable(flow-hid-discovery-tests ${PROJECT_SOURCE_DIR}/tests/HidppDiscoveryTest.cpp
+    HidppDiscovery.cpp)
+target_link_libraries(flow-hid-discovery-tests PRIVATE logi-flow-protocol)
+target_compile_features(flow-hid-discovery-tests PRIVATE cxx_std_20)
+target_compile_options(flow-hid-discovery-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+add_test(NAME flow-hid-discovery-tests COMMAND flow-hid-discovery-tests)
+set_tests_properties(flow-hid-discovery-tests PROPERTIES TIMEOUT 20)
+logi_flow_configure_target(flow-hid-discovery-tests)
 
 add_executable(flow-session-writer-tests ${PROJECT_SOURCE_DIR}/tests/SessionWriterTest.cpp SocketUtil.cpp)
 target_link_libraries(flow-session-writer-tests PRIVATE logi-flow-protocol Threads::Threads)
@@ -216,7 +237,7 @@ set_tests_properties(flow-peer-state-tests PROPERTIES LABELS "failure-path;persi
 # Compile the production session/control loops unchanged, replacing only host
 # HID access. The loopback harness must never probe or switch real devices.
 get_target_property(_session_test_sources logi-flow-cli SOURCES)
-list(REMOVE_ITEM _session_test_sources HidSwitch.cpp HidppIo.cpp)
+list(REMOVE_ITEM _session_test_sources HidSwitch.cpp HidppIo.cpp HidppDiscovery.cpp)
 add_executable(logi-flow-session-test-peer
     ${_session_test_sources}
     ${PROJECT_SOURCE_DIR}/tests/session-compatibility/HidStubs.cpp

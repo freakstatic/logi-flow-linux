@@ -110,8 +110,9 @@ void HIDHostSwitcher::pollOwnership(FlowOwnership& ownership, std::uint32_t loca
         const auto revision = ownership.revision();
         const auto configuration = switchGeneration.load();
         const auto ioMutex = hidIoMutex;
+        const auto discoveryCache = ownerDiscoveryCache;
         try {
-            ownerProbe = std::async(std::launch::async, [path, settings, revision, configuration, ioMutex]() {
+            ownerProbe = std::async(std::launch::async, [path, settings, revision, configuration, ioMutex, discoveryCache]() {
                 OwnerProbe result{std::nullopt, revision, configuration};
                 try {
                     auto selectedPath = path;
@@ -122,7 +123,8 @@ void HIDHostSwitcher::pollOwnership(FlowOwnership& ownership, std::uint32_t loca
                     }
                     if (!selectedPath.empty()) {
                         std::lock_guard<std::mutex> lock(*ioMutex);
-                        result.host = inferFlowChannelFromHidDevice(selectedPath, 150, nullptr);
+                        result.host = inferFlowChannelFromHidDevice(selectedPath, 150, nullptr, nullptr,
+                                                                    discoveryCache.get());
                     }
                 } catch (...) {
                     // Missing/asleep/disconnected mouse is unknown, never peer ownership.
@@ -242,6 +244,10 @@ void HIDHostSwitcher::queueAsyncHidSwitch(std::uint32_t remoteFlowChannel, const
 }
 
 void HIDHostSwitcher::runWorker() {
+    // Owned exclusively by this worker. Identity/feature validation in discovery
+    // invalidates hints when paths, devices or firmware routing change.
+    HidppDiscoveryCache keyboardCache;
+    HidppDiscoveryCache mouseCache;
     for (;;) {
         SwitchJob job;
         {
@@ -262,6 +268,7 @@ void HIDHostSwitcher::runWorker() {
                 std::string path;
                 std::uint32_t host;
                 const char* role;
+                HidppDiscoveryCache* cache;
             };
             std::vector<Target> targets;
             auto add = [&](const std::optional<ConfiguredFlowDevice>& configured, std::string path,
@@ -282,27 +289,29 @@ void HIDHostSwitcher::runWorker() {
                     }
                     path = resolved->path;
                 }
-                targets.push_back({std::move(path), target, role});
+                targets.push_back({std::move(path), target, role, keyboard ? &keyboardCache : &mouseCache});
             };
             add(job.settings.keyboardDevice, job.keyboardPath, job.keyboardTarget, true);
             add(job.settings.flowDevice, job.mousePath, job.mouseTarget, false);
             if (targets.empty() && job.allowFallback) {
                 if (const auto* path = std::getenv("LOGI_FLOW_DEVICE"); path && *path)
-                    targets.push_back({path, job.mouseTarget, "mouse"});
+                    targets.push_back({path, job.mouseTarget, "mouse", &mouseCache});
                 else for (const auto& device : enumerateHidrawDevices())
                     if (device.isLogitech && looksLikePointerDevice(device))
-                        targets.push_back({device.path, job.mouseTarget, "mouse"});
+                        targets.push_back({device.path, job.mouseTarget, "mouse", &mouseCache});
             }
-            for (const auto& [path, target, role] : targets) {
+            for (const auto& [path, target, role, cache] : targets) {
                 std::lock_guard ioLock(*hidIoMutex);
                 if (job.generation != switchGeneration.load())
                     break;
                 std::ostringstream diagnostics;
+                const auto started = Clock::now();
                 const auto result = switchDiscoveredHidToHostIndex(target, job.policy.index,
-                    job.policy.timeoutMs.value_or(perDeviceTimeoutMs), false, &diagnostics, path);
+                    job.policy.timeoutMs.value_or(perDeviceTimeoutMs), false, &diagnostics, path, cache);
                 std::ostringstream log;
                 log << job.prefix << " async HID ChangeHost device=" << role << " path=" << path
-                    << " -> hidHostValue=" << target << ' ' << (result.ok ? "ok " : "error ") << result.message;
+                    << " -> hidHostValue=" << target << ' ' << (result.ok ? "ok " : "error ") << result.message
+                    << " durationMs=" << elapsedMs(started);
                 if (!diagnostics.str().empty())
                     log << '\n' << diagnostics.str();
                 record(log.str());

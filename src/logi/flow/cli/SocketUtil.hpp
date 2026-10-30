@@ -51,9 +51,7 @@ private:
 };
 
 // Scoped, single-threaded session transport. Construct/use/destroy on the Flow
-// loop thread, and destroy before closing/reusing fd. Does not own fd. All
-// queueSessionFrame never waits. writeAll preserves synchronous small control
-// transactions on an empty queue, and joins the FIFO behind pending bulk data.
+// loop thread, and destroy before closing/reusing fd. Does not own fd.
 class AsyncSessionWriter {
 public:
     struct Limits {
@@ -78,8 +76,15 @@ public:
     [[nodiscard]] bool flush();
     [[nodiscard]] bool pending() const noexcept { return !frames_.empty(); }
     [[nodiscard]] bool failed() const noexcept { return failed_; }
+    [[nodiscard]] int descriptor() const noexcept { return fd_; }
     // Retained frame storage, including any partially sent front frame.
     [[nodiscard]] std::size_t pendingBytes() const noexcept { return queuedBytes_; }
+
+    // Explicit transport operations. Control frames preserve the established
+    // synchronous error result on an empty FIFO; queued bulk frames never wait.
+    // A true result may mean queued, not physically delivered to the peer.
+    [[nodiscard]] bool sendControlFrame(const Bytes& data, int timeoutMs = 1000);
+    [[nodiscard]] bool queueFrame(const Bytes& data);
 
 private:
     friend bool writeAll(int fd, const Bytes& data, int timeoutMs);

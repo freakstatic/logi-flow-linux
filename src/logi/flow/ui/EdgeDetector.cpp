@@ -22,7 +22,6 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
-#include <cstring>
 #include <optional>
 #include <cmath>
 #include <mutex>
@@ -220,8 +219,7 @@ std::string queryEventDeviceName(int fd) {
     std::array<char, 256> namebuf{};
     if (ioctl(fd, EVIOCGNAME(namebuf.size()), namebuf.data()) < 0)
         return {};
-    const size_t len = ::strnlen(namebuf.data(), namebuf.size());
-    return std::string(namebuf.data(), len);
+    return std::string(namebuf.begin(), std::ranges::find(namebuf, '\0'));
 }
 
 // Extracts the trailing integer from a path like "/dev/input/event12" so we

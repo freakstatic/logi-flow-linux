@@ -20,19 +20,13 @@ InboundSessionResult runInboundSession(SessionRuntimeContext& ctx, int socket, c
     auto config = makeSessionConfig(ctx, session::SessionMode::Inbound, address);
 
     bool connected = true;
-    SessionReadiness readiness{SessionReadiness::Mode::Inbound};
-    std::string peerHostName;
-    bool peerChannelKnown = false;
-    std::uint32_t peerChannel = 0;
-    std::uint32_t peerKeyboardChannel = lib::unsetSettingsKeyboardChannel();
-    std::uint32_t lastSettingsCounter = 0;
     HidSwitchPolicy switchPolicy;
     ctx.hidSwitcher.cancelPendingSwitches();
-    ctx.hidSwitcher.setPeerKeyboardChannel(peerKeyboardChannel);
+    ctx.hidSwitcher.setPeerKeyboardChannel(lib::unsetSettingsKeyboardChannel());
     AsyncSessionWriter writer(socket);
     ClipboardSessionScope clipboardScope(ctx.clipboardState);
     SessionEffects effects{
-        .socket = socket,
+        .transport = writer,
         .localHost = ctx.localHostName,
         .flow = ctx.peerFlow,
         .clipboard = ctx.clipboardState,
@@ -62,13 +56,7 @@ InboundSessionResult runInboundSession(SessionRuntimeContext& ctx, int socket, c
     auto sync = [&] {
         const auto& state = protocol.snapshot();
         connected = state.connected;
-        readiness = state.readiness;
         ctx.peerState = state.peer;
-        peerHostName = state.peerHostName;
-        peerChannelKnown = state.peerChannelKnown;
-        peerChannel = state.peerChannel;
-        peerKeyboardChannel = state.peerKeyboardChannel;
-        lastSettingsCounter = state.lastSettingsCounter;
         result.frames = static_cast<int>(state.frames);
         ctx.peerFlow.ownership = protocol.ownership();
     };
@@ -79,54 +67,29 @@ InboundSessionResult runInboundSession(SessionRuntimeContext& ctx, int socket, c
     SessionControlHandler control{
         .controlFd = ctx.preSessionControl.controlFd,
         .controlEnabled = ctx.preSessionControl.controlEnabled,
-        .connected = connected,
+        .controlInput = ctx.preSessionControl.controlInput,
+        .dispatcher = ctx.preSessionControl.dispatcher,
+        .protocol = protocol,
+        .socket = socket,
+        .outbound = false,
         .unpairRequested = result.unpairRequested,
-        .readiness = readiness,
-        .peerHostName = peerHostName,
-        .peerChannelKnown = peerChannelKnown,
-        .peerChannel = peerChannel,
-        .peerKeyboardChannel = peerKeyboardChannel,
-        .sessionFrames = result.frames,
-        .sessionKeyId = protocol.sessionKeyId(),
-        .sessionKey = protocol.sessionKey(),
-        .sock = socket,
+        .switchPolicy = switchPolicy,
         .peerState = ctx.peerState,
-        .lastSettingsCounter = lastSettingsCounter,
-        .localChannel = ctx.localChannel,
         .localKeyboardChannel = ctx.localKeyboardChannel,
         .keyboardLinkTail = ctx.keyboardLinkTail,
         .localHostName = ctx.localHostName,
-        .bootstrapKeyId = ctx.bootstrapKeyId,
-        .bootstrapKey = ctx.bootstrapKey,
         .clipboardState = ctx.clipboardState,
-        .dispatcher = ctx.preSessionControl.dispatcher,
-        .out = ctx.out,
-        .saveKnownPeerState = ctx.saveKnownPeerState,
-        .sendInitiateFlowCommand = [&](std::uint32_t direction, float position, int count, bool adaptive,
-                                       HidSwitchPolicy policy, std::string* message) {
-            switchPolicy = policy;
-            const auto sent = protocol.requestSwitch(
-                {
-                    .direction = direction,
-                    .position = position,
-                    .count = count,
-                    .adaptiveRetry = adaptive,
-                    .notBefore = std::nullopt,
-                },
-                session::SessionTime::now());
-            sync();
-            if (message)
-                *message = sent && sent.value() ? "sent InitiateFlowPacket" : "failed to send InitiateFlowPacket";
-            return sent && sent.value();
-        }};
-    control.protocol = &protocol;
+        .out = ctx.out};
     auto importHost = [&] {
-        protocol.updateHostState(sessionHostState(ctx, lastSettingsCounter));
+        protocol.updateHostState(sessionHostState(ctx, protocol.snapshot().lastSettingsCounter));
         protocol.setEnabled(control.dispatcher.flowServiceEnabled);
     };
     auto processControl = [&] {
+        if (control.controlInput.hasPendingReplies())
+            ctx.discovery.drain();
         control.process();
         importHost();
+        sync();
     };
     while ((ctx.runForever || elapsedMs(loopStart) < timeoutMs) && connected && !result.unpairRequested) {
         importHost();

@@ -3,12 +3,13 @@
 #include "logi/flow/cli/ClipboardSession.hpp"
 #include "logi/flow/cli/HIDHostSwitcher.hpp"
 #include "logi/flow/cli/PeerFlowState.hpp"
+#include "logi/flow/cli/SocketUtil.hpp"
 #include "logi/flow/session/FlowSession.hpp"
 
 namespace logi::flow::cli {
 
 struct SessionEffects {
-    int socket;
+    AsyncSessionWriter& transport;
     std::string localHost;
     PeerFlowState& flow;
     ClipboardSyncState& clipboard;

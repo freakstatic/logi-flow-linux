@@ -22,7 +22,7 @@ void require(bool value, const char* message) {
 }
 
 // Independent bounded native-schema model, not the production serializers or
-// thekogans. Evidence: docs/clipboard-protocol-audit.md: native clipboard codecs
+// thekogans. Evidence: developer-notes/clipboard-protocol-audit.md: native clipboard codecs
 // 0x14142b520/8d0, 0x141422680/b70, 0x14142cc70/d060, 0x141429a30/dd0,
 // Directory::Entry 0x1421e8d40/ea3e0, Buffer 0x1421d1200/1750,
 // Exception 0x1421cc5e0. These generated fixtures contain no captured content.

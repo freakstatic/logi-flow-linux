@@ -3,10 +3,6 @@
 
 #include "logi/flow/cli/CliCommon.hpp"
 
-#include <array>
-#include <cctype>
-#include <cstdio>
-
 namespace logi::flow::cli {
 
 void usage(std::ostream& out) {
@@ -125,9 +121,10 @@ std::string jsonEscape(std::string_view s) {
                 break;
             default:
                 if (c < 0x20) {
-                    std::array<char, 7> buf{};
-                    std::snprintf(buf.data(), buf.size(), "\\u%04x", c);
-                    out += buf.data();
+                    constexpr std::string_view digits = "0123456789abcdef";
+                    out += "\\u00";
+                    out.push_back(digits[c >> 4]);
+                    out.push_back(digits[c & 0x0f]);
                 } else {
                     out.push_back(static_cast<char>(c));
                 }

@@ -15,20 +15,16 @@
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
-#include <cstdio>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string_view>
+#include <system_error>
 
 namespace logi::flow::cli {
 
-constexpr std::uint8_t kHidppReportLong = 0x11;
-constexpr std::uint8_t kHidppDeviceReceiver = 0xff;
 constexpr std::uint16_t kHidppVendorLogitech = 0x046d;
-constexpr std::uint16_t kHidppFeatureChangeHost = 0x1814;
 
 const std::string kNoHidChangeHostTargetsMessage =
     "no online HID++ ChangeHost-capable devices found; paired Logitech devices may currently be offline or switched to "
@@ -146,109 +142,9 @@ UniqueFd openHidraw(const std::string& path, std::ostream* err = nullptr) {
     if (!fd && err) {
         const auto error = errno;
         *err << "hid path=" << path << " stage=device-open result=open-failed errno=" << error
-             << " message=" << strerror(error) << '\n';
+             << " message=" << std::error_code(error, std::generic_category()).message() << '\n';
     }
     return fd;
-}
-
-HidppFeatureProbe probeHidppFeature(int fd, std::uint8_t deviceIndex, std::uint16_t featureId, int timeoutMs) {
-    HidppFeatureProbe probe;
-    probe.requestedDeviceIndex = deviceIndex;
-    Bytes params;
-    params.push_back(static_cast<char>((featureId >> 8) & 0xff));
-    params.push_back(static_cast<char>(featureId & 0xff));
-    const auto io = exchangeHidpp(fd, deviceIndex, 0x00, 0x00, params, timeoutMs);
-    probe.response = io.response;
-    probe.diagnostic = io.diagnostic();
-    if (probe.response.size() >= 7 && u8(probe.response[0]) == kHidppReportLong && u8(probe.response[2]) == 0x00 &&
-        (u8(probe.response[3]) & 0xf0) == 0x00) {
-        probe.responseDeviceIndex = u8(probe.response[1]);
-        probe.featureIndex = u8(probe.response[4]);
-        probe.featureType = u8(probe.response[5]);
-        probe.featureVersion = u8(probe.response[6]);
-        probe.supported = probe.featureIndex != 0 && probe.featureIndex != 0xff && (probe.featureType & 0x80) == 0;
-    }
-    return probe;
-}
-
-HidppHostInfo getHidppHostInfo(int fd, std::uint8_t deviceIndex, std::uint8_t changeHostFeatureIndex, int timeoutMs) {
-    HidppHostInfo info;
-    const auto io = exchangeHidpp(fd, deviceIndex, changeHostFeatureIndex, 0x00, {}, timeoutMs);
-    info.response = io.response;
-    info.diagnostic = io.diagnostic();
-    if (info.response.size() >= 7 && u8(info.response[0]) == kHidppReportLong &&
-        u8(info.response[2]) == changeHostFeatureIndex && (u8(info.response[3]) & 0xf0) == 0x00) {
-        info.valid = true;
-        info.numHosts = u8(info.response[4]);
-        if (info.numHosts > 0 && u8(info.response[5]) < info.numHosts)
-            info.currentHost = u8(info.response[5]);
-        info.flags = u8(info.response[6]);
-    }
-    return info;
-}
-
-std::vector<std::uint8_t> hidppProbeDeviceIndexesFor(const HidRawDeviceInfo& device) {
-    std::vector<std::uint8_t> indexes;
-    if (!containsCi(device.hidName, "Receiver"))
-        indexes.push_back(kHidppDeviceReceiver);
-    for (std::uint8_t i = 1; i <= 6; ++i)
-        indexes.push_back(i);
-    if (containsCi(device.hidName, "Receiver"))
-        indexes.push_back(kHidppDeviceReceiver);
-    return indexes;
-}
-
-std::vector<HidppSwitchTarget> discoverHidppSwitchTargets(int timeoutMs, std::ostream* err,
-                                                          const std::string& onlyPath) {
-    std::vector<HidppSwitchTarget> targets;
-    std::set<std::string> seen;
-    bool foundDevice = false;
-    for (const auto& device : enumerateHidrawDevices()) {
-        if (!device.isLogitech)
-            continue;
-        if (!onlyPath.empty() && device.path != onlyPath)
-            continue;
-        foundDevice = true;
-        UniqueFd fd = openHidraw(device.path, err);
-        if (!fd)
-            continue;
-        const auto probeIndexes = (!onlyPath.empty() && !containsCi(device.hidName, "Receiver"))
-                                      ? std::vector<std::uint8_t>{kHidppDeviceReceiver, 1, 2, 3}
-                                      : hidppProbeDeviceIndexesFor(device);
-        for (std::uint8_t requestedIndex : probeIndexes) {
-            const HidppFeatureProbe changeHost =
-                probeHidppFeature(fd.get(), requestedIndex, kHidppFeatureChangeHost, timeoutMs);
-            if (!changeHost.supported) {
-                if (err && !onlyPath.empty())
-                    *err << "hid path=" << device.path << " stage=feature-discovery requestedDeviceIdx="
-                         << static_cast<int>(requestedIndex) << " supported=0 result=" << changeHost.diagnostic
-                         << " response=" << bytesToHex(changeHost.response) << '\n';
-                continue;
-            }
-            const std::string key = device.path + ":" + std::to_string(changeHost.responseDeviceIndex) + ":" +
-                                    std::to_string(changeHost.featureIndex);
-            if (!seen.insert(key).second)
-                continue;
-            HidppSwitchTarget target;
-            target.device = device;
-            target.requestedDeviceIndex = requestedIndex;
-            target.responseDeviceIndex = changeHost.responseDeviceIndex;
-            target.changeHostFeatureIndex = changeHost.featureIndex;
-            target.hostInfo =
-                getHidppHostInfo(fd.get(), changeHost.responseDeviceIndex, changeHost.featureIndex, timeoutMs);
-            if (err && !onlyPath.empty())
-                *err << "hid path=" << device.path << " stage=current-host responseDeviceIdx="
-                     << static_cast<int>(changeHost.responseDeviceIndex) << " valid=" << target.hostInfo.valid
-                     << " observedCurrentHost="
-                     << (target.hostInfo.currentHost ? std::to_string(*target.hostInfo.currentHost) : "unknown")
-                     << " result=" << target.hostInfo.diagnostic << " response="
-                     << bytesToHex(target.hostInfo.response) << '\n';
-            targets.push_back(target);
-        }
-    }
-    if (err && !onlyPath.empty() && !foundDevice)
-        *err << "hid path=" << onlyPath << " stage=device-resolution result=device-unavailable\n";
-    return targets;
 }
 
 int commandHidList(const Args& args, std::ostream& out, std::ostream& err) {
@@ -315,7 +211,8 @@ int commandHidList(const Args& args, std::ostream& out, std::ostream& err) {
 }
 
 HidSwitchResult switchDiscoveredHidToHostIndex(std::uint32_t hostIndex, std::optional<int> selectedIndex, int timeoutMs,
-                                               bool dryRun, std::ostream* err, const std::string& onlyPath) {
+                                               bool dryRun, std::ostream* err, const std::string& onlyPath,
+                                               HidppDiscoveryCache* cache) {
     HidSwitchResult result;
     if (hostIndex > 255) {
         result.message = "invalid HID++ host index " + std::to_string(hostIndex);
@@ -324,7 +221,11 @@ HidSwitchResult switchDiscoveredHidToHostIndex(std::uint32_t hostIndex, std::opt
     if (timeoutMs <= 0)
         timeoutMs = 1000;
     const std::uint32_t channel = hostIndex + 1;
-    const auto targets = discoverHidppSwitchTargets(timeoutMs, err, onlyPath);
+    // A cached discovery represents only an unambiguous index-zero selection.
+    if (cache && selectedIndex && *selectedIndex != 0)
+        cache->target.reset();
+    const auto targets = discoverHidppSwitchTargets(timeoutMs, err, onlyPath,
+                                                   (!selectedIndex || *selectedIndex == 0) ? cache : nullptr);
     if (targets.empty()) {
         result.message =
             onlyPath.empty() ? kNoHidChangeHostTargetsMessage : "no HID++ ChangeHost target found for " + onlyPath;
@@ -356,6 +257,8 @@ HidSwitchResult switchDiscoveredHidToHostIndex(std::uint32_t hostIndex, std::opt
     }
     UniqueFd fd = openHidraw(target.device.path, err);
     if (!fd) {
+        if (cache)
+            cache->target.reset();
         result.message = prefix + " open failed";
         return result;
     }
@@ -364,6 +267,8 @@ HidSwitchResult switchDiscoveredHidToHostIndex(std::uint32_t hostIndex, std::opt
     bool switched = setHidppCurrentHost(fd.get(), target.responseDeviceIndex, target.changeHostFeatureIndex,
                                         static_cast<std::uint8_t>(hostIndex), timeoutMs, &response, &diagnostic);
     result.ok = switched;
+    if (!switched && cache)
+        cache->target.reset();
     result.message = prefix + " stage=change-host result=" + diagnostic + " response=" + bytesToHex(response) +
                      " destinationConfirmed=0";
     return result;
@@ -458,10 +363,10 @@ HidSwitchResult switchAllDiscoveredHidToChannel(std::uint32_t channel, int timeo
 }
 
 std::optional<int> inferFlowChannelFromHidDevice(const std::string& path, int timeoutMs, std::ostream* err,
-                                                 std::string* message) {
+                                                  std::string* message, HidppDiscoveryCache* cache) {
     if (timeoutMs <= 0)
         timeoutMs = 1000;
-    const auto targets = discoverHidppSwitchTargets(timeoutMs, err, path);
+    const auto targets = discoverHidppSwitchTargets(timeoutMs, err, path, cache);
     for (const auto& target : targets) {
         if (!target.hostInfo.currentHost.has_value())
             continue;

@@ -28,6 +28,7 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#include <array>
 
 namespace {
 namespace flow = logi::flow::lib;
@@ -1412,6 +1413,46 @@ void inputSafety(const std::string& executable) {
             "generated heartbeat retained the bootstrap receive timestamp");
 }
 
+void scanTransition(const std::string& executable) {
+    Daemon daemon;
+    daemon.start(executable, true);
+    auto scan = connectTo(daemon.localIp, kControlPort, daemon.remoteIp);
+    require(scan.get() >= 0, "cannot open idle scan client");
+    sendBytes(scan.get(), "scan passive timeout-ms=4000\n");
+    require(daemon.control("status").find("connected=0") != Bytes::npos, "idle scan blocked status");
+    Peer peer(connectTo(daemon.localIp, kTunnelPort, daemon.remoteIp));
+    readyFailureSession(daemon, peer, false);
+    require(readable(scan.get(), 5500), "pending scan was lost on inbound-session entry");
+    std::array<char, 4096> response{};
+    const auto size = recv(scan.get(), response.data(), response.size(), 0);
+    require(size > 0 && Bytes(response.data(), static_cast<std::size_t>(size)).starts_with("ok"),
+            "scan client was closed during session transition");
+}
+
+void scanResponsiveness(const std::string& executable, bool outboundDirection) {
+    Daemon daemon;
+    auto listener = listenOn(daemon.remoteIp, kTunnelPort);
+    Peer peer(openFailureSession(daemon, executable, outboundDirection, listener.get()));
+    readyFailureSession(daemon, peer, outboundDirection);
+    auto scan = connectTo(daemon.localIp, kControlPort, daemon.remoteIp);
+    require(scan.get() >= 0, "cannot open scan control client");
+    sendBytes(scan.get(), "scan passive timeout-ms=4000\n");
+    // A status response proves the scan command has had a dispatch turn.
+    const auto began = Clock::now();
+    require(daemon.control("status").find("connected=1") != Bytes::npos, "scan disconnected the session");
+    peer.send(flow::makeHeartbeatFrame(0, 71, peer.keyId, peer.key, &peer.error));
+    require(peer.receive("HeartbeatPacket", 1500).payload == heartbeatPayload(71),
+            "scan blocked heartbeat echo");
+    require(Clock::now() - began < 2500ms, "scan blocked control/session servicing");
+    require(!readable(scan.get(), 0), "scan completed before its deadline");
+    require(readable(scan.get(), 5500), "scan never returned");
+    std::array<char, 4096> response{};
+    const auto size = recv(scan.get(), response.data(), response.size(), 0);
+    require(size > 0 && Bytes(response.data(), static_cast<std::size_t>(size)).starts_with("ok"),
+            "scan failed after collection deadline");
+    require(daemon.control("status").find("ready=1") != Bytes::npos, "scan broke session readiness");
+}
+
 void hidControlSafety(const std::string& executable, bool outboundDirection) {
     Daemon daemon;
     auto listener = listenOn(daemon.remoteIp, kTunnelPort);
@@ -1489,6 +1530,10 @@ int main(int argc, char** argv) {
             inputSafety(argv[1]);
         else if (scenario == "keyboard-identity-refresh")
             keyboardIdentityAndRefresh(argv[1]);
+        else if (scenario == "scan-transition")
+            scanTransition(argv[1]);
+        else if (scenario.starts_with("scan-"))
+            scanResponsiveness(argv[1], scenario == "scan-outbound");
         else if (scenario.starts_with("hid-control-"))
             hidControlSafety(argv[1], scenario == "hid-control-outbound");
         else if (scenario.starts_with("failure-")) {

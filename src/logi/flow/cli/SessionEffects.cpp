@@ -12,7 +12,7 @@ bool SessionEffects::operator()(const session::SessionAction& action) {
     return std::visit([&](const auto& value) -> bool {
         using T = std::decay_t<decltype(value)>;
         if constexpr (std::is_same_v<T, s::SendFrame>) {
-            return writeAll(socket, value.bytes);
+            return transport.sendControlFrame(value.bytes);
         } else if constexpr (std::is_same_v<T, s::PersistPeer>) {
             return save && save(value.peer);
         } else if constexpr (std::is_same_v<T, s::ForgetPeer>) {
@@ -52,7 +52,7 @@ bool SessionEffects::operator()(const session::SessionAction& action) {
                 hid.resetDedupState();
         } else if constexpr (std::is_same_v<T, s::ClipboardPacket>) {
             if (protocol)
-                static_cast<void>(handleClipboardPacket(socket, protocol->sessionKeyId(), protocol->sessionKey(),
+                static_cast<void>(handleClipboardPacket(transport.descriptor(), protocol->sessionKeyId(), protocol->sessionKey(),
                     localHost, clipboard, value.packet.klass, value.packet.payload, out, err, "peer"));
         } else if constexpr (std::is_same_v<T, s::SessionEvent>) {
             if (protocol && lifecycle)

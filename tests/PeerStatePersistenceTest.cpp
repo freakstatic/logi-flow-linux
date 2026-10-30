@@ -1,7 +1,6 @@
 #include "logi/flow/cli/PeerState.hpp"
 
 #include <sys/resource.h>
-#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -92,8 +91,7 @@ void testAtomicPeerSnapshots() {
     require(cli::savePeerState(path.string(), state), "snapshot did not recover after write failure");
     const auto saved = cli::loadPeerState(path.string());
     require(saved.valid && saved.confirmed && saved.settingsCounter == 102, "replacement snapshot did not round trip");
-    struct stat metadata{};
-    require(stat(path.c_str(), &metadata) == 0 && (metadata.st_mode & 0777) == 0600,
+    require((fs::status(path).permissions() & fs::perms::all) == (fs::perms::owner_read | fs::perms::owner_write),
             "snapshot is not private to its owner");
 
     const auto blocked = temp.path / "blocked.conf";

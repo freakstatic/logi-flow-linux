@@ -103,6 +103,7 @@ private:
         std::uint64_t configuration = 0;
     };
     std::shared_ptr<std::mutex> hidIoMutex = std::make_shared<std::mutex>();
+    std::shared_ptr<HidppDiscoveryCache> ownerDiscoveryCache = std::make_shared<HidppDiscoveryCache>();
     std::future<OwnerProbe> ownerProbe;
     Clock::time_point nextOwnerProbe{};
 

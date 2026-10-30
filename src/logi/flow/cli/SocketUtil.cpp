@@ -11,11 +11,11 @@
 
 #include <array>
 #include <cerrno>
-#include <cstring>
 #include <iostream>
 #include <memory>
 #include <poll.h>
 #include <stdexcept>
+#include <system_error>
 #include <unordered_map>
 
 namespace logi::flow::cli {
@@ -195,8 +195,9 @@ int createUdpBind(const std::string& bindAddress, std::uint16_t port, std::ostre
                   bool warnOnly) {
     UniqueFd fd(socket(AF_INET, SOCK_DGRAM, 0));
     if (!fd) {
+        const std::error_code error(errno, std::generic_category());
         if (!warnOnly)
-            err << "socket failed for " << label << ": " << strerror(errno) << "\n";
+            err << "socket failed for " << label << ": " << error.message() << "\n";
         return -1;
     }
     int one = 1;
@@ -204,8 +205,9 @@ int createUdpBind(const std::string& bindAddress, std::uint16_t port, std::ostre
     setsockopt(fd.get(), SOL_SOCKET, SO_BROADCAST, &one, sizeof(one));
     auto addr = makeSockaddr(bindAddress, port);
     if (bind(fd.get(), reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+        const std::error_code error(errno, std::generic_category());
         if (!warnOnly)
-            err << "bind failed for " << label << " " << bindAddress << ":" << port << ": " << strerror(errno) << "\n";
+            err << "bind failed for " << label << " " << bindAddress << ":" << port << ": " << error.message() << "\n";
         return -1;
     }
     setNonblock(fd.get());
@@ -215,18 +217,21 @@ int createUdpBind(const std::string& bindAddress, std::uint16_t port, std::ostre
 int createTcpServer(const std::string& bindAddress, std::uint16_t port, std::ostream& err, const std::string& label) {
     UniqueFd fd(socket(AF_INET, SOCK_STREAM, 0));
     if (!fd) {
-        err << "socket failed for " << label << ": " << strerror(errno) << "\n";
+        const std::error_code error(errno, std::generic_category());
+        err << "socket failed for " << label << ": " << error.message() << "\n";
         return -1;
     }
     int one = 1;
     setsockopt(fd.get(), SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
     auto addr = makeSockaddr(bindAddress, port);
     if (bind(fd.get(), reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
-        err << "bind failed for " << label << " " << bindAddress << ":" << port << ": " << strerror(errno) << "\n";
+        const std::error_code error(errno, std::generic_category());
+        err << "bind failed for " << label << " " << bindAddress << ":" << port << ": " << error.message() << "\n";
         return -1;
     }
     if (listen(fd.get(), 4) < 0) {
-        err << "listen failed for " << label << ": " << strerror(errno) << "\n";
+        const std::error_code error(errno, std::generic_category());
+        err << "listen failed for " << label << ": " << error.message() << "\n";
         return -1;
     }
     setNonblock(fd.get());
@@ -279,26 +284,12 @@ bool fdWritable(int fd, int timeoutMs) {
 
 bool queueSessionFrame(int fd, const Bytes& data) {
     if (const auto it = sessionWriters.find(fd); it != sessionWriters.end())
-        return it->second->enqueue(data);
+        return it->second->queueFrame(data);
     return writeAll(fd, data);
 }
 
-bool writeAll(int fd, const Bytes& data, int timeoutMs) {
-    AsyncSessionWriter* writer = nullptr;
-    if (const auto it = sessionWriters.find(fd); it != sessionWriters.end()) {
-        writer = it->second;
-        if (writer->failed_)
-            return false;
-        if (data.size() > writer->limits_.maxQueuedBytes)
-            return writer->fail();
-        // Preserve synchronous success/failure for small control/handshake
-        // transactions when no bulk frame precedes them. Behind a partial bulk
-        // frame every message must join its FIFO instead of corrupting framing.
-        if (writer->pending() || !writer->limits_.flushOnEnqueue)
-            return writer->enqueue(data);
-    }
-    const auto failure = [&] { return writer ? writer->fail() : false; };
-
+namespace {
+bool writeSocketBytes(int fd, const Bytes& data, int timeoutMs) {
     using Clock = std::chrono::steady_clock;
     const auto deadline = Clock::now() + std::chrono::milliseconds(std::max(0, timeoutMs));
     std::size_t off = 0;
@@ -307,7 +298,7 @@ bool writeAll(int fd, const Bytes& data, int timeoutMs) {
         // Allow one immediate attempt even for a zero timeout. Every subsequent
         // send/poll/EINTR retry shares the original absolute deadline.
         if (attempted && Clock::now() >= deadline)
-            return failure();
+            return false;
         attempted = true;
         ssize_t n = send(fd, data.data() + off, data.size() - off, sendFlags);
         if (n < 0 && errno == EINTR)
@@ -315,21 +306,45 @@ bool writeAll(int fd, const Bytes& data, int timeoutMs) {
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             const auto remaining = deadline - Clock::now();
             if (remaining <= Clock::duration::zero())
-                return failure();
+                return false;
             const auto waitMs = std::chrono::ceil<std::chrono::milliseconds>(remaining).count();
             pollfd pfd{fd, POLLOUT, 0};
             const int ready = poll(&pfd, 1, static_cast<int>(waitMs));
             if (ready < 0 && errno == EINTR)
                 continue;
             if (ready <= 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) || !(pfd.revents & POLLOUT))
-                return failure();
+                return false;
             continue;
         }
         if (n <= 0)
-            return failure();
+            return false;
         off += static_cast<std::size_t>(n);
     }
     return true;
+}
+}  // namespace
+
+bool AsyncSessionWriter::sendControlFrame(const Bytes& data, int timeoutMs) {
+    if (failed_)
+        return false;
+    if (data.size() > limits_.maxQueuedBytes)
+        return fail();
+    // Never interleave a control frame into a partially transmitted bulk frame.
+    if (pending() || !limits_.flushOnEnqueue)
+        return enqueue(data);
+    return writeSocketBytes(fd_, data, timeoutMs) || fail();
+}
+
+bool AsyncSessionWriter::queueFrame(const Bytes& data) {
+    return enqueue(data);
+}
+
+bool writeAll(int fd, const Bytes& data, int timeoutMs) {
+    // Compatibility bridge for fd-based CLI/clipboard helpers. Session effects
+    // use the explicitly owned transport instead of looking it up by descriptor.
+    if (const auto it = sessionWriters.find(fd); it != sessionWriters.end())
+        return it->second->sendControlFrame(data, timeoutMs);
+    return writeSocketBytes(fd, data, timeoutMs);
 }
 
 int acceptPending(int fd, std::string* ip, std::uint16_t* port) {

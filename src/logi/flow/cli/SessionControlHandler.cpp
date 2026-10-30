@@ -1,159 +1,107 @@
-
 #include "logi/flow/cli/SessionControlHandler.hpp"
 
 #include "logi/flow/cli/CliClipboard.hpp"
 #include "logi/flow/cli/CliCommon.hpp"
-#include "logi/flow/cli/CliSettings.hpp"
-#include "logi/flow/cli/SocketUtil.hpp"
 #include "logi/flow/cli/SessionControlBridge.hpp"
 
 #include <sys/socket.h>
 
-#include <optional>
-
 namespace logi::flow::cli {
-
-namespace {
-constexpr std::int64_t kFlowSocketReadMs = 1000;
-}  // namespace
 
 void SessionControlHandler::process() {
     if (!controlEnabled)
         return;
-    controlInput.process(controlFd, [&](const std::string& request) {
-            if (protocol)
-                importControlState(*protocol, peerState, localKeyboardChannel, keyboardLinkTail, lastSettingsCounter);
-            logi::flow::cli::Args tokens = logi::flow::cli::splitWhitespace(logi::flow::cli::trim(request));
-            Bytes reply = dispatcher.handleServerControl(
-                tokens, connected, readiness.ready(), peerHostName, peerChannelKnown, peerChannel, sessionFrames,
-                sessionKeyId, [&]() {
-                    std::string directionValue = logi::flow::cli::tokenValue(tokens, "direction");
-                    std::string posValue = logi::flow::cli::tokenValue(tokens, "pos");
-                    std::string countValue = logi::flow::cli::tokenValue(tokens, "count");
-                    std::string hidIndexValue = logi::flow::cli::tokenValue(tokens, "hid-index");
-                    std::string hidTimeoutValue = logi::flow::cli::tokenValue(tokens, "hid-timeout-ms");
-                    std::uint32_t direction = 0;
-                    const bool adaptiveRetry = countValue.empty();
-                    auto posParsed =
-                        posValue.empty() ? std::optional<double>(0.55) : logi::flow::cli::parseDouble(posValue);
-                    auto countParsed =
-                        countValue.empty() ? std::optional<int>(1) : logi::flow::cli::parseInt(countValue);
-                    auto hidIndexParsed = logi::flow::cli::parseInt(hidIndexValue);
-                    auto hidTimeoutParsed = hidTimeoutValue.empty()
-                                                ? std::optional<int>(static_cast<int>(kFlowSocketReadMs))
-                                                : logi::flow::cli::parseInt(hidTimeoutValue);
-                    if (directionValue.empty() || !logi::flow::cli::parseDirectionValue(directionValue, &direction))
-                        return Bytes("error invalid direction; use 0|1|forward|reverse|left|right\n");
-                    if (!posParsed || *posParsed < 0.0 || *posParsed > 1.0)
-                        return Bytes("error invalid pos; use 0.0..1.0\n");
-                    if (!countParsed || *countParsed <= 0 || *countParsed > 10)
-                        return Bytes("error invalid count; use 1..10\n");
-                    if (!hidIndexValue.empty() && (!hidIndexParsed || *hidIndexParsed < 0))
-                        return Bytes("error invalid hid-index; run hid-list first\n");
-                    if (!hidTimeoutParsed || *hidTimeoutParsed <= 0)
-                        return Bytes("error invalid hid-timeout-ms\n");
-                    std::string message;
-                    const auto policy = parseHidSwitchPolicy(tokens, &message);
-                    if (!policy)
-                        return Bytes("error " + message + "\n");
-                    bool sent = sendInitiateFlowCommand(direction, static_cast<float>(*posParsed), *countParsed,
-                                                        adaptiveRetry, *policy, &message);
-                    out << "control " << message
-                        << "; local HID policy applied; awaiting peer SetCurrentHost confirmation\n";
-                    if (!sent)
-                        return Bytes("error " + message + "\n");
-                    return Bytes("ok switch requested direction=" + std::to_string(direction) +
-                                 " pos=" + logi::flow::cli::fmtFloat(*posParsed) +
-                                 " count=" + std::to_string(*countParsed) + "\n");
-                },
-                [&](std::string* message) {
-                    if (!connected || !peerChannelKnown || sock < 0)
-                        return false;
-                    if (protocol) {
-                        const auto result = protocol->removePeer();
-                        if (message)
-                            *message = "sent Flow removal SettingsPacket";
-                        return result && result.value();
-                    }
-                    const std::uint32_t counter = lastSettingsCounter + 1;
-                    const bool sent = logi::flow::cli::sendPeerRemoveFromFlowControlFrame(
-                        sock, sessionKeyId, sessionKey, static_cast<std::uint32_t>(localChannel), peerChannel, counter,
-                        bootstrapKeyId, bootstrapKey, keyboardLinkTail, message);
-                    if (sent)
-                        lastSettingsCounter = counter;
-                    return sent;
-                });
-            {
-                std::string replyStr(reply.begin(), reply.end());
-                if (logi::flow::cli::startsWith(replyStr, "defer:unpair")) {
-                    unpairRequested = true;
-                    readiness.remove();
-                    if (sock >= 0)
-                        shutdown(sock, SHUT_WR);
-                    connected = false;
-                    reply = Bytes("ok local peer state cleared; remote removal unconfirmed\n");
-                } else if (logi::flow::cli::startsWith(replyStr, "defer:disable") ||
-                           logi::flow::cli::startsWith(replyStr, "defer:enable") ||
-                           logi::flow::cli::startsWith(replyStr, "defer:peer-disable") ||
-                           logi::flow::cli::startsWith(replyStr, "defer:peer-enable")) {
-                    const bool enable = logi::flow::cli::startsWith(replyStr, "defer:enable") ||
-                                        logi::flow::cli::startsWith(replyStr, "defer:peer-enable");
-                    if (!connected || !peerChannelKnown)
-                        reply = Bytes("error no active Flow session with known peer\n");
-                    else if (protocol) {
-                        reply = applySessionSettings(*protocol, peerState, lastSettingsCounter, enable);
-                    } else {
-                        const auto responseCounter = static_cast<std::uint32_t>(lastSettingsCounter + 1);
-                        std::string msg;
-                        reply = logi::flow::cli::sendPeerSettingsControlFrame(
-                            sock, sessionKeyId, sessionKey, localHostName, static_cast<std::uint32_t>(localChannel),
-                            localKeyboardChannel, peerHostName, peerChannel, peerKeyboardChannel, responseCounter,
-                            enable, true, bootstrapKeyId, bootstrapKey, keyboardLinkTail, &msg);
-                        if (logi::flow::cli::startsWith(reply, "ok")) {
-                            peerState.enabled = enable;
-                            const bool persisted = saveKnownPeerState(peerState);
-                            lastSettingsCounter = responseCounter;
-                            out << "control " << (enable ? "enable" : "disable") << ": " << msg << "\n";
-                            if (!persisted)
-                                reply = Bytes("error peer Settings sent but failed to persist peer state; runtime setting applied\n");
-                        }
-                    }
-                } else if (logi::flow::cli::startsWith(replyStr, "defer:refresh-devices")) {
-                    if (protocol)
-                        importControlState(*protocol, peerState, localKeyboardChannel, keyboardLinkTail, lastSettingsCounter);
-                    if (!connected || !peerChannelKnown)
-                        reply = Bytes("error no active Flow session with known peer\n");
-                    else if (protocol) {
-                        reply = applySessionSettings(*protocol, peerState, lastSettingsCounter, std::nullopt);
-                    } else {
-                        const auto responseCounter = static_cast<std::uint32_t>(lastSettingsCounter + 1);
-                        std::string msg;
-                        reply = logi::flow::cli::sendPeerSettingsControlFrame(
-                            sock, sessionKeyId, sessionKey, localHostName, static_cast<std::uint32_t>(localChannel),
-                            localKeyboardChannel, peerHostName, peerChannel, peerKeyboardChannel, responseCounter,
-                            peerState.enabled, true, bootstrapKeyId, bootstrapKey, keyboardLinkTail, &msg);
-                        if (logi::flow::cli::startsWith(reply, "ok")) {
-                            lastSettingsCounter = responseCounter;
-                            out << "control refresh-devices: " << msg << "\n";
-                            reply = Bytes("ok devices reloaded and SettingsPacket sent\n");
-                        }
-                    }
-                } else if (replyStr == "defer:clipboard-file\n") {
-                    std::string msg;
-                    reply = logi::flow::cli::sendClipboardFileControlFrames(
-                        sock, sessionKeyId, sessionKey, localHostName, clipboardState, tokens, &msg);
-                    if (logi::flow::cli::startsWith(reply, "ok"))
-                        out << "control " << msg << "\n";
-                } else if (replyStr == "defer:clipboard\n") {
-                    std::string msg;
-                    reply = logi::flow::cli::sendClipboardControlFrames(sock, sessionKeyId, sessionKey, localHostName,
-                                                                        clipboardState, tokens, &msg);
-                    if (logi::flow::cli::startsWith(reply, "ok"))
-                        out << "control " << msg << "\n";
-                }
-            }
-            return reply;
+    controlInput.process(controlFd, [&](const std::string& request) -> ControlReply {
+        importControlState(protocol, peerState, localKeyboardChannel, keyboardLinkTail,
+                           protocol.snapshot().lastSettingsCounter);
+        const auto tokens = splitWhitespace(trim(request));
+        const auto& state = protocol.snapshot();
+        auto response = dispatcher.handleServerControl(
+            tokens, outbound ? state.active : state.connected, state.readiness.ready(), state.peerHostName,
+            state.peerChannelKnown, state.peerChannel, static_cast<int>(state.frames), protocol.sessionKeyId(),
+            [&](const ControlSwitchRequest& command) { return switchHost(command); },
+            [&](std::string* message) {
+                if (!state.connected || !state.peerChannelKnown || socket < 0)
+                    return false;
+                const auto removed = protocol.removePeer();
+                if (message)
+                    *message = "sent Flow removal SettingsPacket";
+                return removed && removed.value();
+            });
+        if (auto* pending = std::get_if<PendingControlReply>(&response))
+            return std::move(*pending);
+        if (auto* immediate = std::get_if<Bytes>(&response))
+            return std::move(*immediate);
+        return apply(std::get<ControlAction>(response), tokens);
     });
+}
+
+Bytes SessionControlHandler::switchHost(const ControlSwitchRequest& request) {
+    if (outbound && (socket < 0 || protocol.sessionKeyId().empty() || protocol.sessionKey().empty()))
+        return "error no active Flow session\n";
+    switchPolicy = request.hid;
+    const bool queued = outbound && !protocol.snapshot().readiness.ownerHandshakeObserved();
+    const auto sent = protocol.requestSwitch({
+        .direction = request.direction,
+        .position = static_cast<float>(request.position),
+        .count = request.count,
+        .adaptiveRetry = request.adaptiveRetry,
+        .notBefore = std::nullopt,
+    }, session::SessionTime::now());
+    if (!sent || !sent.value())
+        return "error failed to send InitiateFlowPacket\n";
+    if (outbound)
+        return queued ? "ok switch queued; waiting for peer owner/heartbeat\n" : "ok switch requested\n";
+    out << "control sent InitiateFlowPacket; local HID policy applied; awaiting peer SetCurrentHost confirmation\n";
+    return "ok switch requested direction=" + std::to_string(request.direction) +
+           " pos=" + fmtFloat(request.position) + " count=" + std::to_string(request.count) + "\n";
+}
+
+Bytes SessionControlHandler::apply(ControlAction action, const Args& tokens) {
+    const auto& state = protocol.snapshot();
+    switch (action) {
+    case ControlAction::Unpair:
+        unpairRequested = true;
+        if (socket >= 0)
+            shutdown(socket, SHUT_WR);
+        // Dispatcher already cleared persisted state. Do not re-import a stale snapshot.
+        importControlState(protocol, peerState, localKeyboardChannel, keyboardLinkTail, state.lastSettingsCounter);
+        protocol.close();
+        return "ok local peer state cleared; remote removal unconfirmed\n";
+    case ControlAction::EnablePeer:
+    case ControlAction::DisablePeer:
+    case ControlAction::RefreshDevices: {
+        const bool refresh = action == ControlAction::RefreshDevices;
+        if (refresh)
+            importControlState(protocol, peerState, localKeyboardChannel, keyboardLinkTail, state.lastSettingsCounter);
+        if (!state.connected || !state.peerChannelKnown || (outbound &&
+            (socket < 0 || protocol.sessionKeyId().empty() || protocol.sessionKey().empty()))) {
+            return outbound ? "error no active outbound Flow session with known peer\n"
+                            : "error no active Flow session with known peer\n";
+        }
+        const auto counterText = tokenValue(tokens, "counter");
+        const auto explicitCounter = outbound && !counterText.empty() ? parseInt(counterText) : std::nullopt;
+        if (!refresh && outbound && !explicitCounter && state.lastSettingsCounter == 0)
+            return "error outbound settings counter unknown; pass counter=N\n";
+        auto counter = state.lastSettingsCounter;
+        return applySessionSettings(protocol, peerState, counter,
+            refresh ? std::nullopt : std::optional(action == ControlAction::EnablePeer),
+            explicitCounter ? std::optional(static_cast<std::uint32_t>(*explicitCounter)) : std::nullopt);
+    }
+    case ControlAction::AdvertiseClipboardFiles:
+    case ControlAction::AdvertiseClipboardText: {
+        std::string message;
+        auto reply = action == ControlAction::AdvertiseClipboardFiles
+            ? sendClipboardFileControlFrames(socket, protocol.sessionKeyId(), protocol.sessionKey(), localHostName,
+                                              clipboardState, tokens, &message)
+            : sendClipboardControlFrames(socket, protocol.sessionKeyId(), protocol.sessionKey(), localHostName,
+                                          clipboardState, tokens, &message);
+        if (reply.starts_with("ok"))
+            out << "control " << message << '\n';
+        return reply;
+    }
+    }
+    return "error unsupported session action\n";
 }
 
 }  // namespace logi::flow::cli

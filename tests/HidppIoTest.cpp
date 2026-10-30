@@ -27,6 +27,24 @@ std::array<cli::UniqueFd, 2> sockets() {
 
 int main() {
     try {
+        for (const std::size_t length : {0u, 1u, 3u, 16u, 32u}) {
+            Bytes params(length, '\0');
+            for (std::size_t i = 1; i < params.size(); ++i)
+                params[i] = static_cast<char>(0x80u + i);
+            auto pair = sockets();
+            auto device = std::async(std::launch::async, [&] {
+                require(cli::fdReadable(pair[1].get(), 1000), "binary fixture command not sent");
+                std::array<char, 20> report{};
+                require(read(pair[1].get(), report.data(), report.size()) == 20, "binary fixture report length changed");
+                require(Bytes(report.data(), 4) == Bytes("\x11\xff\x09\x18", 4), "binary fixture header changed");
+                for (std::size_t i = 4; i < report.size(); ++i)
+                    require(report[i] == (i - 4 < params.size() ? params[i - 4] : '\0'),
+                            "binary payload was not copied/truncated/padded exactly");
+            });
+            const auto result = cli::exchangeHidpp(pair[0].get(), 255, 9, 0x10, params, 10);
+            device.get();
+            require(result.status == cli::HidppIoStatus::NoReply, "binary fixture implied a device acknowledgement");
+        }
         for (const auto& response : {Bytes("\x11\xff\x09\x18", 4), Bytes("\x11\xff\xff\x09\x18\x01", 6)}) {
             auto pair = sockets();
             auto device = std::async(std::launch::async, [&] {

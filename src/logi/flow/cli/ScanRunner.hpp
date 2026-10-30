@@ -4,20 +4,21 @@
 #include "logi/flow/cli/AdvertisingState.hpp"
 #include "logi/flow/cli/CliTypes.hpp"
 #include "logi/flow/cli/CliPeers.hpp"   // Peer
+#include "logi/flow/cli/ControlReply.hpp"
+#include "logi/flow/cli/SocketUtil.hpp"
+#include "logi/flow/lib/protocol/FlowProtocol.hpp"
 
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
 
 namespace logi::flow::cli {
 
-// Daemon-side UDP peer scan for the control "scan" sub-command.
-// Optionally broadcasts InitiateDiscovery, then drains the UDP port
-// for up to `scanMs`, decrypts each datagram, skips self addresses,
-// and collects unique peers.
+// Deadline-driven control scans. DiscoveryProcessor remains the sole UDP reader;
+// scans observe its decoded datagrams without waiting or competing for the fd.
 struct ScanRunner {
     // --- socket + crypto + state refs ---
-    int udpFd;
     const Bytes& bootstrapKeyId;
     const Bytes& bootstrapKey;
     std::string& error;
@@ -32,10 +33,17 @@ struct ScanRunner {
     const std::string& broadcastAddress;
     const std::string& peerAddress;
 
-    // Run a scan for `scanMs` milliseconds.  When `active` is true,
-    // broadcasts 3 InitiateDiscovery packets first to seed the
-    // network.  Returns the deduplicated list of peers seen.
-    std::vector<logi::flow::cli::Peer> scan(int scanMs, bool active);
+    PendingControlReply begin(int scanMs, bool active, bool debug, Clock::time_point now = Clock::now());
+    void observe(const UdpDatagram& datagram, std::uint16_t port, const lib::DiscoveryObservation& observation,
+                 Clock::time_point now = Clock::now());
+
+    struct Scan {
+        Clock::time_point deadline;
+        std::set<std::string> seen;
+        std::vector<Peer> peers;
+    };
+    // Requests own their results. Disconnected clients release the scan naturally.
+    std::vector<std::weak_ptr<Scan>> scans{};
 };
 
 }  // namespace logi::flow::cli

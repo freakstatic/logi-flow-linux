@@ -4,13 +4,16 @@
 #include "logi/flow/cli/CliClipboard.hpp"
 #include "logi/flow/cli/CliOptionParser.hpp"
 #include "logi/flow/cli/CliSetup.hpp"
+#include "logi/flow/cli/CliUsage.hpp"
 #include "logi/flow/cli/AdvertisingState.hpp"
 #include "logi/flow/cli/ControlDispatcher.hpp"
 #include "logi/flow/cli/DeviceIdentity.hpp"
 #include "logi/flow/cli/PeerState.hpp"
 #include "logi/flow/cli/PeerFlowState.hpp"
 #include "logi/flow/cli/PreSessionControlHandler.hpp"
+#include "logi/flow/cli/SessionControlHandler.hpp"
 #include "logi/flow/cli/SessionReadiness.hpp"
+#include "logi/flow/cli/ScanRunner.hpp"
 #include "logi/flow/cli/SetupDeviceSelection.hpp"
 #include "logi/flow/cli/UdpSender.hpp"
 #include "logi/flow/lib/PlaintextPacket.hpp"
@@ -37,7 +40,7 @@ std::vector<HidRawDeviceInfo> enumerateHidrawDevices() {
     return {};
 }
 
-std::optional<int> inferFlowChannelFromHidDevice(const std::string&, int, std::ostream*, std::string*) {
+std::optional<int> inferFlowChannelFromHidDevice(const std::string&, int, std::ostream*, std::string*, HidppDiscoveryCache*) {
     return std::nullopt;
 }
 
@@ -54,11 +57,14 @@ void require(bool condition, const std::string& message) {
 
 void testFiniteNumericInput() {
     for (const auto& invalid : {std::string("nan"), std::string("inf"), std::string("-infinity"),
-                                std::string("0.5\0junk", 8), std::string(" "), std::string("1e9999")}) {
+                                std::string("0.5\0junk", 8), std::string(" "), std::string("1e9999"),
+                                std::string("1e-9999"), std::string("0.5 ")}) {
         require(!cli::parseDouble(invalid), "invalid numeric input accepted: " + invalid);
     }
     require(cli::parseDouble("0.5") == 0.5 && cli::parseDouble("-1") == -1.0,
             "valid numeric input changed");
+    require(cli::parseDouble("\t+0.5") == 0.5 && cli::parseDouble(" +0x1.8p+1") == 3.0,
+            "established leading-whitespace/sign/hex float grammar changed");
     in_addr address{};
     require(!cli::parseIp(std::string("127.0.0.1\0junk", 14), &address), "embedded-NUL IPv4 accepted");
     cli::PeerFlowState state;
@@ -69,6 +75,16 @@ void testFiniteNumericInput() {
     }
     cli::notePeerInitiateFlow(cli::hexToBytes("000000003f800000"), "test", &state, output);
     require(state.seen && state.seq == 1 && state.position == 1.0F, "valid peer position rejected");
+}
+
+void testJsonEscaping() {
+    require(cli::jsonEscape(std::string("\0\x01\x1f", 3)) == "\\u0000\\u0001\\u001f",
+            "JSON control bytes lost zero padding or lowercase hex");
+    require(cli::jsonEscape("\"\\\b\f\n\r\t") == "\\\"\\\\\\b\\f\\n\\r\\t",
+            "JSON short escape spelling changed");
+    const std::string nonAscii("\x7f\x80\xff", 3);
+    require(cli::jsonEscape(nonAscii) == nonAscii, "JSON escaping changed non-control bytes");
+    require(cli::jq("value") == "\"value\"", "JSON quoting changed");
 }
 
 std::array<cli::UniqueFd, 2> socketPair() {
@@ -105,6 +121,68 @@ cli::Bytes clipboardPayload(const cli::Bytes& wire, const cli::Bytes& key, const
     require(flow::parseGlobalDataPayload(packet.payload(), &innerClass, &payload), "clipboard envelope parse failed");
     require(innerClass == expectedClass, "clipboard frame inner class mismatch");
     return payload;
+}
+
+void testDeferredControlAndScans() {
+    using namespace std::chrono_literals;
+    const auto now = cli::Clock::now();
+    cli::ControlInput input;
+    int dispatches = 0;
+    auto delayed = socketPair();
+    auto status = socketPair();
+    require(input.addClient(std::move(delayed[0]), now) && input.addClient(std::move(status[0]), now),
+            "could not add deferred clients");
+    require(cli::writeAll(delayed[1].get(), "scan\n") && cli::writeAll(status[1].get(), "status\n"),
+            "could not write deferred commands");
+    auto dispatch = [&](const std::string& request) -> cli::ControlReply {
+        ++dispatches;
+        if (request == "status")
+            return cli::Bytes("ok status\n");
+        return cli::PendingControlReply{now + 32s, [now](cli::Clock::time_point time) -> std::optional<cli::Bytes> {
+            return time < now + 30s ? std::nullopt : std::optional<cli::Bytes>("ok scan\n");
+        }};
+    };
+    input.process(-1, dispatch, now);
+    require(input.hasPendingReplies() && readAvailable(delayed[1].get()).empty() &&
+                readAvailable(status[1].get()) == "ok status\n", "pending scan blocked status");
+    input.process(-1, dispatch, now + 29s);
+    require(readAvailable(delayed[1].get()).empty(), "scan completed early");
+    input.process(-1, dispatch, now + 30s);
+    require(!input.hasPendingReplies() && readAvailable(delayed[1].get()) == "ok scan\n" && dispatches == 2,
+            "long scan timed out or dispatched more than once");
+    auto expired = socketPair();
+    require(input.addClient(std::move(expired[0]), now), "could not add expiry client");
+    require(cli::writeAll(expired[1].get(), "scan\n"), "could not write expiry command");
+    input.process(-1, dispatch, now);
+    input.process(-1, dispatch, now + 32s);
+    require(!input.hasPendingReplies() && readAvailable(expired[1].get()).starts_with("error control operation"),
+            "deferred operation did not expire");
+
+    const cli::Bytes keyId, key;
+    std::string error;
+    const std::set<std::string> localIps{"127.0.0.1"};
+    cli::AdvertisingState advertising;
+    int channel = 0;
+    const std::string broadcast, peer;
+    cli::ScanRunner scanner{keyId, key, error, localIps, advertising, now, channel, broadcast, peer};
+    auto scan = scanner.begin(1000, false, true, now);
+    auto shorter = scanner.begin(100, false, false, now);
+    const logi::flow::lib::DiscoveryObservation observation{
+        .keyId = "synthetic", .packetClass = "BeaconPacket", .hostName = "fixture", .flowChannel = 1};
+    cli::UdpDatagram datagram{.data = "fixture", .senderAddress = "192.0.2.1", .senderPort = 59870};
+    scanner.observe(datagram, 59871, observation, now); // Directed discovery is not a scan result.
+    require(shorter.poll(now + 100ms) == cli::peersControlReply({}, false), "directed discovery leaked into scan");
+    scanner.observe(datagram, 59870, observation, now + 101ms);
+    scanner.observe(datagram, 59870, observation, now + 101ms);
+    require(!scan.poll(now + 999ms), "scan deadline was ignored");
+    const auto result = scan.poll(now + 1000ms);
+    require(result && result->find("fixture") != std::string::npos && result->starts_with("ok peers=1\n"),
+            "scan lost or duplicated observations");
+    require(shorter.poll(now + 1000ms) == cli::peersControlReply({}, false), "expired scan kept collecting");
+    scan.poll = {};
+    shorter.poll = {};
+    scanner.begin(100, false, false, now); // Dropped reply must not keep its results alive.
+    require(scanner.scans.size() == 1 && scanner.scans.front().expired(), "runner owns abandoned scan results");
 }
 
 void testNonblockingControlInput() {
@@ -346,6 +424,21 @@ cli::HidRawDeviceInfo hidDevice(std::string path, std::string name, bool logitec
 }
 
 void testOptionParsing() {
+    std::string switchError;
+    const auto automatic = cli::parseControlSwitchRequest({"switch", "direction=forward"}, &switchError);
+    require(automatic && automatic->direction == 1 && automatic->position == 0.55 && automatic->count == 1 &&
+                automatic->adaptiveRetry && automatic->hid.enabled, "switch defaults changed");
+    const auto explicitSwitch = cli::parseControlSwitchRequest(
+        {"switch", "direction=reverse", "pos=1", "count=10", "no-hid", "hid-index=0", "hid-timeout-ms=60000"},
+        &switchError);
+    require(explicitSwitch && !explicitSwitch->adaptiveRetry && explicitSwitch->count == 10 &&
+                explicitSwitch->position == 1 && !explicitSwitch->hid.enabled && explicitSwitch->hid.index == 0 &&
+                explicitSwitch->hid.timeoutMs == 60000, "typed switch options changed");
+    for (const auto* invalid : {"pos=nan", "pos=-0.1", "pos=1.1", "count=0", "count=11", "hid-index=-1",
+                               "hid-timeout-ms=0", "hid-timeout-ms=60001"}) {
+        require(!cli::parseControlSwitchRequest({"switch", "direction=1", invalid}, &switchError),
+                "invalid switch option accepted");
+    }
     cli::SetupOptions setup;
     std::string error;
     require(cli::parseSetupOptions({"--mouse=0", "--keyboard", "2", "--channel", "7", "--dry-run"}, &setup,
@@ -737,7 +830,7 @@ void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
 
     for (const auto& tokens : {cli::Args{"advertise", "seconds=1e308"}, cli::Args{"scan", "seconds=1e308"},
                                cli::Args{"advertise", "seconds=nan"}, cli::Args{"scan", "seconds=inf"}}) {
-        require(dispatcher.handleServerControl(tokens, false, false, {}, false, 0, 0, {}, {}, {}).starts_with("error"),
+        require(std::get<cli::Bytes>(dispatcher.handleServerControl(tokens, false, false, {}, false, 0, 0, {}, {}, {})).starts_with("error"),
                 "invalid control duration accepted");
     }
 
@@ -749,58 +842,54 @@ void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
         file << "test file contents";
     }
     auto flowSockets = socketPair();
-    bool outboundActive = true;
     bool outboundUnpair = false;
     int outboundSocket = flowSockets[0].get();
-    cli::Bytes sessionKeyId(32, 'i');
-    cli::Bytes sessionKey(32, 'k');
-    cli::SessionReadiness readiness(cli::SessionReadiness::Mode::OutboundSaved);
-    bool pendingInitiateFlow = false;
     cli::HidSwitchPolicy pendingHidPolicy;
-    int sessionFrames = 0;
-    std::string peerHostName = peer.peerHostName;
-    bool peerChannelKnown = true;
-    std::uint32_t peerChannel = peer.peerChannel;
-    std::uint32_t peerKeyboardChannel = 2;
-    std::uint32_t settingsCounter = 1;
-    std::optional<cli::OutboundSessionState::PendingSwitchRequest> pendingSwitch;
     const std::uint32_t keyboardChannel = 0;
     const cli::Bytes keyboardTail;
-    const std::int64_t retryMs = 100;
-    std::ostringstream errors;
-    cli::PreSessionControlHandler handler{
+    namespace session = logi::flow::session;
+    namespace wire = logi::flow::lib;
+    session::SessionConfig sessionConfig;
+    sessionConfig.mode = session::SessionMode::SavedReconnect;
+    sessionConfig.localHostName = localHostName;
+    sessionConfig.identity = wire::legacyIdentitySnapshot();
+    sessionConfig.bootstrapId = cli::Bytes(32, 'i');
+    sessionConfig.bootstrapKey = cli::Bytes(32, 'k');
+    sessionConfig.peer = peer;
+    std::vector<cli::Bytes> sent;
+    session::FlowSession protocol(sessionConfig, [&](const session::SessionAction& action) {
+        if (const auto* frame = std::get_if<session::SendFrame>(&action))
+            sent.push_back(frame->bytes);
+        return true;
+    });
+    const auto started = protocol.start(session::SessionTime::now());
+    require(started && started.value() && !sent.empty(), "control test session did not start");
+    wire::Frame hello;
+    cli::Bytes plaintext;
+    require(wire::parseMarconiFrame(sent.front(), &hello) &&
+                wire::decryptAesGcm(hello, sessionConfig.bootstrapKey, &plaintext), "cannot decode control test hello");
+    const auto server = wire::makePeerServerHelloMaterial(wire::parsePlaintextFarsPacket(plaintext).body, peer.peerHostName);
+    const auto received = protocol.receive(wire::makeServerHelloFrame(server.serverHelloBody, sessionConfig.bootstrapId,
+        sessionConfig.bootstrapKey), session::SessionTime::now());
+    require(received && received.value(), "control test session did not establish keys");
+    const auto& sessionKey = protocol.sessionKey();
+    cli::ControlInput controlInput;
+    cli::SessionControlHandler handler{
         .controlFd = -1,
         .controlEnabled = flowServiceEnabled,
-        .outSessionActive = outboundActive,
-        .outUnpairRequested = outboundUnpair,
-        .outSessionSockFd = outboundSocket,
-        .outSessionKeyId = sessionKeyId,
-        .outSessionKey = sessionKey,
-        .readiness = readiness,
-        .outPendingInitiateFlow = pendingInitiateFlow,
-        .outPendingHidPolicy = pendingHidPolicy,
-        .outSessionFrames = sessionFrames,
-        .outPeerHostName = peerHostName,
-        .outPeerChannelKnown = peerChannelKnown,
-        .outPeerChannelSt = peerChannel,
-        .outPeerKeyboardChannel = peerKeyboardChannel,
-        .outLastSettingsCounterSt = settingsCounter,
-        .outPendingSwitchRequest = pendingSwitch,
-        .peerState = peer,
+        .controlInput = controlInput,
         .dispatcher = dispatcher,
-        .localChannel = localChannel,
+        .protocol = protocol,
+        .socket = outboundSocket,
+        .outbound = true,
+        .unpairRequested = outboundUnpair,
+        .switchPolicy = pendingHidPolicy,
+        .peerState = peer,
         .localKeyboardChannel = keyboardChannel,
         .keyboardLinkTail = keyboardTail,
         .localHostName = localHostName,
-        .bootstrapKeyId = bootstrapKeyId,
-        .bootstrapKey = bootstrapKey,
-        .initiateFlowRetryMs = retryMs,
         .clipboardState = clipboardState,
         .out = output,
-        .err = errors,
-        .saveKnownPeerState = {},
-        .optimisticSwitchToPeerSlot = {},
-        .controlInput = {},
     };
     auto fileControl = socketPair();
     require(handler.controlInput.addClient(std::move(fileControl[0])), "failed to add outbound control client");
@@ -834,8 +923,8 @@ void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
     require(!readAvailable(flowSockets[1].get()).empty(), "outbound text control sent no Flow frame");
 
     bool removalSent = false;
-    const cli::Bytes reply = dispatcher.handleServerControl(
-        {"unpair"}, true, true, peer.peerHostName, true, peer.peerChannel, 3, {}, [] { return cli::Bytes{}; },
+    const auto response = dispatcher.handleServerControl(
+        {"unpair"}, true, true, peer.peerHostName, true, peer.peerChannel, 3, {}, {},
         [&](std::string* message) {
             removalSent = true;
             if (message)
@@ -844,7 +933,8 @@ void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
         });
 
     require(removalSent, "active unpair did not invoke the removal sender");
-    require(reply == "defer:unpair\n", "active unpair did not defer session teardown");
+    require(std::get<cli::ControlAction>(response) == cli::ControlAction::Unpair,
+            "active unpair did not request session teardown");
     require(!peer.valid, "unpair retained the active peer state");
     require(!savedPeerPresenceEnabled && !savedPeerReconnectEnabled && !reconnectEnabled,
             "unpair left saved-peer discovery/reconnect enabled");
@@ -868,12 +958,14 @@ void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
 int main() {
     try {
         testFiniteNumericInput();
+        testJsonEscaping();
         testOptionParsing();
         testSessionReadinessTransitions();
         testSetupDeviceSelectionAndIdentity();
         testSetupWorkflowWithoutHardware();
         testControlProtocolHelpers();
         testNonblockingControlInput();
+        testDeferredControlAndScans();
         testClipboardAdvertisementCommitAndRequests();
         testControlUnpairCancelsReconnectAndRemovesPeerSnapshots();
     } catch (const std::exception& exception) {

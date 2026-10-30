@@ -259,11 +259,10 @@ void logSettingsPacket(const std::string& localHostName, std::uint32_t localChan
                        const std::string& peerHostName, std::uint32_t peerChannel, std::uint32_t peerKeyboardChannel,
                        std::uint32_t settingsCounter, bool peerEnabled, bool localEnabled) {
     logi::log::info(
-        "flowproto SettingsPacket localHost=%s localChannel=%u localKeyboardChannel=%u "
-        "peerHost=%s peerChannel=%u peerKeyboardChannel=%u counter=%u localEnabled=%u peerEnabled=%u",
-        localHostName.c_str(), static_cast<unsigned>(localChannel), static_cast<unsigned>(localKeyboardChannel),
-        peerHostName.c_str(), static_cast<unsigned>(peerChannel), static_cast<unsigned>(peerKeyboardChannel),
-        static_cast<unsigned>(settingsCounter), localEnabled ? 1u : 0u, peerEnabled ? 1u : 0u);
+        "flowproto SettingsPacket localHost=", localHostName, " localChannel=", localChannel,
+        " localKeyboardChannel=", localKeyboardChannel, " peerHost=", peerHostName, " peerChannel=", peerChannel,
+        " peerKeyboardChannel=", peerKeyboardChannel, " counter=", settingsCounter,
+        " localEnabled=", localEnabled ? 1u : 0u, " peerEnabled=", peerEnabled ? 1u : 0u);
 }
 
 }  // namespace

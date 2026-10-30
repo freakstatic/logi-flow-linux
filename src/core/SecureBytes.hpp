@@ -16,9 +16,9 @@
 #include <openssl/crypto.h>
 
 #include <cstddef>
-#include <cstring>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace logi::core {
 

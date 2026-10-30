@@ -15,8 +15,6 @@
 #include <bit>
 #include <charconv>
 #include <cmath>
-#include <cstdio>
-#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -522,7 +520,7 @@ Bytes makeDeviceConnectBody(const char* packetClass, const std::string& hostName
 
 Bytes deviceConnectBodyWithIdentity(const ProtocolIdentity& identity, const char* packetClass,
                                      const std::string& hostName, std::uint32_t channel) {
-    logi::log::info("flowproto %s host=%s channel=%u", packetClass, hostName.c_str(), static_cast<unsigned>(channel));
+    logi::log::info("flowproto ", packetClass, " host=", hostName, " channel=", channel);
     tutil::NetworkBuffer payload(identity.device.size() + sizeof(tutil::ui32) + tutil::Serializer::Size(hostName));
     payload.Write(identity.device.data(), identity.device.size());
     payload << static_cast<tutil::ui32>(channel) << hostName;
@@ -575,7 +573,7 @@ Bytes makeInitiateFlowBody(std::uint32_t direction, float normalizedPosition) {
 }
 
 Bytes makeSetCurrentHostBody(std::uint32_t channel) {
-    logi::log::info("flowproto SetCurrentHostPacket hostIndex=%u", static_cast<unsigned>(channel));
+    logi::log::info("flowproto SetCurrentHostPacket hostIndex=", channel);
     tutil::NetworkBuffer payload(sizeof(tutil::ui32));
     payload << static_cast<tutil::ui32>(channel);
     return makeFarsPacket("SetCurrentHostPacket", 1, bytesFromBuffer(payload));

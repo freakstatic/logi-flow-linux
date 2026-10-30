@@ -6,6 +6,7 @@
 #include "logi/flow/cli/OutboundQueue.hpp"
 #include "logi/flow/cli/PeerMatcher.hpp"
 #include "logi/flow/cli/UdpSender.hpp"
+#include "logi/flow/cli/SocketUtil.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -52,6 +53,7 @@ struct DiscoveryProcessor {
     std::function<bool(const std::string&, const std::optional<std::uint32_t>&, const std::string&)>
         shouldAnswerInitiateDiscovery;
     std::function<bool(const std::string&, const std::optional<std::uint32_t>&, const std::string&)> shouldAnswerBeacon;
+    std::function<void(const UdpDatagram&, std::uint16_t, const lib::DiscoveryObservation&)> observed{};
 
     // Main entry point.  Drains both UDP ports, decrypts each
     // datagram, classifies, and dispatches the appropriate response.

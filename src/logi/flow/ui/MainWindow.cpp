@@ -1,8 +1,9 @@
 #include "logi/flow/ui/MainWindow.hpp"
 
-#include "logi/flow/ClipboardLimits.hpp"
-#include "logi/flow/ui/ClipboardUtils.hpp"
+#include "logi/flow/ui/ClipboardController.hpp"
+#include "logi/flow/ui/QtClipboardAccess.hpp"
 #include "logi/flow/ui/DaemonManager.hpp"
+#include "logi/flow/ui/DaemonControlClient.hpp"
 #include "logi/flow/ui/EdgeDetector.hpp"
 #include "logi/flow/ui/StatusLine.hpp"
 
@@ -13,9 +14,6 @@
 #include <QCursor>
 #include <QDateTime>
 #include <QDesktopServices>
-#include <QDir>
-#include <QFile>
-#include <QFileInfo>
 #include <QFrame>
 #include <QGridLayout>
 #include <QGuiApplication>
@@ -23,22 +21,17 @@
 #include <QHostInfo>
 #include <QLabel>
 #include <QMenu>
-#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
 #include <QScreen>
-#include <QSaveFile>
-#include <QSet>
 #include <QSettings>
 #include <QStringList>
 #include <QSizePolicy>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QStyle>
-#include <QTcpSocket>
 #include <QTextEdit>
-#include <QTemporaryDir>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -47,16 +40,15 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstring>
 #include <functional>
 #include <limits>
+#include <utility>
 
 namespace logi::flow::ui {
 
 namespace {
 
 constexpr const char* kPeerPlacementSettingKey = "flow/peerPlacement";
-constexpr int kMaxControlResponseBytes = 2 * 1024 * 1024;
 
 class DraggableHostCard : public QFrame {
 public:
@@ -217,9 +209,21 @@ QString localHostDisplayName() {
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent),
       m_daemonManager(new DaemonManager(this)),
+      m_controlClient(new DaemonControlClient(this)),
       m_pollTimer(new QTimer(this)),
       m_edgeDetector(new EdgeDetector(this)) {
     setupUi();
+    m_clipboardController = new ClipboardController({
+        .send = [this](const QString& command, ClipboardController::Completion complete) {
+            m_controlClient->send(command, static_cast<quint16>(m_daemonManager->controlPort()), 10000,
+                [complete = std::move(complete)](DaemonControlReply reply) {
+                    complete(reply.transportSucceeded, reply.text);
+                });
+        },
+        .clipboard = qtClipboardAccess(),
+    }, this);
+    connect(m_clipboardController, &ClipboardController::logMessage, m_logView, &QTextEdit::append);
+    connect(m_clipboardController, &ClipboardController::statusMessage, m_clipboardLabel, &QLabel::setText);
     loadPeerPlacementPreference();
     // The edge-device choice is session-only.
     m_edgeDetector->setPreferredDevice(QString());
@@ -230,7 +234,8 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_edgeDetector, &EdgeDetector::edgeTriggered, this, &MainWindow::onEdgeTriggered);
     connect(m_edgeDetector, &EdgeDetector::errorOccurred, this, &MainWindow::onEdgeDetectorError);
     connect(m_edgeDetector, &EdgeDetector::statusMessage, this, &MainWindow::onEdgeDetectorStatus);
-    connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, &MainWindow::onClipboardChanged);
+    connect(QGuiApplication::clipboard(), &QClipboard::dataChanged,
+            m_clipboardController, &ClipboardController::localChanged);
 
     connect(m_daemonManager, &DaemonManager::daemonReachable, this, &MainWindow::onDaemonReachable);
     connect(m_daemonManager, &DaemonManager::daemonStarted, this, &MainWindow::onDaemonStarted);
@@ -266,10 +271,6 @@ MainWindow::~MainWindow() {
     if (m_edgeDetector)
         m_edgeDetector->stop();
     m_pollTimer->stop();
-    // Only pinned sources survive exit; stale unreferenced sets are removed.
-    pruneReceivedClipboardDirectories();
-    for (auto& directory : m_receivedClipboardDirs)
-        directory->setAutoRemove(false);
 }
 
 void MainWindow::setupUi() {
@@ -620,61 +621,28 @@ void MainWindow::setupUi() {
     statusBar()->showMessage(tr("Polling daemon on 127.0.0.1:59900..."));
 }
 
-void MainWindow::sendControlCommand(const QString& command, quint64 uploadToken, const QList<QUrl>& uploadUrls) {
+void MainWindow::sendControlCommand(const QString& command) {
     // Avoid competing status requests while a device update is applied.
     const bool isDeviceCommand = command.trimmed().startsWith("device");
     if (isDeviceCommand && m_pollTimer)
         m_pollTimer->stop();
 
-    auto* sock = new QTcpSocket(this);
-    auto responseBuffer = std::make_shared<QByteArray>();
-    sock->setProperty("command", command);
-    const bool isRemoteClipboard = command.startsWith("clipboard pull") || command.startsWith("clipboard ack");
-    auto request = std::make_shared<ClipboardControlRequest>(isRemoteClipboard, m_clipboardState.generation(), uploadToken);
-    if (uploadToken != 0)
-        m_clipboardUploadInFlight = true;
-    // Until a later successful upload replaces it, even an uncertain/failed
-    // response may have advertised these source paths to the daemon.
-    m_advertisedClipboardUrls.append(uploadUrls);
-
-    const auto complete = [this, sock, responseBuffer, isDeviceCommand, isRemoteClipboard,
-                           request, uploadToken, uploadUrls](bool transportSuccess) {
-        const QString cmd = sock->property("command").toString();
+    const bool isStatus = command.trimmed().startsWith("status");
+    const int timeoutMs = isStatus ? 3000 : 10000;
+    m_controlClient->send(command, static_cast<quint16>(m_daemonManager->controlPort()), timeoutMs,
+        [this, isDeviceCommand](DaemonControlReply reply) {
+        const auto& cmd = reply.command;
         const bool isStatus = cmd.trimmed().startsWith("status");
-        const QString response = QString::fromUtf8(*responseBuffer).trimmed();
-        const bool valid = transportSuccess && !sock->property("responseOverflow").toBool() && !response.isEmpty();
-        const auto result = request->complete(m_clipboardState, valid, response);
-        using Result = ClipboardControlRequest::Result;
-        if (result == Result::AlreadyCompleted)
-            return;
+        const auto& response = reply.text;
+        const bool valid = reply.transportSucceeded;
         if (isStatus)
             m_statusPollInFlight = false;
-        if (uploadToken != 0) {
-            m_clipboardUploadInFlight = false;
-            const bool success = result == Result::UploadAccepted;
-            if (success)
-                m_advertisedClipboardUrls = uploadUrls;
-            m_logView->append(success ? tr("Clipboard upload accepted") : tr("Clipboard upload failed; retry is allowed"));
-            pruneReceivedClipboardDirectories();
-            if (m_clipboardUploadQueued) {
-                m_clipboardUploadQueued = false;
-                QTimer::singleShot(0, this, &MainWindow::onClipboardChanged);
-            }
-        } else if (isRemoteClipboard) {
-            // A local change, replacement peer, or newer request invalidates all
-            // late replies and errors from this socket.
-            if (result == Result::Response)
-                handleControlResponse(cmd, response);
-            else if (result == Result::Failure)
-                resetRemoteClipboardTransfer();
-        } else if (valid) {
+        if (valid) {
             handleControlResponse(cmd, response);
         }
         if (!valid && isStatus) {
             m_daemonConnected = false;
-            m_clipboardState.resetConnection();
-            resetRemoteClipboardTransfer();
-            m_pendingStatusClipboardId.clear();
+            m_clipboardController->connectionLost();
             m_statusLabel->setText(tr("Daemon offline"));
             statusBar()->showMessage(tr("Daemon disconnected"));
             updateDaemonStatusDisplay();
@@ -684,56 +652,13 @@ void MainWindow::sendControlCommand(const QString& command, quint64 uploadToken,
                                                          : tr("Daemon control request failed"));
         if (isDeviceCommand && m_pollTimer && !m_pollTimer->isActive())
             m_pollTimer->start();
-        sock->abort();
-        sock->deleteLater();
-    };
-
-    connect(sock, &QTcpSocket::connected, this, [sock]() {
-        const QString cmd = sock->property("command").toString();
-        sock->write(cmd.toUtf8());
-        sock->flush();
     });
-
-    connect(sock, &QTcpSocket::readyRead, this, [sock, responseBuffer, complete]() {
-        const QByteArray incoming = sock->readAll();
-        if (incoming.size() > kMaxControlResponseBytes - responseBuffer->size()) {
-            sock->setProperty("responseOverflow", true);
-            complete(false);
-            return;
-        }
-        responseBuffer->append(incoming);
-    });
-
-    connect(sock, &QTcpSocket::disconnected, this, [complete]() { complete(true); });
-
-#if QT_VERSION < QT_VERSION_CHECK(5, 15, 0)
-    connect(sock, QOverload<QAbstractSocket::SocketError>::of(&QAbstractSocket::error), this,
-            [complete](QAbstractSocket::SocketError error) {
-#else
-    connect(sock, &QAbstractSocket::errorOccurred, this, [complete](QAbstractSocket::SocketError error) {
-#endif
-                // Qt reports normal peer closure as an error before disconnected.
-                if (error != QAbstractSocket::RemoteHostClosedError)
-                    complete(false);
-            });
-
-    // Device updates may wait for a protocol refresh.
-    const bool isStatus = command.trimmed().startsWith("status");
-    const int timeoutMs = isStatus ? 3000 : 10000;
-    QTimer::singleShot(timeoutMs, sock, [complete]() { complete(false); });
-
-    sock->connectToHost("127.0.0.1", 59900);
 }
 
 void MainWindow::handleControlResponse(const QString& command, const QString& response) {
     const bool isStatus = command.trimmed().startsWith("status");
     if (isStatus)
         m_statusPollInFlight = false;
-
-    if (command.trimmed().startsWith("clipboard pull") || command.trimmed().startsWith("clipboard ack")) {
-        handleClipboardControlResponse(command, response);
-        return;
-    }
 
     if (isStatus && (response.startsWith("ok ") || response == "ok")) {
         m_statusResponse = response;
@@ -747,22 +672,17 @@ void MainWindow::handleControlResponse(const QString& command, const QString& re
         statusBar()->showMessage(tr("Connected to daemon"));
         updateDaemonStatusDisplay();
         const auto statusFields = parseStatusLine(response);
-        const QString clipboardId = statusFields.value("clipboardId");
-        m_pendingStatusClipboardId = statusFields.value("clipboardPending") == "1" ? clipboardId : QString();
-        if (m_flowConnected && !m_pendingStatusClipboardId.isEmpty() && m_clipboardState.beginRemote(clipboardId)) {
-            m_clipboardTransferId = clipboardId;
-            if (m_clipboardState.acknowledging())
-                sendControlCommand(QString("clipboard ack clipboardId=%1\n").arg(clipboardId));
-            else
-                sendControlCommand("clipboard pull\n");
-        }
+        m_clipboardController->observeStatus({
+            .flowConnected = m_flowConnected,
+            .peerIdentity = m_peerHostName + '\n' + m_peerAddress + '\n' + statusFields.value("sessionKeyId"),
+            .pendingId = statusFields.value("clipboardPending") == "1" ? statusFields.value("clipboardId") : QString(),
+        });
         return;
     }
 
     if (isStatus) {
         m_daemonConnected = false;
-        m_clipboardState.resetConnection();
-        resetRemoteClipboardTransfer();
+        m_clipboardController->connectionLost();
         if (m_pendingEnabledState.has_value()) {
             m_pendingEnabledState.reset();
             if (m_flowToggleBtn != nullptr)
@@ -796,340 +716,6 @@ void MainWindow::handleControlResponse(const QString& command, const QString& re
         m_logView->append(tr("Clipboard control request completed"));
     else
         m_logView->append(QString("[%1] Daemon: %2").arg(QDateTime::currentDateTime().toString("HH:mm:ss")).arg(response));
-}
-
-void MainWindow::resetRemoteClipboardTransfer() {
-    m_clipboardState.resetRemote();
-    m_clipboardTransferId.clear();
-    m_clipboardTransferFormat.clear();
-    m_clipboardTransferData.clear();
-    m_clipboardTransferOffset = 0;
-    m_clipboardTransferFiles.clear();
-    m_clipboardTransferFileIndex = 0;
-    m_clipboardTransferFileOffset = 0;
-}
-
-void MainWindow::handleClipboardControlResponse(const QString& command, const QString& response) {
-    const QString trimmedCommand = command.trimmed();
-    if (trimmedCommand.startsWith("clipboard ack")) {
-        if (!m_clipboardState.acknowledge(response))
-            m_logView->append(tr("Clipboard acknowledgement failed"));
-        resetRemoteClipboardTransfer();
-        return;
-    }
-
-    m_clipboardState.finishPull();
-    if (!response.startsWith("ok ")) {
-        m_logView->append(tr("Clipboard transfer failed"));
-        resetRemoteClipboardTransfer();
-        return;
-    }
-
-    const auto fields = parseStatusLine(response);
-    if (fields.value("clipboardId") != m_clipboardTransferId) {
-        m_logView->append(QStringLiteral("Clipboard response belongs to a different update; retrying"));
-        resetRemoteClipboardTransfer();
-        return;
-    }
-
-    const QString type = fields.value("type");
-    if (type == "text") {
-        int totalSize = 0;
-        if (!parseBoundedInteger(fields.value("totalSize"), kMaxClipboardTransferBytes, &totalSize)) {
-            resetRemoteClipboardTransfer();
-            return;
-        }
-        m_clipboardTransferFormat = fields.value("format");
-        m_clipboardTransferData.resize(totalSize);
-        m_clipboardTransferOffset = 0;
-        if (totalSize == 0)
-            finishRemoteTextClipboard();
-        else
-            requestNextClipboardChunk();
-        return;
-    }
-
-    if (type == "file") {
-        if (clipboardFilePullNeedsRetry(fields)) {
-            // A descriptor list has arrived, but its file data is not complete
-            // yet. Let the next status poll retry the metadata pull.
-            resetRemoteClipboardTransfer();
-            return;
-        }
-        int fileCount = 0;
-        if (!parseBoundedInteger(fields.value("clipboardFileCount"), 128, &fileCount)) {
-            resetRemoteClipboardTransfer();
-            return;
-        }
-        m_clipboardTransferFiles.clear();
-        m_clipboardTransferFiles.reserve(fileCount);
-        std::uint64_t totalBytes = 0;
-        for (int i = 0; i < fileCount; ++i) {
-            const QString prefix = QStringLiteral("clipboardFile%1").arg(i);
-            QByteArray nameBytes;
-            int fileSize = 0;
-            if (!decodeHexField(fields.value(prefix + "NameHex"), &nameBytes) ||
-                !parseBoundedInteger(fields.value(prefix + "Size"), kMaxClipboardTransferBytes, &fileSize) ||
-                static_cast<std::uint64_t>(fileSize) >
-                    static_cast<std::uint64_t>(kMaxClipboardTransferBytes) - totalBytes) {
-                resetRemoteClipboardTransfer();
-                return;
-            }
-            totalBytes += static_cast<std::uint64_t>(fileSize);
-            ReceivedClipboardFile file;
-            file.name = QString::fromUtf8(nameBytes);
-            file.data.resize(fileSize);
-            m_clipboardTransferFiles.append(std::move(file));
-        }
-        m_clipboardTransferFileIndex = 0;
-        m_clipboardTransferFileOffset = 0;
-        if (m_clipboardTransferFiles.isEmpty())
-            finishRemoteFileClipboard();
-        else
-            requestNextClipboardChunk();
-        return;
-    }
-
-    QByteArray chunk;
-    if (!decodeHexField(fields.value("hex"), &chunk) || chunk.isEmpty() ||
-        static_cast<std::size_t>(chunk.size()) > kClipboardChunkBytes) {
-        resetRemoteClipboardTransfer();
-        return;
-    }
-
-    if (type == "text-chunk") {
-        int offset = 0;
-        int totalSize = 0;
-        if (!parseBoundedInteger(fields.value("offset"), kMaxClipboardTransferBytes, &offset) ||
-            !parseBoundedInteger(fields.value("totalSize"), kMaxClipboardTransferBytes, &totalSize) ||
-            totalSize != m_clipboardTransferData.size() || offset != m_clipboardTransferOffset ||
-            chunk.size() > totalSize - offset) {
-            resetRemoteClipboardTransfer();
-            return;
-        }
-        std::memcpy(m_clipboardTransferData.data() + offset, chunk.constData(),
-                    static_cast<std::size_t>(chunk.size()));
-        m_clipboardTransferOffset += chunk.size();
-        if (m_clipboardTransferOffset == totalSize)
-            finishRemoteTextClipboard();
-        else
-            requestNextClipboardChunk();
-        return;
-    }
-
-    if (type == "file-chunk") {
-        int fileIndex = 0;
-        int offset = 0;
-        int totalSize = 0;
-        if (!parseBoundedInteger(fields.value("fileIndex"), 127, &fileIndex) ||
-            !parseBoundedInteger(fields.value("offset"), kMaxClipboardTransferBytes, &offset) ||
-            !parseBoundedInteger(fields.value("totalSize"), kMaxClipboardTransferBytes, &totalSize) ||
-            fileIndex != m_clipboardTransferFileIndex || fileIndex >= m_clipboardTransferFiles.size() ||
-            offset != m_clipboardTransferFileOffset ||
-            totalSize != m_clipboardTransferFiles[fileIndex].data.size() ||
-            chunk.size() > totalSize - offset) {
-            resetRemoteClipboardTransfer();
-            return;
-        }
-        auto& file = m_clipboardTransferFiles[fileIndex];
-        std::memcpy(file.data.data() + offset, chunk.constData(), static_cast<std::size_t>(chunk.size()));
-        m_clipboardTransferFileOffset += chunk.size();
-        if (m_clipboardTransferFileOffset == totalSize) {
-            ++m_clipboardTransferFileIndex;
-            m_clipboardTransferFileOffset = 0;
-        }
-        requestNextClipboardChunk();
-        return;
-    }
-
-    resetRemoteClipboardTransfer();
-}
-
-void MainWindow::requestNextClipboardChunk() {
-    if (!m_clipboardTransferFormat.isEmpty()) {
-        const int totalSize = m_clipboardTransferData.size();
-        if (m_clipboardTransferOffset >= totalSize) {
-            finishRemoteTextClipboard();
-            return;
-        }
-        const int length = std::min(static_cast<int>(kClipboardChunkBytes), totalSize - m_clipboardTransferOffset);
-        m_clipboardState.nextPull();
-        sendControlCommand(QString("clipboard pull text-offset=%1 length=%2\n")
-                               .arg(m_clipboardTransferOffset)
-                               .arg(length));
-        return;
-    }
-
-    while (m_clipboardTransferFileIndex < m_clipboardTransferFiles.size() &&
-           m_clipboardTransferFileOffset >=
-               m_clipboardTransferFiles[m_clipboardTransferFileIndex].data.size()) {
-        ++m_clipboardTransferFileIndex;
-        m_clipboardTransferFileOffset = 0;
-    }
-    if (m_clipboardTransferFileIndex >= m_clipboardTransferFiles.size()) {
-        finishRemoteFileClipboard();
-        return;
-    }
-
-    const auto& file = m_clipboardTransferFiles[m_clipboardTransferFileIndex];
-    const int length = std::min(static_cast<int>(kClipboardChunkBytes),
-                                file.data.size() - m_clipboardTransferFileOffset);
-    m_clipboardState.nextPull();
-    sendControlCommand(QString("clipboard pull file-index=%1 offset=%2 length=%3\n")
-                           .arg(m_clipboardTransferFileIndex)
-                           .arg(m_clipboardTransferFileOffset)
-                           .arg(length));
-}
-
-void MainWindow::finishRemoteTextClipboard() {
-    if (m_clipboardTransferFormat.startsWith("text/plain")) {
-        const QByteArray textBytes = trimmedPlainTextClipboardBytes(m_clipboardTransferData);
-        const QString text = QString::fromUtf8(textBytes);
-        m_applyingRemoteClipboard = true;
-        QGuiApplication::clipboard()->setText(text);
-        m_applyingRemoteClipboard = false;
-        if (QGuiApplication::clipboard()->text() != text) {
-            resetRemoteClipboardTransfer();
-            return;
-        }
-        m_currentClipboardUrls.clear();
-        m_clipboardState.rememberAppliedSignature(QStringLiteral("text:") + QString::fromLatin1(text.toUtf8().toHex()));
-        pruneReceivedClipboardDirectories();
-        m_logView->append(tr("Applied remote text clipboard (%1 bytes)").arg(textBytes.size()));
-    } else {
-        m_logView->append(tr("Unsupported remote clipboard format"));
-        resetRemoteClipboardTransfer();
-        return;
-    }
-    m_clipboardState.remoteApplied();
-    sendControlCommand(QString("clipboard ack clipboardId=%1\n").arg(m_clipboardTransferId));
-}
-
-void MainWindow::finishRemoteFileClipboard() {
-    pruneReceivedClipboardDirectories();
-    // Never evict a pinned source to satisfy the bound. Leave the daemon's
-    // pending update intact until old clipboard/advertisement references end.
-    constexpr std::size_t kMaxRetainedClipboardSets = 8;
-    if (m_receivedClipboardDirs.size() >= kMaxRetainedClipboardSets) {
-        m_logView->append(tr("Received-file retention limit reached; pending clipboard retained by daemon"));
-        resetRemoteClipboardTransfer();
-        return;
-    }
-    ClipboardFileOperations operations;
-    operations.createDirectory = [] {
-        return std::make_unique<QTemporaryDir>(QDir::tempPath() + QStringLiteral("/logi-flow-XXXXXX"));
-    };
-    operations.save = [](const QString& path, const QByteArray& data) {
-        QSaveFile file(path);
-        return writeClipboardFile(data, {[&file] { return file.open(QIODevice::WriteOnly); },
-                                         [&file](const QByteArray& bytes) { return file.write(bytes); },
-                                         [&file] { return file.commit(); }});
-    };
-    operations.apply = [this](const QList<QUrl>& urls) {
-        auto* mimeData = new QMimeData;
-        mimeData->setUrls(urls);
-        mimeData->setData(QStringLiteral("x-special/gnome-copied-files"),
-                          gnomeCopiedFilesClipboardData(urls));
-        m_applyingRemoteClipboard = true;
-        QGuiApplication::clipboard()->setMimeData(mimeData);
-        m_applyingRemoteClipboard = false;
-        const auto* applied = QGuiApplication::clipboard()->mimeData();
-        if (!applied || applied->urls() != urls)
-            return false;
-        m_currentClipboardUrls = urls;
-        m_clipboardState.rememberAppliedSignature(clipboardFileSignature(urls));
-        m_clipboardLabel->setText(tr("Received %1 file(s)").arg(urls.size()));
-        return true;
-    };
-    auto directory = materializeClipboardFiles(m_clipboardState, m_clipboardTransferFiles, operations);
-    if (!directory) {
-        m_logView->append(tr("Received files could not all be saved/applied; pending clipboard retained by daemon"));
-        resetRemoteClipboardTransfer();
-        return;
-    }
-    m_receivedClipboardDirs.push_back(std::move(directory));
-    pruneReceivedClipboardDirectories();
-    sendControlCommand(QString("clipboard ack clipboardId=%1\n").arg(m_clipboardTransferId));
-}
-
-void MainWindow::pruneReceivedClipboardDirectories() {
-    std::erase_if(m_receivedClipboardDirs, [this](const auto& directory) {
-        return !clipboardUrlsReferenceDirectory(m_currentClipboardUrls, directory->path()) &&
-               !clipboardUrlsReferenceDirectory(m_advertisedClipboardUrls, directory->path());
-    });
-}
-
-void MainWindow::onClipboardChanged() {
-    if (m_applyingRemoteClipboard)
-        return;
-
-    const auto* mimeData = QGuiApplication::clipboard()->mimeData();
-    if (!mimeData)
-        return;
-    QList<QUrl> localUrls;
-    for (const auto& url : mimeData->urls()) {
-        if (url.isLocalFile())
-            localUrls.append(url);
-    }
-    m_currentClipboardUrls = localUrls;
-    const QByteArray text = mimeData->hasText() ? mimeData->text().toUtf8() : QByteArray();
-    const QString signature = !localUrls.isEmpty() ? clipboardFileSignature(localUrls)
-                                                   : QStringLiteral("text:") + QString::fromLatin1(text.toHex());
-    if (m_clipboardState.isKnownSignature(signature))
-        return;
-
-    // Local ownership wins, even for empty/unsupported content or while offline.
-    // Do not acknowledge/discard the superseded daemon update, and ignore all
-    // replies already in flight so they cannot overwrite this local change.
-    m_clipboardState.localChanged(m_pendingStatusClipboardId);
-    resetRemoteClipboardTransfer();
-    pruneReceivedClipboardDirectories();
-    if (!m_daemonConnected || !m_flowConnected)
-        return;
-    // Keep daemon advertisements ordered. A newer local object is re-read
-    // after the previous request terminates rather than racing two uploads.
-    if (m_clipboardUploadInFlight) {
-        m_clipboardUploadQueued = true;
-        return;
-    }
-
-    if (!localUrls.isEmpty()) {
-        // Mixed local/nonlocal URL objects transfer only regular local files.
-        // Their directories stay pinned until a later upload replaces them.
-        QString command = QStringLiteral("clipboard format=file");
-        for (const auto& url : localUrls) {
-            const QFileInfo file(url.toLocalFile());
-            if (!file.isFile() || file.isSymLink()) {
-                m_logView->append(tr("Clipboard selection contains an unsupported/non-regular file"));
-                return;
-            }
-            command += QStringLiteral(" file-hex=") + QString::fromLatin1(url.toLocalFile().toUtf8().toHex());
-        }
-        command += '\n';
-        if (command.toUtf8().size() > kClipboardControlCommandBytes) {
-            m_logView->append(tr("Clipboard file paths exceed the 2-MiB single-command limit"));
-            return;
-        }
-        const quint64 token = m_clipboardState.beginUpload(signature);
-        if (token != 0)
-            sendControlCommand(command, token, localUrls);
-        return;
-    }
-
-    // Nonlocal URL objects may still offer useful plain text. Never suppress a
-    // legitimate literal such as "Operation not supported".
-    const auto textCommand = clipboardTextUploadCommand(text);
-    if (!textCommand) {
-        if (!text.isEmpty())
-            m_logView->append(tr("Clipboard text exceeds the single-command UTF-8 limit (%1 bytes)")
-                                  .arg(maximumClipboardTextUploadBytes()));
-        // Empty clear is not implemented by the current daemon; no invented
-        // command or fake dedup success is recorded.
-        return;
-    }
-    const quint64 token = m_clipboardState.beginUpload(signature);
-    if (token != 0)
-        sendControlCommand(*textCommand, token);
 }
 
 void MainWindow::onPollStatus() {
@@ -1801,8 +1387,6 @@ void MainWindow::updateStatusDisplay() {
     auto map = parseStatusLine(m_statusResponse);
     const bool firstStatus = !m_seenStatus;
     m_seenStatus = true;
-    const bool previousFlowConnected = m_flowConnected;
-    const QString previousClipboardPeer = m_peerHostName + '\n' + m_peerAddress + '\n' + m_sessionKeyId;
 
     m_flowConnected = map.value("connected", "0") == "1";
     m_flowPaired = map.value("paired", "0") == "1";
@@ -1885,13 +1469,6 @@ void MainWindow::updateStatusDisplay() {
     m_sessionFrames = map.value("sessionFrames", "0").toInt();
     m_sessionFramesLabel->setText(tr("Session frames %1").arg(m_sessionFrames));
 
-    m_sessionKeyId = map.value("sessionKeyId", "");
-    if (previousFlowConnected != m_flowConnected ||
-        previousClipboardPeer != m_peerHostName + '\n' + m_peerAddress + '\n' + m_sessionKeyId) {
-        m_clipboardState.resetConnection();
-        resetRemoteClipboardTransfer();
-        m_pendingStatusClipboardId.clear();
-    }
     if (m_clipboardPending && clipboardFormat == "file")
         m_clipboardLabel->setText(tr("Receiving files…"));
     else if (m_clipboardPending)
@@ -1984,32 +1561,22 @@ void MainWindow::updateStatusDisplay() {
     m_unpairBtn->setVisible(m_flowPaired);
     m_unpairBtn->setEnabled(m_flowPaired);
 
-    bool seqOk = false;
-    const quint64 peerFlowSeq = map.value("peerFlowSeq", "0").toULongLong(&seqOk);
-    if (seqOk && peerFlowSeq > 0) {
-        bool dirOk = false;
-        bool posOk = false;
-        const int direction = map.value("peerFlowDirection", "-1").toInt(&dirOk);
-        const double pos = map.value("peerFlowPos", "0.5").toDouble(&posOk);
-        if (dirOk && posOk) {
-            if (direction == EdgeDetector::Reverse)
-                m_peerPlacementDirection = EdgeDetector::Forward;
-            else
-                m_peerPlacementDirection = EdgeDetector::Reverse;
-            if (firstStatus) {
-                m_lastPeerFlowSeq = peerFlowSeq;
-            } else if (peerFlowSeq != m_lastPeerFlowSeq) {
-                m_lastPeerFlowSeq = peerFlowSeq;
-                positionCursorFromPeerFlow(direction, pos);
-            }
+    const auto flowStatus = parseFlowStatus(map);
+    if (flowStatus.move) {
+        const auto& move = *flowStatus.move;
+        m_peerPlacementDirection = move.direction == EdgeDetector::Reverse ? EdgeDetector::Forward
+                                                                          : EdgeDetector::Reverse;
+        if (firstStatus) {
+            m_lastPeerFlowSeq = move.sequence;
+        } else if (move.sequence != m_lastPeerFlowSeq) {
+            m_lastPeerFlowSeq = move.sequence;
+            positionCursorFromPeerFlow(static_cast<int>(move.direction), move.position);
         }
     }
     applyPeerPlacement(resolvedPeerPlacementSide(), false);
 
-    bool ackSeqOk = false;
-    const quint64 localFlowAckSeq = map.value("localFlowAckSeq", "0").toULongLong(&ackSeqOk);
-    if (ackSeqOk && localFlowAckSeq > 0 && localFlowAckSeq != m_lastLocalFlowAckSeq) {
-        m_lastLocalFlowAckSeq = localFlowAckSeq;
+    if (flowStatus.acknowledgement && flowStatus.acknowledgement->sequence != m_lastLocalFlowAckSeq) {
+        m_lastLocalFlowAckSeq = flowStatus.acknowledgement->sequence;
         if (m_waitingForSwitchAck) {
             m_waitingForSwitchAck = false;
             m_logView->append(QString("[%1] Flow switch acknowledged by peer")

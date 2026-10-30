@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
-#include <cstring>
 #include <ostream>
 #include <set>
 
@@ -315,7 +314,7 @@ bool handleClipboardPacket(const Bytes& keyId, const Bytes& key, const std::stri
                 file->data.resize(static_cast<std::size_t>(file->descriptor.fileSize));
                 file->initialized = true;
             }
-            std::memcpy(file->data.data() + file->requestedOffset, value.data.data(), value.data.size());
+            std::ranges::copy(value.data, file->data.data() + file->requestedOffset);
             file->requestedOffset += value.data.size();
             file->complete = file->requestedOffset == file->descriptor.fileSize;
             trace(services, "clipboard stage=file-data result=accepted bytes=" + std::to_string(value.data.size()) +

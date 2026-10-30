@@ -9,6 +9,9 @@
 #include "logi/flow/cli/PeerFlowState.hpp"
 #include "logi/flow/cli/PeerState.hpp"  // PersistedPeerState
 #include "logi/flow/cli/UdpSender.hpp"
+#include "logi/flow/cli/ControlReply.hpp"
+#include "logi/flow/cli/ControlAction.hpp"
+#include "logi/flow/cli/ControlSwitchRequest.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -49,7 +52,7 @@ struct ControlDispatcher {
     std::ostream& out;
 
     // Callback for the "scan" sub-command.
-    std::function<std::vector<logi::flow::cli::Peer>(int, bool)> scanFromDaemon;
+    std::function<PendingControlReply(int, bool, bool)> scanFromDaemon;
     std::function<Bytes()> reloadDeviceSettings;
     std::function<DeviceCommandResult(const Args&)> handleDeviceSettings;
     std::function<void(bool)> setFlowServiceEnabled{};
@@ -61,19 +64,12 @@ struct ControlDispatcher {
     // (processPreSessionControl vs. processControl) and don't belong
     // in the struct's long-lived state.
     //
-    // Returns either a status/advertise/scan/etc. payload or one of:
-    //   "defer:unpair\n"     -> caller closes the session after sending peer removal
-    //   "defer:disable\n"    -> caller sends a Settings disable frame
-    //   "defer:enable\n"     -> caller sends a Settings enable frame
-    //   "defer:peer-disable\n" -> caller sends a Settings disable frame
-    //   "defer:peer-enable\n"  -> caller sends a Settings enable frame
-    //   "defer:clipboard\n"  -> caller sends a clipboard frame
-    //   "defer:refresh-devices\n" -> caller reloads device settings and sends a Settings frame
-    // The actual "send switch" work is delegated to `sendSwitch`.
-    Bytes handleServerControl(const logi::flow::cli::Args& tokens, bool isConnected, bool sessionReadyForUnpair,
+    // Return a response, a nonblocking operation, or typed session work.
+    // Switch options are parsed here once, before delegating execution.
+    ControlDispatchResult handleServerControl(const logi::flow::cli::Args& tokens, bool isConnected, bool sessionReadyForUnpair,
                               const std::string& peerHostName, bool peerChannelKnown, std::uint32_t peerChannel,
                               int sessionFrames,
-                              const Bytes& sessionKeyId, const std::function<Bytes()>& sendSwitch,
+                               const Bytes& sessionKeyId, const std::function<Bytes(const ControlSwitchRequest&)>& sendSwitch,
                               const std::function<bool(std::string*)>& sendUnpair);
 };
 

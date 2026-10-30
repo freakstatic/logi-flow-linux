@@ -93,6 +93,10 @@ void DaemonManager::ensureDaemonRunning() {
 
     auto* process = new QProcess(this);
     m_daemonProcess = process;
+    // The UI reads state over TCP; it does not display the daemon's stdout/stderr.
+    // Do not retain an unbounded lifetime of child output in QProcess buffers.
+    process->setStandardOutputFile(QProcess::nullDevice());
+    process->setStandardErrorFile(QProcess::nullDevice());
     connect(process, &QProcess::started, this, &DaemonManager::daemonStarted);
     connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
             &DaemonManager::onProcessFinished);

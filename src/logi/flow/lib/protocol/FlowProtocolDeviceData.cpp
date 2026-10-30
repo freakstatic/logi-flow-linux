@@ -1,6 +1,8 @@
 #include "logi/flow/lib/protocol/FlowProtocolInternal.hpp"
 #include "thekogans/util/Buffer.h"
 
+#include <array>
+
 namespace logi::flow::lib {
 namespace tutil = thekogans::util;
 namespace {
@@ -395,8 +397,9 @@ core::Result<Bytes> deviceInnerFrameWithIdentity(const ProtocolIdentity& context
         tutil::ui32 channel = 0;
         reader >> channel;
 
-        unsigned char marker[3] = {};
-        if (reader.Read(marker, sizeof(marker)) != sizeof(marker) || std::memcmp(marker, "\x03\x03\x02", 3) != 0)
+        std::array<unsigned char, 3> marker{};
+        if (reader.Read(marker.data(), marker.size()) != marker.size() ||
+            marker != std::array<unsigned char, 3>{0x03, 0x03, 0x02})
             return core::Error(core::ErrorCode::Protocol, "DeviceData object marker invalid");
 
         tutil::SizeT totalLength = 0;

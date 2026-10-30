@@ -35,18 +35,15 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
-#include <cstdlib>
-#include <cstring>
 #include <iostream>
 #include <netinet/in.h>
 #include <optional>
 #include <set>
 #include <string>
-#include <ctime>
+#include <system_error>
 
 namespace logi::flow::cli {
 
@@ -285,6 +282,15 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
     HIDHostSwitcher hidSwitcher{peerState, cfg.daemonSettings, out, static_cast<int>(kHidAsyncChangeHostTimeoutMs),
                                 static_cast<int>(kHidSwitchDedupeMs)};
     devicesReloaded = [&] { hidSwitcher.refreshDeviceSettings(); };
+    ScanRunner scanRunner{.bootstrapKeyId = bootstrapKeyId,
+                          .bootstrapKey = bootstrapKey,
+                          .error = error,
+                          .localIps = localIps,
+                          .adState = adState,
+                          .daemonStart = daemonStart,
+                          .localChannel = localChannel,
+                          .broadcastAddress = broadcastAddress,
+                          .peerAddress = peerAddress};
     DiscoveryProcessor discovery{
         .udpFd = udpFd.get(),
         .udpPeerFd = udpPeerFd.get(),
@@ -312,18 +318,10 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                 return discoveryPolicy.shouldAnswerInitiateDiscovery(a, c, h);
             },
         .shouldAnswerBeacon = [&](const std::string& a, const std::optional<std::uint32_t>& c,
-                                  const std::string& h) { return discoveryPolicy.shouldAnswerBeacon(a, c, h); }};
-
-    ScanRunner scanRunner{.udpFd = udpFd.get(),
-                          .bootstrapKeyId = bootstrapKeyId,
-                          .bootstrapKey = bootstrapKey,
-                          .error = error,
-                          .localIps = localIps,
-                          .adState = adState,
-                          .daemonStart = daemonStart,
-                          .localChannel = localChannel,
-                          .broadcastAddress = broadcastAddress,
-                          .peerAddress = peerAddress};
+                                   const std::string& h) { return discoveryPolicy.shouldAnswerBeacon(a, c, h); },
+        .observed = [&](const UdpDatagram& datagram, std::uint16_t port, const lib::DiscoveryObservation& observation) {
+            scanRunner.observe(datagram, port, observation);
+        }};
 
     ControlDispatcher dispatcher{
         .peerState = peerState,
@@ -348,7 +346,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .pendingOutboundPeer = pendingOutboundPeer,
         .queuedSavedPeerOutbound = queuedSavedPeerOutbound,
         .out = out,
-        .scanFromDaemon = [&](int scanMs, bool active) { return scanRunner.scan(scanMs, active); },
+        .scanFromDaemon = [&](int scanMs, bool active, bool debug) { return scanRunner.begin(scanMs, active, debug); },
         .reloadDeviceSettings = reloadRuntimeDeviceSettings,
         .handleDeviceSettings =
              [&](const Args& tokens) {
@@ -356,47 +354,16 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
              },
         .setFlowServiceEnabled = [&](bool enabled) {
             hidSwitcher.setEnabled(enabled && peerState.enabled);
-            outboundSession.pendingSwitchRequest.reset();
-            outboundSession.pendingInitiateFlow = false;
         }};
 
+    // Local clients belong to the daemon, not an individual Flow connection.
+    // Partial commands and deferred scans survive inbound/outbound transitions.
+    ControlInput controlInput;
     PreSessionControlHandler preSessionControl{
         .controlFd = controlFd.get(),
         .controlEnabled = controlEnabled,
-        .outSessionActive = outboundSession.active,
-        .outUnpairRequested = outboundSession.unpairRequested,
-        .outSessionSockFd = outboundSession.sockFd,
-        .outSessionKeyId = outboundSession.sessionKeyId,
-        .outSessionKey = outboundSession.sessionKey,
-        .readiness = outboundSession.readiness,
-        .outPendingInitiateFlow = outboundSession.pendingInitiateFlow,
-        .outPendingHidPolicy = outboundSession.pendingHidPolicy,
-        .outSessionFrames = outboundSession.frames,
-        .outPeerHostName = outboundSession.peerHostName,
-        .outPeerChannelKnown = outboundSession.peerChannelKnown,
-        .outPeerChannelSt = outboundSession.peerChannel,
-        .outPeerKeyboardChannel = outboundSession.peerKeyboardChannel,
-        .outLastSettingsCounterSt = outboundSession.lastSettingsCounter,
-        .outPendingSwitchRequest = outboundSession.pendingSwitchRequest,
-        .peerState = peerState,
         .dispatcher = dispatcher,
-        .localChannel = localChannel,
-        .localKeyboardChannel = configuredLocalKeyboardChannel,
-        .keyboardLinkTail = configuredKeyboardLinkTail,
-        .localHostName = localHostName,
-        .bootstrapKeyId = bootstrapKeyId,
-        .bootstrapKey = bootstrapKey,
-        .initiateFlowRetryMs = kInitiateFlowRetryMs,
-        .clipboardState = clipboardState,
-        .out = out,
-        .err = err,
-        .saveKnownPeerState = [&](const logi::flow::cli::PersistedPeerState& s) { return saveKnownPeerState(s); },
-        .optimisticSwitchToPeerSlot =
-            [&](const HidSwitchPolicy& policy) {
-                if (outboundSession.peerChannelKnown)
-                    hidSwitcher.switchLocalHidToFlowChannel(outboundSession.peerChannel, "outbound local optimistic",
-                                                            true, policy);
-            }};
+        .controlInput = controlInput};
 
     SessionRuntimeContext sessionRuntime{
         .udpFd = udpFd.get(),
@@ -570,10 +537,11 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         fcntl(sock, F_SETFL, fcntl(sock, F_GETFL, 0) | O_NONBLOCK);
         out << "accepted " << peerIp << ":" << peerPort << "\n";
         const auto session = runInboundSession(sessionRuntime, sock, peerIp, loopStart, timeoutMs);
+        const std::error_code sessionError(errno, std::generic_category());
         const int sessionFrames = session.frames;
         const bool unpairRequested = session.unpairRequested;
         out << "serve-peer finished sessionFrames=" << sessionFrames << " socketState=" << (session.connected ? 1 : 0)
-            << " error=" << strerror(errno) << "\n";
+            << " error=" << sessionError.message() << "\n";
         int result = sessionFrames > 0 ? 0 : 3;
         adState.pingedBeaconSources.clear();
         out << "cleared adState.pingedBeaconSources for reconnect\n";

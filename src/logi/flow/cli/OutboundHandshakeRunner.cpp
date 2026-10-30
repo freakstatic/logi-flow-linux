@@ -5,6 +5,7 @@
 #include "logi/flow/cli/ClipboardSession.hpp"
 #include "logi/flow/cli/ClipboardSessionScope.hpp"
 #include "logi/flow/cli/SessionEffects.hpp"
+#include "logi/flow/cli/SessionControlHandler.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
 #include "logi/flow/session/FlowSession.hpp"
 
@@ -28,6 +29,8 @@ bool OutboundHandshakeRunner::udpReadable() const {
 int OutboundHandshakeRunner::run(const std::string& targetIp) {
     auto& ctx = context_;
     auto& active = ctx.outboundSession;
+    bool unpairRequested = false;
+    HidSwitchPolicy switchPolicy;
     const bool saved = ctx.peerState.valid && !ctx.adState.pairingAdvertiseActive(ctx.daemonStart) &&
                        targetIp == ctx.peerState.peerAddress;
     const bool postRemove = ctx.adState.pairingAdvertiseActive(ctx.daemonStart) && ctx.adState.pairAdvertiseAfterRemove;
@@ -55,19 +58,20 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
         }
     } pairingScope{.active = ctx.postRemovePairingSessionActive, .postRemove = postRemove};
 
+    AsyncSessionWriter writer(socket.get());
     SessionEffects effects{
-        .socket = socket.get(),
+        .transport = writer,
         .localHost = ctx.localHostName,
         .flow = ctx.peerFlow,
         .clipboard = ctx.clipboardState,
         .hid = ctx.hidSwitcher,
-        .switchPolicy = active.pendingHidPolicy,
+        .switchPolicy = switchPolicy,
         .out = ctx.out,
         .err = ctx.err,
         .save = ctx.saveKnownPeerState,
         .forget =
             [&](const PersistedPeerState& removed) {
-                active.unpairRequested = true;
+                unpairRequested = true;
                 forgetSessionPeer(ctx, removed);
             },
         .lifecycle =
@@ -86,7 +90,7 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                 }
             },
         .learnKeyboard = ctx.observeKeyboardIdentity,
-        .switchSignal = [&] { active.pendingSwitchRequest.reset(); },
+        .switchSignal = {},
     };
     session::FlowSession protocol(std::move(config), [&](const auto& action) { return effects(action); });
     effects.protocol = &protocol;
@@ -94,62 +98,43 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
         const auto& state = protocol.snapshot();
         ctx.peerState = state.peer;
         active.active = state.active;
-        active.sockFd = socket.get();
-        active.sessionKeyId = protocol.sessionKeyId();
-        active.sessionKey = protocol.sessionKey();
-        active.peerHostName = state.peerHostName;
-        active.peerChannelKnown = state.peerChannelKnown;
-        active.peerChannel = state.peerChannel;
-        active.peerKeyboardChannel = state.peerKeyboardChannel;
-        active.frames = static_cast<int>(state.frames);
-        active.lastSettingsCounter = state.lastSettingsCounter;
-        active.readiness = state.readiness;
-        active.pendingInitiateFlow = state.localSwitchPending;
         ctx.peerFlow.ownership = protocol.ownership();
     };
     const auto start = protocol.start(session::SessionTime::now());
     if (!start || !start.value())
         return 0;
     sync();
-    AsyncSessionWriter writer(socket.get());
     ClipboardSessionScope clipboardScope(ctx.clipboardState);
 
-    auto previousSwitch = std::move(ctx.preSessionControl.requestSwitch);
-    struct Restore {
-        decltype(ctx.preSessionControl.requestSwitch)& target;
-        decltype(previousSwitch) previous;
-        session::FlowSession*& binding;
-        session::FlowSession* previousBinding;
-        ~Restore() {
-            target = std::move(previous);
-            binding = previousBinding;
-        }
-    } restore{
-        .target = ctx.preSessionControl.requestSwitch,
-        .previous = std::move(previousSwitch),
-        .binding = ctx.preSessionControl.protocol,
-        .previousBinding = ctx.preSessionControl.protocol,
-    };
-    ctx.preSessionControl.protocol = &protocol;
-    ctx.preSessionControl.requestSwitch = [&](const session::SwitchRequest& request, const HidSwitchPolicy& policy) {
-        active.pendingHidPolicy = policy;
-        const bool queued = !protocol.snapshot().readiness.ownerHandshakeObserved();
-        const auto result = protocol.requestSwitch(request, session::SessionTime::now());
-        sync();
-        if (!result || !result.value())
-            return Bytes("error failed to send InitiateFlowPacket\n");
-        return Bytes(queued ? "ok switch queued; waiting for peer owner/heartbeat\n" : "ok switch requested\n");
-    };
+    SessionControlHandler sessionControl{
+        .controlFd = ctx.preSessionControl.controlFd,
+        .controlEnabled = ctx.preSessionControl.controlEnabled,
+        .controlInput = ctx.preSessionControl.controlInput,
+        .dispatcher = ctx.preSessionControl.dispatcher,
+        .protocol = protocol,
+        .socket = socket.get(),
+        .outbound = true,
+        .unpairRequested = unpairRequested,
+        .switchPolicy = switchPolicy,
+        .peerState = ctx.peerState,
+        .localKeyboardChannel = ctx.localKeyboardChannel,
+        .keyboardLinkTail = ctx.keyboardLinkTail,
+        .localHostName = ctx.localHostName,
+        .clipboardState = ctx.clipboardState,
+        .out = ctx.out};
     const auto began = Clock::now();
     auto importHost = [&] {
-        protocol.updateHostState(sessionHostState(ctx, active.lastSettingsCounter));
+        protocol.updateHostState(sessionHostState(ctx, protocol.snapshot().lastSettingsCounter));
         protocol.setEnabled(ctx.preSessionControl.dispatcher.flowServiceEnabled);
     };
     auto control = [&] {
-        ctx.preSessionControl.process();
+        if (ctx.preSessionControl.controlInput.hasPendingReplies())
+            ctx.discovery.drain();
+        sessionControl.process();
         importHost();
+        sync();
     };
-    while (protocol.snapshot().connected && !protocol.snapshot().phaseComplete && !active.unpairRequested &&
+    while (protocol.snapshot().connected && !protocol.snapshot().phaseComplete && !unpairRequested &&
            (ctx.runForever || elapsedMs(began) < ctx.outboundHandshakeTimeoutMs)) {
         importHost();
         ctx.hidSwitcher.setEnabled(ctx.preSessionControl.dispatcher.flowServiceEnabled && ctx.peerState.enabled);
@@ -163,24 +148,8 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
         if (!tick || !tick.value())
             break;
         control();
-        if (active.unpairRequested)
+        if (unpairRequested)
             break;
-        if (active.pendingSwitchRequest) {
-            const auto request = *active.pendingSwitchRequest;
-            active.pendingHidPolicy = request.hidPolicy;
-            static_cast<void>(protocol.requestSwitch(
-                {
-                    .direction = request.direction,
-                    .position = request.position,
-                    .count = request.count,
-                    .adaptiveRetry = request.adaptiveRetry,
-                    .suppressOptimisticSwitch = request.suppressOptimisticSwitch,
-                    .notBefore = request.notBefore,
-                },
-                session::SessionTime::now()));
-            active.pendingSwitchRequest.reset();
-            sync();
-        }
         const int maximumWait = std::min(static_cast<int>(ctx.flowSocketReadMs), ctx.hidSwitcher.ownershipPollMs());
         const int wait = sessionWaitMs(protocol, writer.pending(), maximumWait);
         if (!fdReadable(socket.get(), wait)) {
@@ -209,13 +178,13 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
     }
     const auto frames = static_cast<int>(protocol.snapshot().frames);
     active.lastHandoffCompleted =
-        protocol.snapshot().readiness.outboundHandoffCompleted(ctx.peerState, active.unpairRequested);
+        protocol.snapshot().readiness.outboundHandoffCompleted(ctx.peerState, unpairRequested);
     active.lastPaired =
-        SessionReadiness::paired(ctx.peerState) && !protocol.snapshot().removed && !active.unpairRequested;
+        session::SessionReadiness::paired(ctx.peerState) && !protocol.snapshot().removed && !unpairRequested;
     ctx.hidSwitcher.cancelPendingSwitches();
     static_cast<void>(writer.flush());
     protocol.close();
-    if (saved && !protocol.snapshot().removed && !active.unpairRequested) {
+    if (saved && !protocol.snapshot().removed && !unpairRequested) {
         ctx.reconnectEnabled = !ctx.noReconnect;
         ctx.savedPeerPresenceEnabled = true;
         ctx.savedPeerReconnectEnabled = !ctx.noReconnect;

@@ -10,7 +10,7 @@
 namespace logi::flow::lib {
 namespace {
 
-// Native schemas and addresses: docs/clipboard-protocol-audit.md sections 2–5.
+// Native schemas and addresses: developer-notes/clipboard-protocol-audit.md sections 2–5.
 // Do not deserialize upstream strings, SerializableHeader or allocator objects
 // directly: their peer-declared lengths can allocate before bounds validation.
 constexpr std::size_t kMaxString = 4096;

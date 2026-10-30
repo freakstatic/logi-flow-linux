@@ -6,19 +6,21 @@
 // free.  It exposes:
 //   - `log::Level`             – a small enum of severity levels
 //   - `log::setLevel()`        – runtime threshold (default = Info)
-//   - `log::log(level, fmt,…)` – format a single record on stderr
+//   - `log::log(level, parts…)` – stream a single typed record to stderr
 //   - `log::info()`, etc.      – convenience wrappers around `log()`
 //
 // Rationale:
-//   The codebase historically uses a mix of `std::cerr`, `std::fprintf(stderr,…)`,
-//   and ad-hoc "log to file" tail-ends.  Centralising this makes it possible to
+//   Centralising stderr output makes it possible to
 //   filter by level and to silence the codebase in production without touching
 //   every call site.
 
 #pragma once
 
-#include <cstdio>
+#include <atomic>
+#include <iostream>
+#include <locale>
 #include <mutex>
+#include <sstream>
 #include <string_view>
 #include <utility>
 
@@ -46,8 +48,8 @@ enum class Level {
 
 namespace detail {
 
-inline Level& mutableLevel() {
-    static Level level = Level{LOGI_FLOW_LOG_LEVEL};
+inline std::atomic<Level>& mutableLevel() {
+    static std::atomic<Level> level{Level{LOGI_FLOW_LOG_LEVEL}};
     return level;
 }
 
@@ -74,16 +76,17 @@ inline std::string_view levelTag(Level l) noexcept {
     return "?";
 }
 
-template <typename... Args>
-inline void emit(Level level, std::string_view tag, std::string_view fmt, Args&&... args) {
-    if (level < mutableLevel())
+template <typename... Parts>
+inline void emit(Level level, Parts&&... parts) {
+    if (level < mutableLevel().load(std::memory_order_relaxed))
         return;
+    std::ostringstream message;
+    message.imbue(std::locale::classic());
+    message << '[' << levelTag(level) << "] ";
+    (message << ... << std::forward<Parts>(parts));
+    message << '\n';
     std::lock_guard<std::mutex> guard{mutex()};
-    std::fputc('[', stderr);
-    std::fwrite(tag.data(), 1, tag.size(), stderr);
-    std::fputs("] ", stderr);
-    std::fprintf(stderr, std::string{fmt}.c_str(), std::forward<Args>(args)...);
-    std::fputc('\n', stderr);
+    std::cerr << message.str();
 }
 
 }  // namespace detail
@@ -91,43 +94,41 @@ inline void emit(Level level, std::string_view tag, std::string_view fmt, Args&&
 // Runtime threshold.  When the level argument is below this, the message is
 // dropped.  Thread-safe; safe to call once at program start.
 inline void setLevel(Level level) noexcept {
-    detail::mutableLevel() = level;
+    detail::mutableLevel().store(level, std::memory_order_relaxed);
 }
 
 inline Level level() noexcept {
-    return detail::mutableLevel();
+    return detail::mutableLevel().load(std::memory_order_relaxed);
 }
 
-template <typename... Args>
-inline void log(Level level, std::string_view fmt, Args&&... args) {
-    if (level < detail::mutableLevel())
-        return;
-    detail::emit(level, detail::levelTag(level), fmt, std::forward<Args>(args)...);
+template <typename... Parts>
+inline void log(Level level, Parts&&... parts) {
+    detail::emit(level, std::forward<Parts>(parts)...);
 }
 
-template <typename... Args>
-inline void trace(std::string_view fmt, Args&&... args) {
-    log(Level::Trace, fmt, std::forward<Args>(args)...);
+template <typename... Parts>
+inline void trace(Parts&&... parts) {
+    log(Level::Trace, std::forward<Parts>(parts)...);
 }
 
-template <typename... Args>
-inline void debug(std::string_view fmt, Args&&... args) {
-    log(Level::Debug, fmt, std::forward<Args>(args)...);
+template <typename... Parts>
+inline void debug(Parts&&... parts) {
+    log(Level::Debug, std::forward<Parts>(parts)...);
 }
 
-template <typename... Args>
-inline void info(std::string_view fmt, Args&&... args) {
-    log(Level::Info, fmt, std::forward<Args>(args)...);
+template <typename... Parts>
+inline void info(Parts&&... parts) {
+    log(Level::Info, std::forward<Parts>(parts)...);
 }
 
-template <typename... Args>
-inline void warn(std::string_view fmt, Args&&... args) {
-    log(Level::Warn, fmt, std::forward<Args>(args)...);
+template <typename... Parts>
+inline void warn(Parts&&... parts) {
+    log(Level::Warn, std::forward<Parts>(parts)...);
 }
 
-template <typename... Args>
-inline void error(std::string_view fmt, Args&&... args) {
-    log(Level::Error, fmt, std::forward<Args>(args)...);
+template <typename... Parts>
+inline void error(Parts&&... parts) {
+    log(Level::Error, std::forward<Parts>(parts)...);
 }
 
 }  // namespace logi::log

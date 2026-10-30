@@ -19,7 +19,6 @@
 #include <array>
 #include <cctype>
 #include <charconv>
-#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <span>
@@ -307,9 +306,8 @@ tcrypto::SymmetricKey::SharedPtr makeSymmetricKey(const Bytes& key, const Bytes*
 }
 
 Bytes copySymmetricKeyBytes(const tcrypto::SymmetricKey::SharedPtr& key) {
-    Bytes out(key->GetKeyLength(), '\0');
-    std::memcpy(out.data(), key->Get(), out.size());
-    return out;
+    const unsigned char* data = key->Get();
+    return Bytes(reinterpret_cast<const char*>(data), key->GetKeyLength());
 }
 
 Bytes copyCryptoIdBytes(const tcrypto::ID& id) {

@@ -8,8 +8,9 @@ namespace logi::flow::cli {
 const std::string kNoHidChangeHostTargetsMessage = "test peer: hardware access disabled";
 
 std::vector<HidRawDeviceInfo> enumerateHidrawDevices() { return {}; }
-std::vector<HidppSwitchTarget> discoverHidppSwitchTargets(int, std::ostream*, const std::string&) { return {}; }
-std::optional<int> inferFlowChannelFromHidDevice(const std::string&, int, std::ostream*, std::string*) {
+std::vector<HidppSwitchTarget> discoverHidppSwitchTargets(int, std::ostream*, const std::string&,
+                                                      HidppDiscoveryCache*) { return {}; }
+std::optional<int> inferFlowChannelFromHidDevice(const std::string&, int, std::ostream*, std::string*, HidppDiscoveryCache*) {
     // Test-only physical mouse observation, not an owner control command. No
     // production environment hook or real hidraw access is compiled into tests.
     if (const auto* root = std::getenv("LOGI_FLOW_TEST_IO_DIR")) {
@@ -22,7 +23,7 @@ std::optional<int> inferFlowChannelFromHidDevice(const std::string&, int, std::o
 }
 std::optional<int> inferHidSwitchChannelFromDaemon(const Args&, std::ostream&) { return std::nullopt; }
 HidSwitchResult switchDiscoveredHidToHostIndex(std::uint32_t target, std::optional<int>, int, bool dryRun, std::ostream*,
-                                              const std::string& path) {
+                                              const std::string& path, HidppDiscoveryCache*) {
     if (!dryRun)
         if (const auto* root = std::getenv("LOGI_FLOW_TEST_IO_DIR"))
             std::ofstream(std::string(root) + "/hid-switches", std::ios::app) << path << ':' << target << '\n';

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "logi/flow/cli/SocketUtil.hpp"
+#include "logi/flow/cli/ControlReply.hpp"
 
 #include <sys/socket.h>
 
@@ -29,7 +30,11 @@ public:
         return true;
     }
 
-    void process(int listener, const std::function<Bytes(const std::string&)>& dispatch,
+    bool hasPendingReplies() const {
+        return std::ranges::any_of(clients_, [](const Client& client) { return client.pending.has_value(); });
+    }
+
+    void process(int listener, const std::function<ControlReply(const std::string&)>& dispatch,
                  Clock::time_point now = Clock::now()) {
         if (listener >= 0) {
             for (std::size_t i = 0; i < kMaxClients && clients_.size() < kMaxClients; ++i) {
@@ -42,7 +47,7 @@ public:
         // Also bound work for a continuously writing client within one poll.
         std::size_t budget = kMaxRequestBytes;
         for (auto& client : clients_) {
-            if (now - client.started >= std::chrono::seconds(10)) {
+            if (!client.pending && now - client.started >= std::chrono::seconds(10)) {
                 client.fd.reset();
                 continue;
             }
@@ -74,14 +79,33 @@ public:
                 } else if (newline != std::string::npos) {
                     if (client.request.find_first_not_of("\r\n\t ", newline + 1) != std::string::npos)
                         client.reply = "error expected one control command\n";
-                    else
-                        client.reply = dispatch(client.request.substr(0, newline));
+                    else {
+                        auto response = dispatch(client.request.substr(0, newline));
+                        if (auto* pending = std::get_if<PendingControlReply>(&response))
+                            client.pending = std::move(*pending);
+                        else
+                            client.reply = std::move(std::get<Bytes>(response));
+                    }
                     client.complete = true;
                 }
             }
             if (!client.complete)
                 continue;
             client.request.clear();
+            if (client.pending) {
+                if (now >= client.pending->expiresAt) {
+                    client.reply = "error control operation timed out\n";
+                    client.pending.reset();
+                    client.started = now;
+                } else if (auto response = client.pending->poll(now)) {
+                    client.reply = std::move(*response);
+                    client.pending.reset();
+                    // Long scans get the same bounded send window as immediate replies.
+                    client.started = now;
+                } else {
+                    continue;
+                }
+            }
             // Never use the blocking Flow write helper for local responses.
             if (client.sent < client.reply.size()) {
                 const ssize_t n = send(client.fd.get(), client.reply.data() + client.sent,
@@ -107,6 +131,7 @@ private:
         Clock::time_point started;
         Clock::time_point lastProgress;
         bool complete;
+        std::optional<PendingControlReply> pending{};
     };
     std::vector<Client> clients_;
 };

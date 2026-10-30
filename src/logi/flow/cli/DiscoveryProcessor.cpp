@@ -19,13 +19,16 @@ void DiscoveryProcessor::drain() {
         if (fd < 0)
             continue;
         logi::flow::cli::UdpDatagram dg;
-        while (logi::flow::cli::recvUdpDatagram(fd, &dg)) {
+        // Bound work under continuous UDP traffic so control/TCP servicing gets a turn.
+        for (unsigned budget = 0; budget < 64 && recvUdpDatagram(fd, &dg); ++budget) {
             if (dg.senderAddress.empty() || localIps.contains(dg.senderAddress))
                 continue;
             std::string udpClass;
             std::optional<std::uint32_t> senderFlowChannel;
             std::string discoveredHostName;
             if (const auto observation = parseDiscoveryDatagram(dg.data, bootstrapKeyId, bootstrapKey)) {
+                if (observed)
+                    observed(dg, rxPort, *observation);
                 udpClass = observation->packetClass;
                 discoveredHostName = observation->hostName;
                 senderFlowChannel = observation->flowChannel;

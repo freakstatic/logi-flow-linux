@@ -120,9 +120,10 @@ void testPreparedFrameAndControlShareFifo() {
     cli::AsyncSessionWriter writer(sockets.sender.get());
     const std::string file(1024 * 1024, 'F');
     const auto start = Clock::now();
-    require(cli::queueSessionFrame(sockets.sender.get(), file), "prepared file enqueue failed");
+    require(writer.queueFrame(file), "prepared file enqueue failed");
     require(writer.pending(), "slow reader did not leave a pending bulk frame");
-    require(cli::writeAll(sockets.sender.get(), "heartbeat"), "control enqueue behind file failed");
+    require(writer.sendControlFrame("heartbeat"), "control enqueue behind file failed");
+    require(cli::writeAll(sockets.sender.get(), "legacy-control"), "compatibility control enqueue failed");
     require(Clock::now() - start < 500ms, "prepared file/control waited for socket writability");
     std::string received;
     const auto deadline = Clock::now() + 5s;
@@ -131,7 +132,7 @@ void testPreparedFrameAndControlShareFifo() {
         require(writer.flush(), "prepared FIFO flush failed");
     }
     drain(sockets.receiver.get(), &received);
-    require(!writer.pending() && received == file + "heartbeat", "control bytes interleaved into file frame");
+    require(!writer.pending() && received == file + "heartbeatlegacy-control", "control bytes interleaved into file frame");
 }
 
 void testOversizedFrame() {

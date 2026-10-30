@@ -9,7 +9,7 @@
 //
 // Usage:
 //     logi::core::Result<Bytes> encrypt(...);
-//     if (auto r = encrypt(...); !r) { logi::log::error("...: %s", r.error().what()); }
+//     if (auto r = encrypt(...); !r) { logi::log::error("...: ", r.error().what()); }
 //     else use(r.value());
 //
 // Notes:
@@ -85,7 +85,7 @@ public:
     [[nodiscard]] T valueOr(T fallback) const { return hasValue() ? std::get<T>(storage_) : std::move(fallback); }
 
     /// Run `f` on the value if present, regardless of the error state.  Useful
-    /// for `logi::log::info("got %zu bytes", r.transform([](auto& b){ return b.size(); }))`
+    /// for `logi::log::info("got ", r.transform([](auto& b){ return b.size(); }), " bytes")`
     /// style formatting chains.
     template <typename F>
     [[nodiscard]] auto transform(F&& f) const& {

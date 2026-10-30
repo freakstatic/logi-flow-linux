@@ -1,7 +1,6 @@
 #pragma once
 
 #include "logi/flow/ui/DaemonManager.hpp"
-#include "logi/flow/ui/ClipboardUtils.hpp"
 
 #include <QBoxLayout>
 #include <QByteArray>
@@ -12,10 +11,8 @@
 #include <QMainWindow>
 #include <QPushButton>
 #include <QTextEdit>
-#include <QTemporaryDir>
 #include <QTimer>
 
-#include <memory>
 #include <optional>
 #include <vector>
 
@@ -23,6 +20,8 @@ namespace logi::flow::ui {
 
 class TrayIcon;
 class EdgeDetector;
+class DaemonControlClient;
+class ClipboardController;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -32,8 +31,7 @@ public:
     ~MainWindow() override;
 
     // Public for TrayIcon — one-shot command to daemon
-    void sendControlCommand(const QString& command, quint64 uploadToken = 0,
-                            const QList<QUrl>& uploadUrls = {});
+    void sendControlCommand(const QString& command);
 
 signals:
     void statusUpdated(bool connected, const QString& peer, const QString& statusLine);
@@ -53,7 +51,6 @@ private slots:
     void onEdgeDetectorError(const QString& message);
     void onEdgeDetectorStatus(const QString& message);
     void onInputDeviceChanged(int index);
-    void onClipboardChanged();
     void onDaemonReachable(bool reachable);
     void onDaemonStarted();
     void onDaemonStopped();
@@ -76,12 +73,6 @@ private:
     void setupUi();
     void updateStatusDisplay();
     void handleControlResponse(const QString& command, const QString& response);
-    void handleClipboardControlResponse(const QString& command, const QString& response);
-    void requestNextClipboardChunk();
-    void finishRemoteTextClipboard();
-    void finishRemoteFileClipboard();
-    void resetRemoteClipboardTransfer();
-    void pruneReceivedClipboardDirectories();
     std::optional<int> expectedEdgeSide() const;
     std::optional<int> expectedEdgeDirection() const;
     std::optional<int> resolvedPeerPlacementSide() const;
@@ -139,6 +130,8 @@ private:
     QPushButton* m_daemonToggleBtn = nullptr;
 
     DaemonManager* m_daemonManager = nullptr;
+    DaemonControlClient* m_controlClient = nullptr;
+    ClipboardController* m_clipboardController = nullptr;
     bool m_daemonAutoStarted = false;
     bool m_restartManagedDaemonAfterMouseChange = false;
     QVector<DaemonManager::HidDevice> m_hidDevices;
@@ -166,32 +159,16 @@ private:
     std::optional<bool> m_pendingEnabledState;
     QString m_flowChannel;
     int m_sessionFrames = 0;
-    QString m_sessionKeyId;
     quint64 m_lastPeerFlowSeq = 0;
     quint64 m_lastLocalFlowAckSeq = 0;
     bool m_seenStatus = false;
     bool m_waitingForSwitchAck = false;
     bool m_dragPreviewActive = false;
-    bool m_applyingRemoteClipboard = false;
-    ClipboardTransferState m_clipboardState;
-    bool m_clipboardUploadInFlight = false;
-    bool m_clipboardUploadQueued = false;
-    QString m_pendingStatusClipboardId;
-    QString m_clipboardTransferId;
-    QString m_clipboardTransferFormat;
-    QByteArray m_clipboardTransferData;
-    int m_clipboardTransferOffset = 0;
-    QVector<ReceivedClipboardFile> m_clipboardTransferFiles;
-    int m_clipboardTransferFileIndex = 0;
-    int m_clipboardTransferFileOffset = 0;
     std::optional<int> m_appliedPeerPlacementSide;
     std::optional<int> m_dropHighlightSide;
     QPoint m_dragGrabOffset;
     std::optional<int> m_userPeerPlacementSide;
     std::optional<int> m_peerPlacementDirection;
-    QList<QUrl> m_currentClipboardUrls;
-    QList<QUrl> m_advertisedClipboardUrls;
-    std::vector<std::unique_ptr<QTemporaryDir>> m_receivedClipboardDirs;
 
     EdgeDetector* m_edgeDetector = nullptr;
 

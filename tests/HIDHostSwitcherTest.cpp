@@ -10,7 +10,12 @@
 
 namespace {
 using namespace std::chrono_literals;
-struct Call { std::string path; unsigned target; std::thread::id thread; };
+struct Call {
+    std::string path;
+    unsigned target;
+    std::thread::id thread;
+    logi::flow::cli::HidppDiscoveryCache* cache;
+};
 std::mutex mutex;
 std::condition_variable ready;
 std::vector<Call> calls;
@@ -34,11 +39,13 @@ std::vector<HidRawDeviceInfo> enumerateHidrawDevices() { return {}; }
 std::optional<HidRawDeviceInfo> resolveConfiguredFlowDevice(const DaemonSettings&) { return {}; }
 std::optional<HidRawDeviceInfo> resolveConfiguredKeyboardDevice(const DaemonSettings&) { return {}; }
 bool looksLikePointerDevice(const HidRawDeviceInfo&) { return true; }
-std::optional<int> inferFlowChannelFromHidDevice(const std::string&, int, std::ostream*, std::string*) { return {}; }
+std::optional<int> inferFlowChannelFromHidDevice(const std::string&, int, std::ostream*, std::string*,
+                                              HidppDiscoveryCache*) { return {}; }
 HidSwitchResult switchDiscoveredHidToHostIndex(std::uint32_t target, std::optional<int>, int, bool,
-                                             std::ostream* diagnostics, const std::string& path) {
+                                             std::ostream* diagnostics, const std::string& path,
+                                             HidppDiscoveryCache* cache) {
     std::unique_lock lock(mutex);
-    calls.push_back({path, target, std::this_thread::get_id()});
+    calls.push_back({path, target, std::this_thread::get_id(), cache});
     entered = true;
     ready.notify_all();
     ready.wait(lock, [] { return !block; });
@@ -68,6 +75,9 @@ int main() {
         switcher.switchLocalHidToFlowChannel(1, "local", false);
         awaitCalls(4);
         require(calls[2].target == 2 && calls[3].target == 0, "return did not use per-device local indices");
+        require(calls[0].cache && calls[1].cache && calls[0].cache != calls[1].cache &&
+                    calls[0].cache == calls[2].cache && calls[1].cache == calls[3].cache,
+                "worker did not retain separate keyboard/mouse discovery caches across handoffs");
 
         for (const cli::HidSwitchPolicy policy : {cli::HidSwitchPolicy{.enabled = false},
                                                   cli::HidSwitchPolicy{.dryRun = true}}) {
@@ -114,6 +124,7 @@ int main() {
                     log.str().find("observedCurrentHost=unknown") != std::string::npos &&
                     log.str().find("result=no-reply-unconfirmed destinationConfirmed=0") != std::string::npos,
                 "worker discarded per-device diagnostics or implied destination confirmation");
+        require(log.str().find("durationMs=") != std::string::npos, "per-device HID latency diagnostic missing");
 
         const auto beforeUnavailable = calls.size();
         settings.keyboardDevice.emplace();
