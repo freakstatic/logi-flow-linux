@@ -35,13 +35,11 @@ struct DiscoveryProcessor {
     OutboundQueue& outQueue;
     const logi::flow::cli::Clock::time_point& daemonStart;
 
-    // --- mutable session state ---
-    std::string& pendingOutboundPeer;
+    // --- live daemon coordination ---
+    PeerConnectionState& connection;
 
     // --- immutable session config ---
     const std::string& peerAddress;
-    const std::string& advertisePeerAddress;
-    const bool& reconnectEnabled;
 
     // --- output stream ---
     std::ostream& out;

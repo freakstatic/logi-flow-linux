@@ -8,6 +8,9 @@ struct OutboundSessionState {
     bool active = false;
     bool lastHandoffCompleted = false;
     bool lastPaired = false;
+    // One fresh attempt timed out before any Settings, with a successfully
+    // persisted provisional endpoint. Never a confirmation/operational result.
+    bool lastProvisionalContinuation = false;
 
     void clear() { active = false; }
 };

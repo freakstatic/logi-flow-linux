@@ -28,10 +28,20 @@ foreach(export IN LISTS exports)
 endforeach()
 
 configure_file("${LOGIFLOW_SOURCE_DIR}/examples/SessionPeer.cpp" "${stage}/SessionPeer.cpp" COPYONLY)
+# A host can have multiple OpenSSL ABIs installed. Test consumption with the
+# dependency selection used to build these archives, not a fresh search that may
+# silently find another version. These paths are test inputs, never package exports.
+set(dependency_arguments)
+foreach(dependency OPENSSL_INCLUDE_DIR OPENSSL_CRYPTO_LIBRARY OPENSSL_SSL_LIBRARY)
+    if(DEFINED LOGIFLOW_${dependency})
+        list(APPEND dependency_arguments "-D${dependency}=${LOGIFLOW_${dependency}}")
+    endif()
+endforeach()
 run_checked("${CMAKE_COMMAND}" -S "${LOGIFLOW_SOURCE_DIR}/tests/package-consumer" -B "${stage}/consumer"
     -G "${LOGIFLOW_GENERATOR}" "-DCMAKE_PREFIX_PATH=${relocated}"
     "-DCMAKE_CXX_COMPILER=${LOGIFLOW_CXX_COMPILER}" "-DCMAKE_BUILD_TYPE=${LOGIFLOW_CONFIG}"
     "-DLOGIFLOW_SESSION_EXAMPLE=${stage}/SessionPeer.cpp"
+    ${dependency_arguments}
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF
     -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF)
 run_checked("${CMAKE_COMMAND}" --build "${stage}/consumer" --config "${LOGIFLOW_CONFIG}" --parallel 2)

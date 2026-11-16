@@ -8,11 +8,13 @@
 
 namespace logi::flow::cli {
 
+class AsyncSessionWriter;
+
 // Called on each tunnel iteration. Worker completions are queued to the same
 // session writer as all other frames; worker threads never write the socket.
-[[nodiscard]] bool serviceClipboardSession(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
-                                           const std::string& localHostName, ClipboardSyncState& state,
-                                           std::ostream& err);
+[[nodiscard]] bool serviceClipboardSession(AsyncSessionWriter& transport, const Bytes& sessionKeyId,
+                                           const Bytes& sessionKey, const std::string& localHostName,
+                                           ClipboardSyncState& state, std::ostream& err);
 void resetClipboardSession(ClipboardSyncState& state);
 
 // Handle a clipboard-related inner packet for an active Flow session.
@@ -26,8 +28,8 @@ void resetClipboardSession(ClipboardSyncState& state);
 // clipboard protocol was rewritten to match the Windows Logi Options+
 // wire format — those fields are no longer needed to build/send the
 // clipboard frames (see CliClipboard.cpp).
-[[nodiscard]] bool handleClipboardPacket(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
-                                         const std::string& localHostName,
+[[nodiscard]] bool handleClipboardPacket(AsyncSessionWriter& transport, const Bytes& sessionKeyId,
+                                         const Bytes& sessionKey, const std::string& localHostName,
                                          ClipboardSyncState& clipboardState, const std::string& innerClass,
                                          const Bytes& innerPayload, std::ostream& out, std::ostream& err,
                                          const char* logPrefix = "clipboard");

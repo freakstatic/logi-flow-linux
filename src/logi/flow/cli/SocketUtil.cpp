@@ -340,8 +340,8 @@ bool AsyncSessionWriter::queueFrame(const Bytes& data) {
 }
 
 bool writeAll(int fd, const Bytes& data, int timeoutMs) {
-    // Compatibility bridge for fd-based CLI/clipboard helpers. Session effects
-    // use the explicitly owned transport instead of looking it up by descriptor.
+    // Compatibility bridge for legacy fd-based helpers. Active session effects
+    // and clipboard paths use the explicitly owned transport instead.
     if (const auto it = sessionWriters.find(fd); it != sessionWriters.end())
         return it->second->sendControlFrame(data, timeoutMs);
     return writeSocketBytes(fd, data, timeoutMs);

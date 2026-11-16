@@ -28,17 +28,17 @@ bool PeerMatcher::savedPeerMatchesDiscovery(const std::string& address, const st
 
 bool PeerMatcher::discoveryLooksLikeSavedPeer(const std::string& address, const std::optional<std::uint32_t>& channel,
                                               const std::string& hostName) const {
-    return reconnectEnabled && savedPeerMatchesDiscovery(address, channel, hostName);
+    return connection.reconnectEnabled && savedPeerMatchesDiscovery(address, channel, hostName);
 }
 
 bool PeerMatcher::presenceLooksLikeSavedPeer(const std::string& address, const std::optional<std::uint32_t>& channel,
                                              const std::string& hostName) const {
-    return savedPeerPresenceEnabled && savedPeerMatchesDiscovery(address, channel, hostName);
+    return connection.savedPeerPresenceEnabled && savedPeerMatchesDiscovery(address, channel, hostName);
 }
 
 bool PeerMatcher::reconnectLooksLikeSavedPeer(const std::string& address, const std::optional<std::uint32_t>& channel,
                                               const std::string& hostName) const {
-    return savedPeerReconnectEnabled && savedPeerMatchesDiscovery(address, channel, hostName);
+    return connection.savedPeerReconnectEnabled && savedPeerMatchesDiscovery(address, channel, hostName);
 }
 
 }  // namespace logi::flow::cli

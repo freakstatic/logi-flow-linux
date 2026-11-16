@@ -37,6 +37,7 @@ public:
     void nextPull() { m_pull = true; }
     void finishPull() { m_pull = false; }
     void remoteApplied();
+    void remoteApplicationRejected();
     bool acknowledge(const QString& response);
     void resetRemote();
     void localChanged(const QString& pendingId);
@@ -52,6 +53,7 @@ public:
     [[nodiscard]] bool pulling() const { return m_pull; }
     [[nodiscard]] bool acknowledging() const { return m_ack; }
     [[nodiscard]] const QString& remoteId() const { return m_remoteId; }
+    [[nodiscard]] bool alreadyApplied(const QString& id) const { return !id.isEmpty() && id == m_appliedId; }
 
 private:
     quint64 m_generation = 0;

@@ -21,7 +21,8 @@ void usage(std::ostream& out) {
         << "  logi-flow-cli clipboard [TEXT|--hex HEX|--pull] [--host ADDR] [--port 59900] "
            "[--format NAME] [--seq N]\n"
         << "  logi-flow-cli control [--host ADDR] [--port 59900] status|advertise "
-           "[--pair|after-remove]|scan|switch|clipboard|unpair|service-enable|service-disable|peer-enable|peer-disable|disable|enable [--debug]\n"
+           "[--add --peer ADDR]|scan|switch|clipboard|unpair|service-enable|service-disable|peer-enable|peer-disable|disable|enable [--debug]\n"
+        << "    Peer routing: --peer-id ID [--connection N] (see control status); switch also accepts --request-id N\n"
         << "  logi-flow-cli device show|add|remove [--path /dev/hidrawN|--index N|--all]\n"
         << "  logi-flow-cli hid-list [--json] [--timeout-ms 500]\n"
         << "  logi-flow-cli hid-switch [--channel 1..3|--host-index N] [--control-host ADDR] [--control-port 59900] "
@@ -70,14 +71,14 @@ bool usageForTopic(std::string_view topic, std::ostream& out) {
     if (topic == "pair") {
         out << "Usage:\n"
             << "  logi-flow-cli pair [--peer ADDR] [--control-host ADDR] [--control-port 59900] [--timeout-ms 60000] [--no-block]\n\n"
-            << "The daemon must already be running. Pairing triggers the daemon's pairing advertisement.\n";
+            << "Requires a running multi-peer daemon. Adds a computer without replacing a saved pairing.\n";
         return true;
     }
     if (topic == "clipboard") {
         out << "Usage:\n"
             << "  logi-flow-cli clipboard TEXT\n"
             << "  logi-flow-cli clipboard --hex HEX [--format NAME] [--seq N]\n"
-            << "  logi-flow-cli clipboard [--pull]\n\n"
+            << "  logi-flow-cli clipboard [--pull] [--peer-id ID --connection N]\n\n"
             << "Pipe text to send it from stdin. --pull fetches pending remote data in bounded chunks; file\n"
             << "transfers are limited to 64 MiB total and directories are unsupported.\n";
         return true;

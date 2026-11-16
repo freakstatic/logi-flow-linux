@@ -30,8 +30,7 @@ struct DiscoveryPolicy {
     logi::flow::cli::PersistedPeerState& peerState;
 
     const std::string& peerAddress;
-    const std::string& advertisePeerAddress;
-    const bool& postRemovePairingSessionActive;
+    const PeerConnectionState& connection;
     const logi::flow::cli::Clock::time_point& daemonStart;
 
     std::ostream& out;

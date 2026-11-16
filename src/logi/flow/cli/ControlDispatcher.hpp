@@ -7,6 +7,7 @@
 #include "logi/flow/cli/CliTypes.hpp"
 #include "logi/flow/cli/CliPeers.hpp"   // Peer
 #include "logi/flow/cli/PeerFlowState.hpp"
+#include "logi/flow/cli/PeerConnectionState.hpp"
 #include "logi/flow/cli/PeerState.hpp"  // PersistedPeerState
 #include "logi/flow/cli/UdpSender.hpp"
 #include "logi/flow/cli/ControlReply.hpp"
@@ -41,14 +42,9 @@ struct ControlDispatcher {
     const std::string& peerAddress;  // cfg.peerAddress (saved peer from config)
     const std::string& broadcastAddress;
     bool& flowServiceEnabled;
-    bool& savedPeerPresenceEnabled;
-    bool& savedPeerReconnectEnabled;
-    bool& reconnectEnabled;
+    PeerConnectionState& connection;
     const bool& manualAdvertise;
     const bool& noReconnect;
-    std::string& advertisePeerAddress;
-    std::string& pendingOutboundPeer;
-    bool& queuedSavedPeerOutbound;
     std::ostream& out;
 
     // Callback for the "scan" sub-command.
@@ -56,6 +52,9 @@ struct ControlDispatcher {
     std::function<Bytes()> reloadDeviceSettings;
     std::function<DeviceCommandResult(const Args&)> handleDeviceSettings;
     std::function<void(bool)> setFlowServiceEnabled{};
+    // Explicit unpair only, after an active removal has been accepted. Not
+    // shared with forced-pair/failed-pair peer-file cleanup.
+    std::function<void()> unpairCleanup{};
 
     // Main entry point.  The per-session args
     // (isConnected, sessionReadyForUnpair, peerHostName, peerChannelKnown,

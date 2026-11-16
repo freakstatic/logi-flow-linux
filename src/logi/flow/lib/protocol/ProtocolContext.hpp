@@ -6,6 +6,7 @@
 #include "logi/flow/lib/protocol/DevicePackets.hpp"
 
 #include <string_view>
+#include <utility>
 
 namespace logi::flow::lib {
 
@@ -23,6 +24,11 @@ public:
                                                        std::uint32_t channel) const;
     [[nodiscard]] core::Result<DeviceConnectInfo> deviceConnect(ByteView payload) const;
     [[nodiscard]] core::Result<Bytes> settingsBody(const SettingsPacket& settings) const;
+    // Exact full-table serialization, without builder defaults or row insertion.
+    [[nodiscard]] core::Result<Bytes> settingsTableBody(const DecodedSettings& settings) const;
+    [[nodiscard]] core::Result<HostRemovalSettings> hostRemovalBodies(
+        const DecodedSettings& current, const std::string& localHost, std::uint32_t localChannel,
+        const std::string& targetHost, std::uint32_t targetChannel) const;
     [[nodiscard]] core::Result<Bytes> removalBody(std::uint32_t localChannel, std::uint32_t peerChannel,
                                                  std::uint32_t counter) const;
     [[nodiscard]] core::Result<DecodedSettings> settings(ByteView payload) const;

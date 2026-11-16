@@ -58,6 +58,8 @@ struct FlowSession::Impl {
 
     struct SettingsState {
         bool pairingComplete = false;
+        bool initialSettingsSent = false;
+        bool localRowReplied = false;
         bool postRemoveSettingsSent = false;
         bool postRemoveFlowSent = false;
         bool postRemoveOwnerSent = false;
@@ -75,6 +77,8 @@ struct FlowSession::Impl {
     struct TimerState {
         Clock::time_point startedAt{};
         Clock::time_point lastHeartbeatAt{};
+        std::optional<Clock::time_point> lastSessionFrameAt;
+        std::optional<Clock::time_point> savedSettingsRepliedAt;
         std::optional<Clock::time_point> partialFrameSince;
         std::int64_t lastReceivedUnixSeconds = 0;
     } timers;
@@ -89,6 +93,9 @@ struct FlowSession::Impl {
     bool busy = false;
     bool enabled = true;
     Bytes input;
+    Bytes localSettingsBody;
+    std::optional<wire::DecodedSettings> receivedSettingsSnapshot;
+    Bytes preparedSettingsBody;
     Bytes keyId;
     core::SecureBytes key;
 
@@ -135,15 +142,22 @@ struct FlowSession::Impl {
     }
     bool send(const Bytes& bytes, SendFrame::Kind kind, SendFailurePolicy failure = SendFailurePolicy::CloseSession) {
         if (bytes.empty() || !sink(SessionAction(SendFrame{.bytes = bytes, .kind = kind}))) {
+            preparedSettingsBody.clear();
             log("Flow frame preparation/output failed", true);
             if (failure == SendFailurePolicy::CloseSession)
                 stop();
             return false;
         }
+        if (kind == SendFrame::Kind::Settings || kind == SendFrame::Kind::Removal) {
+            auto body = std::exchange(preparedSettingsBody, {});
+            if (!body.empty())
+                rememberSettings(body, kind == SendFrame::Kind::Removal);
+        }
         return true;
     }
     bool send(Result<Bytes> bytes, SendFrame::Kind kind, SendFailurePolicy failure = SendFailurePolicy::CloseSession) {
         if (!bytes) {
+            preparedSettingsBody.clear();
             log(bytes.error().message(), true);
             if (failure == SendFailurePolicy::CloseSession)
                 stop();
@@ -160,10 +174,129 @@ struct FlowSession::Impl {
         return true;
     }
     Result<Bytes> device(const Bytes& body, wire::DevicePacketProfile profile, const Bytes& tail = {}) {
-        return codec->deviceFrame(body, slot(), profile, config.bootstrapId, config.bootstrapKey, keyId, key, tail);
+        preparedSettingsBody.clear();
+        auto frame = codec->deviceFrame(body, slot(), profile, config.bootstrapId, config.bootstrapKey, keyId, key, tail);
+        if (frame && profile == wire::DevicePacketProfile::Settings && decodedSettingsBody(body))
+            preparedSettingsBody = body;
+        return frame;
+    }
+
+    std::optional<wire::DecodedSettings> decodedSettingsBody(const Bytes& body) const {
+        if (body.size() > 4096)
+            return std::nullopt;
+        const auto packet = wire::parseFarsPacketResult(body);
+        if (!packet || packet.value().klass != "SettingsPacket" ||
+            wire::makeFarsPacket("SettingsPacket", 1, packet.value().payload) != body)
+            return std::nullopt;
+        const auto value = codec->settings(packet.value().payload);
+        return value ? std::optional(value.value()) : std::nullopt;
+    }
+
+    void rememberSettings(const Bytes& body, bool removal = false) {
+        const auto value = decodedSettingsBody(body);
+        if (!value)
+            return;
+        auto retained = body;
+        if (removal) {
+            // Native removal clears the peer topology, then restores its own
+            // hostname before saving the per-device Settings (SetSettings's
+            // final local-host insertion). Keep revision/preferences, not peers.
+            auto preferences = value->preferences;
+            preferences.keyboardLink = false;
+            wire::SettingsPacket local{
+                .localHostName = config.localHostName,
+                .localChannel = config.localChannel,
+                .peerHostName = {},
+                .counter = value->counter,
+                .templateRows = {},
+                .preferences = std::move(preferences),
+            };
+            const auto normalized = codec->settingsBody(local);
+            if (!normalized) {
+                log("could not retain removed device Settings", true);
+                return;
+            }
+            retained = normalized.value();
+        }
+        localSettingsBody = retained;
+        emit(LocalSettingsUpdated{std::move(retained)});
+    }
+
+    void rememberAppliedSettings(const wire::DecodedSettings& value) {
+        // A confirmed table can be adopted without another wire reply. Retain
+        // that complete table in our sender role, rather than losing its newer
+        // revision/preferences or caching the remote sender's channel as ours.
+        const auto own = std::find_if(value.rows.begin(), value.rows.end(), [&](const auto& row) {
+            return row.channel == config.localChannel && row.hostName == config.localHostName;
+        });
+        if (own == value.rows.end())
+            return;
+        auto identity = codec->identity();
+        identity.keyboard = value.keyboardIdentity.value_or(Bytes{});
+        const auto writer = wire::ProtocolContext::create(std::move(identity));
+        if (!writer)
+            return;
+        const wire::SettingsPacket local{
+            .localHostName = config.localHostName,
+            .localChannel = config.localChannel,
+            .localKeyboardChannel = own->keyboardChannel,
+            .peerHostName = {},
+            .counter = value.counter,
+            .localEnabled = own->enabled != 0,
+            .templateRows = value.rows,
+            .preferences = value.preferences,
+        };
+        if (const auto body = writer.value().settingsBody(local))
+            rememberSettings(body.value());
+    }
+
+    Result<Bytes> initialSettingsBody() {
+        wire::SettingsPacket settings{
+            .localHostName = config.localHostName,
+            .localChannel = config.localChannel,
+            .localKeyboardChannel = config.localKeyboardChannel,
+            .peerHostName = {},
+            .counter = std::max(state.lastSettingsCounter, state.peer.settingsCounter),
+            .templateRows = {},
+        };
+        const auto retained = decodedSettingsBody(localSettingsBody);
+        if (!retained)
+            return codec->settingsBody(settings);
+        // A retained snapshot is Settings history, never a saved peer. Do not
+        // silently transplant a topology between different local host/slot roles.
+        if (retained->senderChannel != config.localChannel || retained->rows.size() != 3)
+            return Error(ErrorCode::Protocol, "retained device Settings require explicit channel migration");
+        auto rows = retained->rows;
+        const auto own = std::find_if(rows.begin(), rows.end(), [&](const auto& row) {
+            return row.channel == config.localChannel;
+        });
+        if (own == rows.end() || (!own->hostName.empty() && own->hostName != config.localHostName))
+            return Error(ErrorCode::Protocol, "retained device Settings local hostname/slot mismatch");
+        bool changed = own->hostName.empty();
+        own->hostName = config.localHostName;
+        auto identity = codec->identity();
+        if (identity.keyboard.size() == 8 && config.localKeyboardChannel != wire::unsetSettingsKeyboardChannel()) {
+            changed = changed || !retained->keyboardIdentity || *retained->keyboardIdentity != identity.keyboard ||
+                      own->keyboardChannel != config.localKeyboardChannel;
+            own->keyboardChannel = config.localKeyboardChannel;
+        } else {
+            // Lack of current HID knowledge does not erase a previously valid
+            // Settings identity or authorize switching that keyboard.
+            identity.keyboard = retained->keyboardIdentity.value_or(Bytes{});
+        }
+        settings.localKeyboardChannel = own->keyboardChannel;
+        settings.localEnabled = own->enabled != 0;
+        settings.counter = retained->counter + static_cast<std::uint32_t>(changed);
+        settings.templateRows = std::move(rows);
+        settings.preferences = retained->preferences;
+        const auto writer = wire::ProtocolContext::create(std::move(identity));
+        if (!writer)
+            return writer.error();
+        return writer.value().settingsBody(settings);
     }
     Result<Bytes> settingsFrame(const std::vector<wire::SettingsRow>& rows, const SettingsReplyParameters& reply,
-                                const Bytes& receivedTail) {
+                                 const Bytes& receivedTail,
+                                 std::optional<wire::SettingsPreferences> preferences = {}) {
         wire::SettingsPacket settings{
             .localHostName = config.localHostName,
             .localChannel = reply.localChannel.value(),
@@ -175,12 +308,78 @@ struct FlowSession::Impl {
             .peerEnabled = state.peer.enabled,
             .localEnabled = true,
             .templateRows = rows,
+            .preferences = std::move(preferences),
         };
         auto body = codec->settingsBody(settings);
         if (!body)
             return body.error();
         return device(body.value(), wire::DevicePacketProfile::Settings,
-                      config.keyboardLinkTail.empty() ? receivedTail : config.keyboardLinkTail);
+                       config.keyboardLinkTail.empty() ? receivedTail : config.keyboardLinkTail);
+    }
+
+    bool completeUpdateTopology(const wire::DecodedSettings& settings) const {
+        if (settings.rows.size() != 3 || config.localChannel == state.peerChannel || state.peerHostName.empty())
+            return false;
+        bool local = false, peer = false;
+        for (std::size_t i = 0; i < settings.rows.size(); ++i) {
+            const auto& row = settings.rows[i];
+            if (row.isCompact || row.channel == wire::unsetSettingsKeyboardChannel() ||
+                row.hostName.find("--remove") != std::string::npos)
+                return false;
+            for (std::size_t j = 0; j < i; ++j) {
+                const auto& previous = settings.rows[j];
+                if (row.channel == previous.channel ||
+                    (!row.hostName.empty() && row.hostName == previous.hostName))
+                    return false;
+            }
+            local = local || (row.hostName == config.localHostName && row.channel == config.localChannel);
+            peer = peer || (row.hostName == state.peerHostName && row.channel == state.peerChannel);
+        }
+        return local && peer;
+    }
+
+    Result<Bytes> explicitSettingsFrame(std::optional<bool> enabled, std::optional<std::uint32_t> counter = {}) {
+        // Ordinary replies have their own wire policy. For explicit edits, keep
+        // the latest complete peer table even when no further reply was due.
+        auto snapshot = receivedSettingsSnapshot ? receivedSettingsSnapshot : decodedSettingsBody(localSettingsBody);
+        if (!snapshot || !completeUpdateTopology(*snapshot))
+            return Error(ErrorCode::Protocol, "complete peer Settings snapshot unavailable");
+        const auto& rows = snapshot->rows;
+        const auto local = std::find_if(rows.begin(), rows.end(), [&](const auto& row) {
+            return row.hostName == config.localHostName;
+        });
+        const auto peer = std::find_if(rows.begin(), rows.end(), [&](const auto& row) {
+            return row.hostName == state.peerHostName;
+        });
+        auto preferences = snapshot->preferences;
+        if (!enabled && (config.localKeyboardChannel != local->keyboardChannel ||
+                         codec->identity().keyboard != snapshot->keyboardIdentity.value_or(Bytes{})))
+            preferences.keyboardLink = config.localKeyboardChannel != wire::unsetSettingsKeyboardChannel() &&
+                                       !codec->identity().keyboard.empty();
+        const wire::SettingsPacket settings{
+            .localHostName = config.localHostName,
+            .localChannel = config.localChannel,
+            .localKeyboardChannel = enabled ? local->keyboardChannel : config.localKeyboardChannel,
+            .peerHostName = state.peerHostName,
+            .peerChannel = state.peerChannel,
+            .peerKeyboardChannel = peer->keyboardChannel,
+            .counter = counter.value_or(std::max({state.lastSettingsCounter, state.peer.settingsCounter,
+                                                 snapshot->counter}) + 1),
+            .peerEnabled = enabled.value_or(peer->enabled != 0),
+            .localEnabled = local->enabled != 0,
+            .templateRows = rows,
+            .preferences = std::move(preferences),
+        };
+        auto identity = codec->identity();
+        if (enabled)
+            identity.keyboard = snapshot->keyboardIdentity.value_or(Bytes{});
+        const auto writer = wire::ProtocolContext::create(std::move(identity));
+        if (!writer)
+            return writer.error();
+        const auto body = writer.value().settingsBody(settings);
+        if (!body)
+            return body.error();
+        return device(body.value(), wire::DevicePacketProfile::Settings, config.keyboardLinkTail);
     }
     void completePhase() {
         state.phaseComplete = true;
@@ -210,6 +409,12 @@ struct FlowSession::Impl {
             config.heartbeatInterval.count() <= 0 || config.switchRetryInterval.count() <= 0)
             return false;
         codec = std::move(context.value());
+        if (!config.localSettingsBody.empty()) {
+            if (decodedSettingsBody(config.localSettingsBody))
+                localSettingsBody = config.localSettingsBody;
+            else
+                log("ignored invalid retained device Settings", true);
+        }
         started = true;
         state.connected = true;
         time = now;
@@ -292,8 +497,14 @@ struct FlowSession::Impl {
             log("sent outbound DeviceData(ClientDeviceConnect)");
     }
 
-    void connectedDevice(const Bytes& payload) {
+    void connectedDevice(const Bytes& payload, bool serverConnect = false) {
         const auto info = codec->deviceConnect(payload);
+        if (!info)
+            log("DeviceConnect rejected: " + info.error().message(), true);
+        if (info && serverConnect && config.mode == SessionMode::FreshPairing &&
+            negotiation.initialSettingsSent && state.peerChannelKnown &&
+            info.value().hostName == state.peerHostName && info.value().channel == state.peerChannel)
+            return;
         if (info) {
             state.peerHostName = info.value().hostName;
             state.peerChannel = info.value().channel;
@@ -322,6 +533,28 @@ struct FlowSession::Impl {
                 event(SessionEvent::Kind::PeerUpdated);
             }
             emit(DeviceConnected{.hostName = state.peerHostName, .channel = state.peerChannel});
+        }
+        if (info && serverConnect && config.mode == SessionMode::FreshPairing &&
+            !negotiation.initialSettingsSent) {
+            // Native OnDevicePeerHandshakeCompleted submits current Settings
+            // (0x1413fe480 -> SetSettings(true, local-source sentinel)). The
+            // default local state has only our own row, revision zero. Announce
+            // the current value; do not invent a peer row or increment for send.
+            state.readiness.requireConfirmedHandoff();
+            const auto body = initialSettingsBody();
+            if (!body) {
+                log(body.error().message(), true);
+                stop();
+                return;
+            }
+            if (!send(device(body.value(), wire::DevicePacketProfile::Settings, config.keyboardLinkTail),
+                      SendFrame::Kind::Settings))
+                return;
+            negotiation.initialSettingsSent = true;
+            const auto announced = decodedSettingsBody(body.value());
+            log("sent initial local Settings after ServerDeviceConnect counter=" + std::to_string(announced->counter));
+            // Not a reply, remote acknowledgement, successful pairing or host
+            // handoff. Leave reply budgets and no-Settings recovery untouched.
         }
         if (inbound() && !handshake.serverConnectSent) {
             auto body = codec->deviceConnectBody(true, config.localHostName, slot());
@@ -383,10 +616,119 @@ struct FlowSession::Impl {
         stop();
     }
 
+    bool receivedRemoval(const wire::DecodedSettings& incoming) {
+        const auto marker = [](const auto& row) { return row.hostName == "--remove-from-flow"; };
+        if (!std::ranges::any_of(incoming.rows, marker))
+            return false;
+        // Full authenticated tables only; do not let a malformed marker fall
+        // through to a vacant-local-row reply which could resurrect old peers.
+        if (!state.peerChannelKnown || (config.coordinatedPeers && (!state.peer.valid || !state.peer.confirmed)) ||
+            incoming.senderChannel != state.peerChannel ||
+            !codec->settingsTableBody(incoming)) {
+            log("invalid selective removal table ignored", true);
+            return true;
+        }
+        const auto own = std::ranges::find_if(incoming.rows, [&](const auto& row) {
+            return row.channel == config.localChannel;
+        });
+        if (own == incoming.rows.end())
+            return true;
+        const bool ownRemoval = marker(*own);
+        if (!ownRemoval && own->hostName != config.localHostName)
+            return true;
+        for (std::size_t i = 0; i < incoming.rows.size(); ++i) {
+            const auto& row = incoming.rows[i];
+            if (row.hostName.empty() || marker(row))
+                continue;
+            if (row.hostName.find("--remove") != std::string::npos ||
+                (row.channel == state.peerChannel && row.hostName != state.peerHostName))
+                return true;
+            for (std::size_t j = 0; j < i; ++j)
+                if (incoming.rows[j].hostName == row.hostName)
+                    return true;
+        }
+        auto current = decodedSettingsBody(localSettingsBody);
+        if (receivedSettingsSnapshot && (!current || receivedSettingsSnapshot->counter > current->counter))
+            current = receivedSettingsSnapshot;
+        const auto revision = std::max(state.lastSettingsCounter,
+            std::max(state.peer.settingsCounter, current ? current->counter : 0));
+        // Native classifies own-removal BEFORE its unsigned revision gate.
+        // Stale remote markers do not replace the current named remote rows.
+        if (incoming.counter < revision && !ownRemoval)
+            return true;
+        if (incoming.counter < revision && !current) {
+            log("stale own removal lacks retained current Settings; refusing invented history", true);
+            return true;
+        }
+        auto applied = incoming.counter < revision ? *current : incoming;
+        SettingsRemovalApplied notification{.localGroup = ownRemoval, .removedRows = {}, .localBody = {}};
+        bool removesSender = false;
+        for (auto& row : applied.rows) {
+            if (!ownRemoval && !marker(row))
+                continue;
+            if (row.channel == state.peerChannel)
+                removesSender = true;
+            if (row.channel != config.localChannel) {
+                auto identity = row;
+                identity.hostName.clear();
+                if (current) {
+                    const auto previous = std::ranges::find_if(current->rows, [&](const auto& prior) {
+                        return prior.channel == row.channel && !marker(prior);
+                    });
+                    if (previous != current->rows.end())
+                        identity.hostName = previous->hostName;
+                }
+                if (row.channel == state.peerChannel)
+                    identity.hostName = state.peerHostName;
+                notification.removedRows.push_back(std::move(identity));
+            }
+            row.hostName = row.channel == config.localChannel ? config.localHostName : "";
+        }
+        applied.senderChannel = config.localChannel;
+        const auto body = codec->settingsTableBody(applied);
+        if (!body)
+            return true;
+        state.lastSettingsCounter = applied.counter;
+        receivedSettingsSnapshot.reset();
+        localSettingsBody = body.value();
+        notification.localBody = body.value();
+        // Scope accompanies the normalized table. Never translate a third-row
+        // removal into ForgetPeer(sender). No canonical marker echo/counter.
+        emit(notification);
+        emit(LocalSettingsUpdated{body.value()});
+        if (ownRemoval || removesSender) {
+            cancelSwitch();
+            emit(CancelDeviceSwitches{});
+            if (config.coordinatedPeers) {
+                state.removed = true;
+                state.readiness.remove();
+            } else {
+                removed();
+            }
+        }
+        return true;
+    }
+
+    bool settingsHeld = false;
     void receivedSettings(const Bytes& payload, const Bytes& devicePayload) {
+        const auto localCounter = std::max(state.lastSettingsCounter, state.peer.settingsCounter);
+        state.settingsReceived = true;
         const auto decoded = codec->settings(payload);
+        if (decoded && receivedRemoval(decoded.value()))
+            return;
+        if (settingsHeld || (config.coordinatedPeers && decoded &&
+            !sink(SessionAction(CheckSettingsTopology{decoded.value()}))))
+            return;
+        if (decoded && decoded.value().senderChannel == state.peerChannel && completeUpdateTopology(decoded.value())) {
+            const auto retained = decodedSettingsBody(localSettingsBody);
+            if ((!retained || decoded.value().counter >= retained->counter) &&
+                (!receivedSettingsSnapshot || decoded.value().counter >= receivedSettingsSnapshot->counter))
+                receivedSettingsSnapshot = decoded.value();
+        }
         if (decoded)
             keyboard(decoded.value());
+        else
+            log("Settings payload rejected: " + decoded.error().message(), true);
         if (!inbound() && payload == negotiation.lastPayload) {
             log("received duplicate outbound SettingsPacket; ignoring retransmit");
             return;
@@ -395,6 +737,16 @@ struct FlowSession::Impl {
             negotiation.lastPayload = payload;
         state.lastSettingsCounter = codec->settingsCounter(payload).valueOr(state.lastSettingsCounter);
         const auto rows = decoded ? decoded.value().rows : std::vector<wire::SettingsRow>{};
+        log("Settings topology counter=" + std::to_string(state.lastSettingsCounter) +
+            " rows=" + std::to_string(rows.size()));
+        for (const auto& row : rows) {
+            const char* role = row.hostName == config.localHostName ? "local"
+                             : row.hostName == state.peerHostName ? "peer"
+                             : row.hostName.empty() ? "empty" : "other";
+            log(std::string("Settings row role=") + role + " channel=" + std::to_string(row.channel) +
+                " keyboardChannel=" + std::to_string(row.keyboardChannel) +
+                " enabled=" + std::to_string(row.enabled));
+        }
         const SettingsPeerContext peer{
             .localHostName = config.localHostName,
             .localChannel = config.localChannel,
@@ -407,6 +759,8 @@ struct FlowSession::Impl {
             const auto plan = planInboundSettings(rows, peer, state.lastSettingsCounter, state.settingsReplies > 0,
                                                   !config.keyboardLinkTail.empty());
             if (plan.removeFromFlow) {
+                if (decoded)
+                    rememberSettings(wire::makeFarsPacket("SettingsPacket", 1, payload), true);
                 removed();
                 return;
             }
@@ -431,9 +785,41 @@ struct FlowSession::Impl {
             static_cast<void>(persist(state.peer));
         }
         const auto plan = planOutboundSettings(rows, peer, state.lastSettingsCounter, settingsMode(config.mode),
-                                               state.peer.confirmed, static_cast<int>(state.settingsReplies));
+                                                state.peer.confirmed, static_cast<int>(state.settingsReplies),
+                                                {.senderChannel = decoded ? std::optional(decoded.value().senderChannel)
+                                                                          : std::nullopt,
+                                                 .localCounter = localCounter,
+                                                 .localRowReplied = negotiation.localRowReplied,
+                                                 .peerFlowEnabled = decoded && decoded.value().preferences.on});
+        if (plan.action == OutboundSettingsPlan::Action::DeferProvisional ||
+            plan.action == OutboundSettingsPlan::Action::Defer) {
+            if (negotiation.localRowReplied)
+                state.lastSettingsCounter = std::max(state.lastSettingsCounter, localCounter);
+            log("outbound Settings deferred: peer rows not confirmed");
+        }
         if (plan.action == OutboundSettingsPlan::Action::RemoveFromFlow) {
+            if (decoded)
+                rememberSettings(wire::makeFarsPacket("SettingsPacket", 1, payload), true);
             removed();
+            return;
+        }
+        if (plan.action == OutboundSettingsPlan::Action::ReconcileLocalRow) {
+            state.readiness.requireConfirmedHandoff();
+            if (!send(settingsFrame(rows, plan.reply, tail, decoded.value().preferences), SendFrame::Kind::Settings,
+                      SendFailurePolicy::KeepSession))
+                return;
+            ++state.settingsReplies;
+            negotiation.localRowReplied = true;
+            state.lastSettingsCounter = plan.reply.counter.value();
+            if (state.peer.valid) {
+                auto provisional = state.peer;
+                provisional.settingsCounter = state.lastSettingsCounter;
+                static_cast<void>(persist(provisional));
+            }
+            log("sent vacant-local-row Settings reconciliation counter=" +
+                std::to_string(state.lastSettingsCounter) + "; waiting for peer confirmation");
+            // Sending our own row is not remote confirmation, pairing completion,
+            // ownership, or permission to switch a device.
             return;
         }
         if (plan.action == OutboundSettingsPlan::Action::SavedReconnect) {
@@ -450,6 +836,8 @@ struct FlowSession::Impl {
                 }
                 log("saved-peer reconnect: sent DeviceData(SettingsPacket) counter=" +
                     std::to_string(state.lastSettingsCounter));
+                if (!timers.savedSettingsRepliedAt)
+                    timers.savedSettingsRepliedAt = time.monotonic;
             } else if (!plan.sendReply && plan.peerRowsConfirmed && !state.peer.confirmed) {
                 auto confirmed = state.peer;
                 confirmed.confirmed = true;
@@ -462,6 +850,8 @@ struct FlowSession::Impl {
         if (plan.action == OutboundSettingsPlan::Action::FinalizeWithoutReply) {
             if (!confirmPending(state.lastSettingsCounter))
                 return;
+            if (decoded)
+                rememberAppliedSettings(decoded.value());
             negotiation.pairingComplete = true;
             state.readiness.finalizeSettings();
             refresh();
@@ -530,12 +920,19 @@ struct FlowSession::Impl {
         if (packet.klass == "InitiateFlowPacket") {
             if (!enabled || !state.peer.enabled || packet.payload.size() != 8)
                 return;
+            const auto direction = wire::readU32BeAt(packet.payload, 0);
             const auto position = std::bit_cast<float>(wire::readU32BeAt(packet.payload, 4));
-            if (std::isfinite(position))
-                emit(PeerFlowMove{
-                    .direction = wire::readU32BeAt(packet.payload, 0),
-                    .position = std::clamp(position, 0.0F, 1.0F),
-                });
+            if (std::isfinite(position)) {
+                const auto move = PeerFlowMove{direction, std::clamp(position, 0.0F, 1.0F)};
+                if (config.coordinatedPeers) {
+                    if (direction > 1 || !state.readiness.ready() || !sink(SessionAction(move)))
+                        return;
+                } else {
+                    emit(move);
+                }
+            } else if (config.coordinatedPeers) {
+                return;
+            }
             cancelSwitch();
             emit(PeerSwitchSignal{true});
             emit(CancelDeviceSwitches{});
@@ -553,6 +950,10 @@ struct FlowSession::Impl {
                     .source = SwitchDevice::Source::PeerInitiate,
                 });
         } else {
+            if (config.coordinatedPeers &&
+                (!state.localSwitchPending || packet.payload.size() < 4 ||
+                 wire::readU32BeAt(packet.payload, 0) != state.peerChannel))
+                return; // An unsolicited/misdirected ACK cannot choose another physical slot.
             const bool toPeer = state.localSwitchPending;
             cancelSwitch();
             emit(PeerSwitchSignal{false});
@@ -612,17 +1013,23 @@ struct FlowSession::Impl {
 
     wire::GlobalDataReassembler globals;
     void packet(const wire::PlaintextFarsPacket& parsed) {
+        if (state.removed)
+            return;
         const auto& klass = parsed.klass();
         if (klass == "DeviceDataPacket") {
             const auto inner = codec->devicePacket(parsed.payload(), config.bootstrapId, config.bootstrapKey);
-            if (!inner)
+            if (!inner) {
+                log("DeviceData rejected: " + inner.error().message(), true);
                 return;
+            }
             if (inner.value().klass == "ClientDeviceConnectPacket" ||
-                (!inbound() && inner.value().klass == "ServerDeviceConnectPacket"))
-                connectedDevice(inner.value().payload);
-            else if (inner.value().klass == "SettingsPacket")
+                (!inbound() && inner.value().klass == "ServerDeviceConnectPacket")) {
+                log("received DeviceData(" + inner.value().klass + ")");
+                connectedDevice(inner.value().payload, inner.value().klass == "ServerDeviceConnectPacket");
+            } else if (inner.value().klass == "SettingsPacket") {
+                log("received DeviceData(SettingsPacket)");
                 receivedSettings(inner.value().payload, parsed.payload());
-            else if (inner.value().klass == "InitiateFlowPacket" || inner.value().klass == "SetCurrentHostPacket")
+            } else if (inner.value().klass == "InitiateFlowPacket" || inner.value().klass == "SetCurrentHostPacket")
                 switchPacket(inner.value());
             else if (wire::isClipboardPacket(inner.value().klass))
                 emit(ClipboardPacket{inner.value()});
@@ -646,19 +1053,29 @@ struct FlowSession::Impl {
     void frame(const Bytes& raw) {
         wire::Frame decoded;
         Bytes plaintext;
-        if (!wire::parseMarconiFrame(raw, &decoded))
+        if (!wire::parseMarconiFrame(raw, &decoded)) {
+            log("Flow frame rejected: invalid Marconi envelope", true);
             return;
+        }
         const bool boot = decoded.keyId == config.bootstrapId;
-        if (!boot && (keyId.empty() || decoded.keyId != keyId))
+        if (!boot && (keyId.empty() || decoded.keyId != keyId)) {
+            log("Flow frame rejected: unknown key identifier", true);
             return;
-        if (!wire::decryptAesGcm(decoded, boot ? config.bootstrapKey : static_cast<const Bytes&>(key), &plaintext))
+        }
+        if (!wire::decryptAesGcm(decoded, boot ? config.bootstrapKey : static_cast<const Bytes&>(key), &plaintext)) {
+            log("Flow frame rejected: authentication failed", true);
             return;
+        }
         auto parsed = wire::parsePlaintextFarsPacket(plaintext);
         if (parsed.parsed())
             timers.lastReceivedUnixSeconds = time.unixSeconds;
+        else
+            log("Flow frame rejected: invalid FARS packet", true);
         if (boot)
             bootstrap(parsed);
         else {
+            if (parsed.parsed())
+                timers.lastSessionFrameAt = time.monotonic;
             ++state.frames;
             packet(parsed);
         }
@@ -686,9 +1103,16 @@ struct FlowSession::Impl {
     bool tick(SessionTime now, TickMode mode) {
         time = now;
         const bool idle = mode == TickMode::TransportIdle;
-        if ((!state.peerChannelKnown && time.monotonic - timers.startedAt >= config.handshakeTimeout) ||
-            (timers.partialFrameSince && time.monotonic - *timers.partialFrameSince >= config.partialFrameTimeout)) {
-            log("Flow handshake/partial frame timed out", true);
+        const auto handshake = handshakeDeadline();
+        if ((handshake && now.monotonic >= *handshake) ||
+            (timers.partialFrameSince && now.monotonic - *timers.partialFrameSince >= config.partialFrameTimeout)) {
+            log(handshake && now.monotonic >= *handshake ? "Flow handshake readiness timed out"
+                                                       : "Flow partial frame timed out", true);
+            stop();
+            return false;
+        }
+        if (const auto deadline = idleDeadline(); deadline && now.monotonic >= *deadline) {
+            log("Flow established session stopped receiving authenticated traffic", true);
             stop();
             return false;
         }
@@ -712,6 +1136,24 @@ struct FlowSession::Impl {
             timers.lastHeartbeatAt = time.monotonic;
         }
         return state.connected;
+    }
+    std::optional<Clock::time_point> idleDeadline() const {
+        if (!state.readiness.ready() || config.establishedIdleTimeout.count() <= 0 || !timers.lastSessionFrameAt)
+            return std::nullopt;
+        return *timers.lastSessionFrameAt + config.establishedIdleTimeout;
+    }
+    std::optional<Clock::time_point> handshakeDeadline() const {
+        const auto identifyBy = timers.startedAt + config.handshakeTimeout;
+        if (!state.peerChannelKnown)
+            return identifyBy;
+        if (!config.coordinatedPeers || !saved() || !state.peer.confirmed || state.readiness.ready() || state.removed)
+            return std::nullopt;
+        if (!timers.savedSettingsRepliedAt)
+            return identifyBy;
+        // A saved outbound reconnect stays passive after its Settings reply.
+        // Give Windows several heartbeat intervals for its first heartbeat or
+        // owner announcement instead of expiring at one interval from TCP start.
+        return std::max(identifyBy, *timers.savedSettingsRepliedAt + 3 * config.heartbeatInterval);
     }
 
     template <class T = bool, class F>
@@ -747,8 +1189,25 @@ FlowSession::FlowSession(SessionConfig config, SessionSink sink)
     : impl_(std::make_unique<Impl>(std::move(config), std::move(sink))) {
 }
 FlowSession::~FlowSession() = default;
+void FlowSession::holdSettingsEdits(bool hold) { impl_->settingsHeld = hold; }
 FlowSession::FlowSession(FlowSession&&) noexcept = default;
 FlowSession& FlowSession::operator=(FlowSession&&) noexcept = default;
+
+Result<SessionProgress> FlowSession::begin(SessionTime time) {
+    return start(time).transform([](bool connected) {
+        return connected ? SessionProgress::Connected : SessionProgress::Closed;
+    });
+}
+Result<SessionProgress> FlowSession::processInput(ByteView bytes, SessionTime time) {
+    return receive(bytes, time).transform([](bool connected) {
+        return connected ? SessionProgress::Connected : SessionProgress::Closed;
+    });
+}
+Result<SessionProgress> FlowSession::advance(SessionTime time, TickMode mode) {
+    return tick(time, mode).transform([](bool connected) {
+        return connected ? SessionProgress::Connected : SessionProgress::Closed;
+    });
+}
 
 Result<bool> FlowSession::start(SessionTime time) {
     return impl_->call(
@@ -791,8 +1250,8 @@ Result<bool> FlowSession::tick(SessionTime time, TickMode mode) {
 Result<bool> FlowSession::tick(SessionTime time, bool idle) {
     return tick(time, idle ? TickMode::TransportIdle : TickMode::TransportBusy);
 }
-Result<bool> FlowSession::requestSwitch(SwitchRequest request, SessionTime time) {
-    return impl_->call([&]() -> Result<bool> {
+Result<SwitchSubmission> FlowSession::submitSwitch(SwitchRequest request, SessionTime time) {
+    return impl_->call<SwitchSubmission>([&]() -> Result<SwitchSubmission> {
         if (!impl_->enabled || !impl_->state.peer.enabled || impl_->keyId.empty())
             return Error(ErrorCode::NotConnected, "Flow switching is disabled or keys are unavailable");
         if (request.direction > 1 || !std::isfinite(request.position) || request.position < 0 || request.position > 1 ||
@@ -802,31 +1261,30 @@ Result<bool> FlowSession::requestSwitch(SwitchRequest request, SessionTime time)
         if ((!impl_->inbound() && !impl_->state.readiness.ownerHandshakeObserved()) ||
             (request.notBefore && time.monotonic < *request.notBefore)) {
             impl_->switching.queuedRequest = request;
-            return true;
+            return SwitchSubmission::Deferred;
         }
-        return impl_->sendSwitch(request);
+        return impl_->sendSwitch(request) ? SwitchSubmission::FramesAccepted : SwitchSubmission::TransportRejected;
+    });
+}
+Result<bool> FlowSession::requestSwitch(SwitchRequest request, SessionTime time) {
+    return submitSwitch(request, time).transform([](SwitchSubmission outcome) {
+        return outcome != SwitchSubmission::TransportRejected;
     });
 }
 Result<PeerSettingsOutcome> FlowSession::updatePeerSettings(bool enabled, std::optional<std::uint32_t> counter) {
     return impl_->call<PeerSettingsOutcome>([&]() -> Result<PeerSettingsOutcome> {
         if (!impl_->state.peerChannelKnown || impl_->keyId.empty())
             return Error(ErrorCode::NotConnected, "Flow peer channel/keys unavailable");
-        SettingsReplyParameters reply{
-            .localChannel = wire::FlowChannelId(impl_->config.localChannel),
-            .localKeyboardChannel = wire::KeyboardChannelId(impl_->config.localKeyboardChannel),
-            .peerChannel = wire::FlowChannelId(impl_->state.peerChannel),
-            .peerKeyboardChannel = wire::KeyboardChannelId(impl_->state.peerKeyboardChannel),
-            .counter = wire::SettingsCounterValue(counter.value_or(impl_->state.lastSettingsCounter + 1)),
-        };
-        const bool previous = impl_->state.peer.enabled;
-        impl_->state.peer.enabled = enabled;
-        if (!impl_->send(impl_->settingsFrame({}, reply, {}), SendFrame::Kind::Settings,
-                         SendFailurePolicy::KeepSession)) {
-            impl_->state.peer.enabled = previous;
+        const auto frame = impl_->explicitSettingsFrame(enabled, counter);
+        if (!frame)
+            return frame.error();
+        if (!impl_->send(frame, SendFrame::Kind::Settings, SendFailurePolicy::KeepSession))
             return Error(ErrorCode::Io, "failed to send peer Settings");
-        }
-        impl_->state.lastSettingsCounter = reply.counter.value();
-        impl_->state.peer.settingsCounter = reply.counter.value();
+        impl_->receivedSettingsSnapshot.reset();
+        impl_->state.peer.enabled = enabled;
+        const auto sent = impl_->decodedSettingsBody(impl_->localSettingsBody);
+        impl_->state.lastSettingsCounter = sent->counter;
+        impl_->state.peer.settingsCounter = sent->counter;
         return impl_->persist(impl_->state.peer) ? PeerSettingsOutcome::Applied
                                                  : PeerSettingsOutcome::AppliedButNotPersisted;
     });
@@ -840,17 +1298,13 @@ Result<bool> FlowSession::refreshSettings() {
     return impl_->call([&]() -> Result<bool> {
         if (!impl_->state.peerChannelKnown || impl_->keyId.empty())
             return Error(ErrorCode::NotConnected, "Flow peer channel/keys unavailable");
-        SettingsReplyParameters reply{
-            .localChannel = wire::FlowChannelId(impl_->config.localChannel),
-            .localKeyboardChannel = wire::KeyboardChannelId(impl_->config.localKeyboardChannel),
-            .peerChannel = wire::FlowChannelId(impl_->state.peerChannel),
-            .peerKeyboardChannel = wire::KeyboardChannelId(impl_->state.peerKeyboardChannel),
-            .counter = wire::SettingsCounterValue(impl_->state.lastSettingsCounter + 1),
-        };
-        if (!impl_->send(impl_->settingsFrame({}, reply, {}), SendFrame::Kind::Settings,
-                         SendFailurePolicy::KeepSession))
+        const auto frame = impl_->explicitSettingsFrame({});
+        if (!frame)
+            return frame.error();
+        if (!impl_->send(frame, SendFrame::Kind::Settings, SendFailurePolicy::KeepSession))
             return Error(ErrorCode::Io, "failed to refresh peer Settings");
-        impl_->state.lastSettingsCounter = reply.counter.value();
+        impl_->receivedSettingsSnapshot.reset();
+        impl_->state.lastSettingsCounter = impl_->decodedSettingsBody(impl_->localSettingsBody)->counter;
         return true;
     });
 }
@@ -868,6 +1322,44 @@ Result<bool> FlowSession::removePeer() {
                 SendFrame::Kind::Removal))
             return false;
         impl_->removed();
+        return true;
+    });
+}
+Result<bool> FlowSession::useLocalSettingsSnapshot(const Bytes& body) {
+    return impl_->call([&]() -> Result<bool> {
+        const auto decoded = impl_->decodedSettingsBody(body);
+        if (!decoded || decoded->senderChannel != impl_->config.localChannel ||
+            !impl_->completeUpdateTopology(*decoded))
+            return Error(ErrorCode::Protocol, "incompatible shared device Settings snapshot");
+        const auto local = impl_->decodedSettingsBody(impl_->localSettingsBody);
+        if ((local && decoded->counter < local->counter) ||
+            (impl_->receivedSettingsSnapshot && decoded->counter < impl_->receivedSettingsSnapshot->counter))
+            return Error(ErrorCode::Protocol, "stale shared device Settings snapshot");
+        impl_->localSettingsBody = body;
+        impl_->receivedSettingsSnapshot.reset();
+        return true;
+    });
+}
+Result<bool> FlowSession::sendSettingsSnapshot(const Bytes& body) {
+    return impl_->call([&]() -> Result<bool> {
+        const auto decoded = impl_->decodedSettingsBody(body);
+        if (!decoded || decoded->senderChannel != impl_->config.localChannel ||
+            !impl_->state.peerChannelKnown || impl_->keyId.empty() ||
+            decoded->counter < impl_->state.lastSettingsCounter)
+            return Error(ErrorCode::Protocol, "invalid/stale coordinated Settings broadcast");
+        const auto own = std::ranges::find_if(decoded->rows, [&](const auto& row) {
+            return row.channel == impl_->config.localChannel && row.hostName == impl_->config.localHostName;
+        });
+        if (own == decoded->rows.end() || !impl_->codec->settingsTableBody(*decoded))
+            return Error(ErrorCode::Protocol, "coordinated Settings lacks the local host");
+        impl_->preparedSettingsBody.clear();
+        const auto frame = impl_->codec->deviceFrame(body, impl_->slot(), wire::DevicePacketProfile::Settings,
+            impl_->config.bootstrapId, impl_->config.bootstrapKey, impl_->keyId, impl_->key,
+            impl_->config.keyboardLinkTail);
+        if (!impl_->send(frame, SendFrame::Kind::Settings, SendFailurePolicy::KeepSession))
+            return Error(ErrorCode::Io, "failed to queue coordinated Settings");
+        impl_->state.lastSettingsCounter = decoded->counter;
+        impl_->receivedSettingsSnapshot.reset();
         return true;
     });
 }
@@ -943,10 +1435,12 @@ std::optional<Clock::time_point> FlowSession::nextDeadline() const {
         if (!deadline || value < *deadline)
             deadline = value;
     };
-    if (!impl_->state.peerChannelKnown)
-        include(impl_->timers.startedAt + impl_->config.handshakeTimeout);
+    if (const auto handshake = impl_->handshakeDeadline())
+        include(*handshake);
     if (impl_->timers.partialFrameSince)
         include(*impl_->timers.partialFrameSince + impl_->config.partialFrameTimeout);
+    if (const auto idle = impl_->idleDeadline())
+        include(*idle);
     if (impl_->inbound() && !impl_->keyId.empty())
         include(impl_->timers.lastHeartbeatAt + impl_->config.heartbeatInterval);
     if ((impl_->inbound() || impl_->state.readiness.ownerHandshakeObserved()) && impl_->switching.queuedRequest &&

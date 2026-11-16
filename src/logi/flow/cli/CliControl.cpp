@@ -5,22 +5,22 @@
 #include "logi/flow/cli/CliCommandOptions.hpp"
 #include "logi/flow/cli/CliControlProtocol.hpp"
 #include "logi/flow/cli/CliUsage.hpp"
+#include "logi/flow/cli/ControlClipboardPull.hpp"
+#include "logi/flow/cli/LocalControlClient.hpp"
+#include "logi/flow/cli/PeerState.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
 
 #include <algorithm>
-#include <array>
-#include <cerrno>
+#include <charconv>
 #include <iostream>
 #include <sstream>
-#include <system_error>
+#include <utility>
 #include <unistd.h>
 #include <vector>
 
 namespace logi::flow::cli {
 
 namespace {
-
-constexpr std::size_t kMaxControlLineBytes = std::size_t{2} * 1024 * 1024;
 
 std::string stdinToHex() {
     std::ostringstream buffer;
@@ -32,205 +32,16 @@ bool stdinHasPipeData() {
     return !isatty(STDIN_FILENO);
 }
 
-bool readControlLine(int fd, int timeoutMs, Bytes* response) {
-    if (fd < 0 || response == nullptr)
-        return false;
-    response->clear();
-    const auto started = Clock::now();
-    std::array<char, 8192> buffer{};
-    while (response->size() < kMaxControlLineBytes) {
-        const int remaining = timeoutMs - static_cast<int>(elapsedMs(started));
-        if (remaining <= 0 || !fdReadable(fd, remaining))
-            return false;
-        const ssize_t count = recv(fd, buffer.data(), buffer.size(), 0);
-        if (count > 0) {
-            if (static_cast<std::size_t>(count) > kMaxControlLineBytes - response->size())
-                return false;
-            response->append(buffer.data(), static_cast<std::size_t>(count));
-            const auto newline = response->find('\n');
-            if (newline != Bytes::npos) {
-                response->resize(newline + 1);
-                return true;
-            }
-            continue;
-        }
-        if (count == 0)
-            return !response->empty();
-        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
-            continue;
-        return false;
-    }
-    return false;
-}
-
-bool controlRoundTrip(const std::string& host, int port, const std::string& request, Bytes* response,
-                      std::ostream& err) {
-    UniqueFd fd(connectTcp(host, static_cast<std::uint16_t>(port), 2000, err));
-    if (!fd) {
-        const std::error_code error(errno, std::generic_category());
-        err << "failed to connect to control " << host << ":" << port << ": " << error.message() << "\n";
-        return false;
-    }
-    if (!writeAll(fd.get(), request)) {
-        err << "failed to write control request\n";
-        return false;
-    }
-    if (!readControlLine(fd.get(), 10000, response)) {
-        err << "control command timed out or returned an oversized response\n";
-        return false;
-    }
-    return true;
-}
-
-int commandClipboardPull(const std::string& host, int port, const Bytes& initialReply, std::ostream& out,
-                         std::ostream& err) {
-    const auto metadata = parseControlFields(initialReply);
-    if (!startsWith(initialReply, "ok")) {
-        out << initialReply;
-        return 1;
-    }
-    if (!metadata.contains("pending") || metadata.at("pending") != "1") {
-        out << initialReply;
-        return 0;
-    }
-
-    const std::string clipboardId = metadata.contains("clipboardId") ? metadata.at("clipboardId") : std::string{};
-    const std::string type = metadata.contains("type") ? metadata.at("type") : std::string{};
-    if (clipboardId.empty()) {
-        err << "clipboard pull response omitted clipboardId\n";
-        return 1;
-    }
-
-    auto requestChunk = [&](const std::string& request, const std::string& expectedType, std::uint64_t offset,
-                            std::uint64_t totalSize, Bytes* chunk) {
-        Bytes response;
-        if (!controlRoundTrip(host, port, request, &response, err))
-            return false;
-        std::string parseError;
-        if (!parseClipboardChunk(response, expectedType, clipboardId, offset, totalSize, chunk, &parseError)) {
-            err << parseError << "\n";
-            return false;
-        }
-        return true;
-    };
-
-    std::ostringstream result;
-    if (type == "text") {
-        std::uint64_t totalSize = 0;
-        if (!parseControlSize(metadata, "totalSize", kMaxClipboardTransferBytes, &totalSize)) {
-            err << "invalid clipboard text size\n";
-            return 1;
-        }
-        Bytes data;
-        data.reserve(static_cast<std::size_t>(totalSize));
-        for (std::uint64_t offset = 0; offset < totalSize;) {
-            const auto length = std::min<std::uint64_t>(kClipboardChunkBytes, totalSize - offset);
-            Bytes chunk;
-            const std::string request = "clipboard pull text-offset=" + std::to_string(offset) +
-                                        " length=" + std::to_string(length) + "\n";
-            if (!requestChunk(request, "text-chunk", offset, totalSize, &chunk))
-                return 1;
-            data += chunk;
-            offset += chunk.size();
-        }
-        result << "ok clipboard pending=1 type=text clipboardId=" << clipboardId << " format="
-               << (metadata.contains("format") ? metadata.at("format") : std::string{}) << " hex=" << bytesToHex(data)
-               << "\n";
-    } else if (type == "file") {
-        if (!metadata.contains("ready") || metadata.at("ready") != "1") {
-            out << initialReply;
-            return 0;
-        }
-        std::uint64_t count = 0;
-        if (!parseControlSize(metadata, "clipboardFileCount", 128, &count)) {
-            err << "invalid clipboard file count\n";
-            return 1;
-        }
-        struct PulledFile {
-            std::string nameHex;
-            std::string dataHex;
-            std::uint64_t size = 0;
-        };
-        std::vector<PulledFile> files;
-        files.reserve(static_cast<std::size_t>(count));
-        std::uint64_t totalBytes = 0;
-        for (std::size_t i = 0; i < static_cast<std::size_t>(count); ++i) {
-            const std::string prefix = "clipboardFile" + std::to_string(i);
-            if (!metadata.contains(prefix + "NameHex")) {
-                err << "clipboard file metadata omitted a filename\n";
-                return 1;
-            }
-            PulledFile file;
-            file.nameHex = metadata.at(prefix + "NameHex");
-            Bytes decodedName;
-            if (!decodeControlHex(file.nameHex, &decodedName)) {
-                err << "invalid clipboard filename encoding\n";
-                return 1;
-            }
-            if (!parseControlSize(metadata, prefix + "Size", kMaxClipboardTransferBytes, &file.size) ||
-                file.size > kMaxClipboardTransferBytes - totalBytes) {
-                err << "clipboard file set exceeds size limit\n";
-                return 1;
-            }
-            totalBytes += file.size;
-            Bytes data;
-            data.reserve(static_cast<std::size_t>(file.size));
-            for (std::uint64_t offset = 0; offset < file.size;) {
-                const auto length = std::min<std::uint64_t>(kClipboardChunkBytes, file.size - offset);
-                Bytes chunk;
-                const std::string request = "clipboard pull file-index=" + std::to_string(i) +
-                                            " offset=" + std::to_string(offset) +
-                                            " length=" + std::to_string(length) + "\n";
-                if (!requestChunk(request, "file-chunk", offset, file.size, &chunk))
-                    return 1;
-                data += chunk;
-                offset += chunk.size();
-            }
-            file.dataHex = bytesToHex(data);
-            files.push_back(std::move(file));
-        }
-        result << "ok clipboard pending=1 type=file clipboardId=" << clipboardId << " clipboardFileCount="
-               << files.size();
-        for (std::size_t i = 0; i < files.size(); ++i)
-            result << " clipboardFile" << i << "NameHex=" << files[i].nameHex << " clipboardFile" << i
-                   << "Hex=" << files[i].dataHex;
-        result << "\n";
-    } else {
-        err << "unsupported clipboard pull response type: " << type << "\n";
-        return 1;
-    }
-
-    const std::string output = result.str();
-    out << output;
-    out.flush();
-    if (!out) {
-        err << "could not write clipboard data to stdout; update remains pending\n";
-        return 1;
-    }
-
-    Bytes ack;
-    if (!controlRoundTrip(host, port, makeClipboardAckRequest(clipboardId), &ack, err) ||
-        !isClipboardAckSuccess(ack)) {
-        err << "clipboard data was retrieved but could not be acknowledged\n";
-        return 1;
-    }
-    return 0;
-}
-
 }  // namespace
 
 bool queryControlStatus(const std::string& host, int port, Bytes* reply) {
     std::ostringstream ignored;
-    UniqueFd fd(connectTcp(host, static_cast<std::uint16_t>(port), 500, ignored));
-    if (!fd)
-        return false;
-    if (!writeAll(fd.get(), "status\n"))
-        return false;
-    Bytes response;
-    if (!readControlLine(fd.get(), 1000, &response))
+    LocalControlClient client(host, port, {.connectMs = 500, .readMs = 1000}, ignored);
+    auto result = client.exchange("status\n");
+    if (!result.complete())
         return false;
     if (reply)
-        *reply = std::move(response);
+        *reply = std::move(result.response);
     return true;
 }
 
@@ -280,21 +91,70 @@ int commandStatus(const Args& args, std::ostream& out, std::ostream& err) {
     return 0;
 }
 
-int waitForAdvertiseCompletion(const std::string& host, int port, int timeoutMs, std::ostream& out) {
+int waitForAdvertiseCompletion(const std::string& host, int port, int timeoutMs, std::ostream& out,
+                               const std::string& peerId, bool additive) {
     const auto start = Clock::now();
+    auto target = peerId;
     while (elapsedMs(start) < timeoutMs) {
         Bytes status;
-        if (queryControlStatus(host, port, &status) && status.find("connected=1") != Bytes::npos) {
-            out << "advertise completed: peer connected\n";
-            return 0;
+        if (queryControlStatus(host, port, &status)) {
+            const auto fields = parseControlFields(status);
+            if (additive && target.empty() && fields.contains("pairingPeerId"))
+                target = fields.at("pairingPeerId");
+            bool completed = !additive && target.empty() && fields.contains("connected") &&
+                             fields.at("connected") == "1";
+            for (const auto& [key, value] : fields) {
+                if (!target.empty() && key.starts_with("peer") && key.ends_with(".id") && value == target) {
+                    const auto prefix = key.substr(0, key.size() - 2);
+                    completed = fields.contains(prefix + "paired") && fields.at(prefix + "paired") == "1" &&
+                                fields.contains(prefix + "ready") && fields.at(prefix + "ready") == "1";
+                }
+            }
+            if (completed) {
+                out << "advertise completed: requested peer connected\n";
+                return 0;
+            }
         }
         const int remaining = timeoutMs - static_cast<int>(elapsedMs(start));
         sleepMs(std::min(250, std::max(1, remaining)));
     }
+    if (additive) {
+        out << "pairing did not reach ready state before the timeout\n";
+        return 1;
+    }
     return 0;
 }
 
-int commandControl(const Args& args, std::ostream& out, std::ostream& err) {
+int commandControl(const Args& inputArgs, std::ostream& out, std::ostream& err) {
+    Args args = inputArgs;
+    std::string routing;
+    for (const auto* name : {"peer-id", "connection", "request-id"}) {
+        const std::string option = std::string("--") + name;
+        const auto value = argValue(args, option);
+        if (value.empty() && !hasArg(args, option) && !hasArg(args, option + "="))
+            continue;
+        bool valid = validPeerId(value);
+        if (std::string_view(name) != "peer-id") {
+            std::uint64_t number = 0;
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), number);
+            valid = !value.empty() && parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size();
+        }
+        if (!valid) {
+            err << "invalid " << option << "\n";
+            return 2;
+        }
+        routing += " " + std::string(name) + "=" + value;
+        for (std::size_t i = 0; i < args.size();) {
+            if (args[i] == option) {
+                args.erase(args.begin() + static_cast<std::ptrdiff_t>(i),
+                           args.begin() + static_cast<std::ptrdiff_t>(std::min(i + 2, args.size())));
+            } else if (args[i].starts_with(option + "=")) {
+                args.erase(args.begin() + static_cast<std::ptrdiff_t>(i));
+            } else {
+                ++i;
+            }
+        }
+    }
     std::string host = argValue(args, "--host");
     if (host.empty())
         host = "127.0.0.1";
@@ -367,6 +227,8 @@ int commandControl(const Args& args, std::ostream& out, std::ostream& err) {
             }
             if (hasArg(args, "--pair"))
                 request += " pair";
+            if (hasArg(args, "--add"))
+                request += " add";
             request += "\n";
             if (!ok || advertiseBlockMs <= 0 || advertiseBlockMs > 600000) {
                 err << "invalid advertise duration; use --seconds/--ms up to 600s\n";
@@ -519,29 +381,53 @@ int commandControl(const Args& args, std::ostream& out, std::ostream& err) {
         err << "unknown control command: " << mode << "\n";
         return 2;
     }
-    UniqueFd fd(connectTcp(host, static_cast<std::uint16_t>(port), 2000, err));
-    if (!fd) {
-        const std::error_code error(errno, std::generic_category());
-        err << "failed to connect to control " << host << ":" << port << ": " << error.message() << "\n";
+    if (!routing.empty()) {
+        if (mode != "switch" && mode != "unpair" && mode != "peer-enable" && mode != "peer-disable" &&
+            mode != "clipboard" && mode != "clip") {
+            err << "peer routing options are not valid for " << mode << "\n";
+            return 2;
+        }
+        request.insert(request.size() - 1, routing);
+    }
+    if (!routing.empty() || (mode == "advertise" && hasArg(args, "--add"))) {
+        Bytes status;
+        if (!queryControlStatus(host, port, &status)) {
+            err << "could not verify multi-peer daemon capability\n";
+            return 1;
+        }
+        auto fields = parseControlFields(status);
+        if (fields["protocolVersion"] != "2" || fields["capabilities"] != "multi-peer") {
+            err << "peer routing and additive pairing require a multi-peer-capable daemon\n";
+            return 1;
+        }
+    }
+    LocalControlClient client(host, port, {.readMs = responseTimeoutMs}, err);
+    const auto result = client.exchange(request);
+    if (!result.complete()) {
+        client.reportFailure(result, err);
         return 1;
     }
-    if (!writeAll(fd.get(), request)) {
-        err << "failed to write control request\n";
-        return 1;
+    const auto& reply = result.response;
+    if (clipboardPull) {
+        std::string pinned = routing;
+        const auto fields = parseControlFields(reply);
+        if (fields.contains("peer-id") && fields.contains("connection"))
+            pinned = " peer-id=" + fields.at("peer-id") + " connection=" + fields.at("connection");
+        const auto exchange = [&](const Bytes& command, Bytes* response) {
+            auto qualified = command;
+            if (!pinned.empty() && !qualified.empty())
+                qualified.insert(qualified.size() - 1, pinned);
+            return controlRoundTrip(host, port, qualified, *response, err);
+        };
+        return commandClipboardPull(reply, exchange, out, err);
     }
-    Bytes reply;
-    if (!readControlLine(fd.get(), responseTimeoutMs, &reply)) {
-        err << "control command timed out or returned an oversized response\n";
-        return 1;
-    }
-    if (clipboardPull)
-        return commandClipboardPull(host, port, reply, out, err);
     out << reply;
     out.flush();
     if (!startsWith(reply, "ok"))
         return 1;
     if (advertiseBlockMs > 0)
-        return waitForAdvertiseCompletion(host, port, advertiseBlockMs, out);
+        return waitForAdvertiseCompletion(host, port, advertiseBlockMs, out,
+                                          parseControlFields(reply)["peer-id"], hasArg(args, "--add"));
     return 0;
 }
 
@@ -608,7 +494,7 @@ int commandPair(const Args& args, std::ostream& out, std::ostream& err) {
         controlArgs.push_back("--peer");
         controlArgs.push_back(explicitPeer);
     }
-    controlArgs.push_back("--pair");
+    controlArgs.push_back("--add");
     if (noBlock)
         controlArgs.push_back("--no-block");
 
@@ -618,7 +504,7 @@ int commandPair(const Args& args, std::ostream& out, std::ostream& err) {
 
     const int result = commandControl(controlArgs, out, err);
     if (result != 0) {
-        err << "pair failed: daemon control socket is not available; start logi-flow-cli daemon first\n";
+        err << "pair did not complete; check the daemon response and peer status\n";
     }
     return result;
 }

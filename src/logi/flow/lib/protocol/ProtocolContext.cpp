@@ -49,6 +49,19 @@ core::Result<Bytes> ProtocolContext::settingsBody(const SettingsPacket& settings
     return body;
 }
 
+core::Result<Bytes> ProtocolContext::settingsTableBody(const DecodedSettings& settings) const {
+    auto body = settingsTableBodyWithIdentity(identity_, settings);
+    if (body.empty())
+        return invalid("invalid exact Settings table");
+    return body;
+}
+
+core::Result<HostRemovalSettings> ProtocolContext::hostRemovalBodies(
+    const DecodedSettings& current, const std::string& localHost, std::uint32_t localChannel,
+    const std::string& targetHost, std::uint32_t targetChannel) const {
+    return hostRemovalBodiesWithIdentity(identity_, current, localHost, localChannel, targetHost, targetChannel);
+}
+
 core::Result<Bytes> ProtocolContext::removalBody(std::uint32_t local, std::uint32_t peer, std::uint32_t counter) const {
     auto body = removalBodyWithIdentity(identity_, local, peer, counter);
     if (body.empty())

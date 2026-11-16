@@ -11,20 +11,20 @@ void OutboundQueue::queueSavedPeerOutbound(const std::string& address, const std
                                            const std::string& hostName, const char* source) {
     if (outboundSessionActive)
         return;
-    if (queuedSavedPeerOutbound || !pendingOutboundPeer.empty())
+    if (connection.queuedSavedPeerOutbound || !connection.pendingOutboundPeer.empty())
         return;
     if (!matcher.reconnectLooksLikeSavedPeer(address, channel, hostName))
         return;
-    if (logi::flow::cli::elapsedMs(daemonStart) - lastSavedPeerOutboundMs < 5000)
+    if (logi::flow::cli::elapsedMs(daemonStart) - connection.lastSavedPeerOutboundMs < 5000)
         return;
-    pendingOutboundPeer = address;
-    queuedSavedPeerOutbound = true;
+    connection.pendingOutboundPeer = address;
+    connection.queuedSavedPeerOutbound = true;
     out << "queued guarded outbound to " << address << " after " << source << "\n";
 }
 
 void OutboundQueue::queuePairingOutbound(const std::string& address, const char* source) {
     if (!adState.pairingAdvertiseActive(daemonStart) || peerState.valid || !peerAddress.empty() ||
-        !pendingOutboundPeer.empty() || address.empty())
+        !connection.pendingOutboundPeer.empty() || address.empty())
         return;
     const bool sourceIsDiscovery = std::string_view(source) == std::string_view("discovery");
     const bool sourceIsPingAfterRemove =
@@ -51,7 +51,7 @@ void OutboundQueue::queuePairingOutbound(const std::string& address, const char*
     if (adState.pairOutboundAttempted)
         return;
     adState.pairOutboundAttempted = true;
-    pendingOutboundPeer = address;
+    connection.pendingOutboundPeer = address;
     out << "queued pairing outbound to " << address << " after " << source << "\n";
 }
 

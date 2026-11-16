@@ -545,6 +545,32 @@ void testSetupDeviceSelectionAndIdentity() {
     missingRuntimeSerial.uniq.clear();
     require(cli::configuredDeviceMatches(configuredMouse, missingRuntimeSerial),
             "stored-path fallback failed when the current HID interface has no serial");
+    require(cli::resolveConfiguredDevice(configuredMouse, {missingRuntimeSerial}).has_value(),
+            "compatible path fallback did not resolve without a runtime serial");
+    for (const bool missingConfiguredSerial : {false, true}) {
+        auto configured = configuredMouse;
+        if (missingConfiguredSerial)
+            configured.uniq.clear();
+        for (const bool vendorMismatch : {false, true}) {
+            auto other = missingRuntimeSerial;
+            if (vendorMismatch)
+                other.vendorId ^= 1;
+            else
+                other.productId ^= 1;
+            require(!cli::configuredDeviceMatches(configured, other) &&
+                        !cli::resolveConfiguredDevice(configured, {other}),
+                    "path fallback accepted conflicting hardware IDs without serials");
+            other.uniq = configuredMouse.uniq;
+            require(!cli::configuredDeviceMatches(configured, other) &&
+                        !cli::resolveConfiguredDevice(configured, {other}),
+                    "matching serial or path bypassed conflicting hardware IDs");
+        }
+    }
+    auto legacy = configuredMouse;
+    legacy.uniq.clear();
+    legacy.vendorId = legacy.productId = 0;
+    require(cli::configuredDeviceMatches(legacy, missingRuntimeSerial),
+            "unspecified legacy hardware IDs stopped acting as wildcards");
 }
 
 cli::SetupRuntime setupRuntime(bool interactive = false) {
@@ -788,13 +814,15 @@ void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
     const std::string localHostName = "linux-peer";
     const std::string broadcastAddress = "192.0.2.255";
     const std::string configuredPeerAddress = "192.0.2.172";
-    std::string advertisePeerAddress = configuredPeerAddress;
-    std::string pendingOutboundPeer = configuredPeerAddress;
-    bool queuedSavedPeerOutbound = true;
+    cli::PeerConnectionState connection{
+        .reconnectEnabled = true,
+        .savedPeerPresenceEnabled = true,
+        .savedPeerReconnectEnabled = true,
+        .advertisePeerAddress = configuredPeerAddress,
+        .pendingOutboundPeer = configuredPeerAddress,
+        .queuedSavedPeerOutbound = true,
+    };
     bool flowServiceEnabled = true;
-    bool savedPeerPresenceEnabled = true;
-    bool savedPeerReconnectEnabled = true;
-    bool reconnectEnabled = true;
     const bool manualAdvertise = true;
     const bool noReconnect = false;
     std::ostringstream output;
@@ -814,14 +842,9 @@ void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
         .peerAddress = configuredPeerAddress,
         .broadcastAddress = broadcastAddress,
         .flowServiceEnabled = flowServiceEnabled,
-        .savedPeerPresenceEnabled = savedPeerPresenceEnabled,
-        .savedPeerReconnectEnabled = savedPeerReconnectEnabled,
-        .reconnectEnabled = reconnectEnabled,
+        .connection = connection,
         .manualAdvertise = manualAdvertise,
         .noReconnect = noReconnect,
-        .advertisePeerAddress = advertisePeerAddress,
-        .pendingOutboundPeer = pendingOutboundPeer,
-        .queuedSavedPeerOutbound = queuedSavedPeerOutbound,
         .out = output,
         .scanFromDaemon = {},
         .reloadDeviceSettings = {},
@@ -843,7 +866,7 @@ void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
     }
     auto flowSockets = socketPair();
     bool outboundUnpair = false;
-    int outboundSocket = flowSockets[0].get();
+    cli::AsyncSessionWriter outboundTransport(flowSockets[0].get());
     cli::HidSwitchPolicy pendingHidPolicy;
     const std::uint32_t keyboardChannel = 0;
     const cli::Bytes keyboardTail;
@@ -880,7 +903,7 @@ void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
         .controlInput = controlInput,
         .dispatcher = dispatcher,
         .protocol = protocol,
-        .socket = outboundSocket,
+        .transport = outboundTransport,
         .outbound = true,
         .unpairRequested = outboundUnpair,
         .switchPolicy = pendingHidPolicy,
@@ -936,11 +959,11 @@ void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
     require(std::get<cli::ControlAction>(response) == cli::ControlAction::Unpair,
             "active unpair did not request session teardown");
     require(!peer.valid, "unpair retained the active peer state");
-    require(!savedPeerPresenceEnabled && !savedPeerReconnectEnabled && !reconnectEnabled,
+    require(!connection.savedPeerPresenceEnabled && !connection.savedPeerReconnectEnabled && !connection.reconnectEnabled,
             "unpair left saved-peer discovery/reconnect enabled");
     require(advertising.untilMs == 0 && !advertising.pairAdvertise,
             "unpair left the advertisement window active");
-    require(advertisePeerAddress.empty() && pendingOutboundPeer.empty() && !queuedSavedPeerOutbound,
+    require(connection.advertisePeerAddress.empty() && connection.pendingOutboundPeer.empty() && !connection.queuedSavedPeerOutbound,
             "unpair did not cancel queued outbound reconnect work");
     require(!std::filesystem::exists(stateFile) && !std::filesystem::exists(lastPeerFile),
             "unpair retained a persisted or forensic peer snapshot");

@@ -2,6 +2,7 @@
 
 #include "logi/flow/cli/CliCommon.hpp"
 #include "logi/flow/cli/ClipboardSessionScope.hpp"
+#include "logi/flow/cli/DeviceSettingsState.hpp"
 #include "logi/flow/cli/SessionControlHandler.hpp"
 #include "logi/flow/cli/SessionEffects.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
@@ -27,7 +28,7 @@ InboundSessionResult runInboundSession(SessionRuntimeContext& ctx, int socket, c
     ClipboardSessionScope clipboardScope(ctx.clipboardState);
     SessionEffects effects{
         .transport = writer,
-        .localHost = ctx.localHostName,
+        .localHost = ctx.config.localHostName,
         .flow = ctx.peerFlow,
         .clipboard = ctx.clipboardState,
         .hid = ctx.hidSwitcher,
@@ -44,12 +45,16 @@ InboundSessionResult runInboundSession(SessionRuntimeContext& ctx, int socket, c
             [&](session::SessionEvent::Kind event, const session::SessionSnapshot&) {
                 if (event == session::SessionEvent::Kind::PeerUpdated ||
                     event == session::SessionEvent::Kind::SettingsFinalized) {
-                    ctx.reconnectEnabled = ctx.savedPeerReconnectEnabled = !ctx.noReconnect;
-                    ctx.savedPeerPresenceEnabled = true;
+                    ctx.connection.reconnectEnabled = ctx.connection.savedPeerReconnectEnabled = !ctx.config.noReconnect;
+                    ctx.connection.savedPeerPresenceEnabled = true;
                 }
             },
         .learnKeyboard = ctx.observeKeyboardIdentity,
         .switchSignal = {},
+        .localSettingsUpdated = [&](const Bytes& body) {
+            if (ctx.deviceSettings)
+                static_cast<void>(ctx.deviceSettings->update(body));
+        },
     };
     session::FlowSession protocol(std::move(config), [&](const auto& action) { return effects(action); });
     effects.protocol = &protocol;
@@ -60,8 +65,8 @@ InboundSessionResult runInboundSession(SessionRuntimeContext& ctx, int socket, c
         result.frames = static_cast<int>(state.frames);
         ctx.peerFlow.ownership = protocol.ownership();
     };
-    const auto start = protocol.start(session::SessionTime::now());
-    if (!start || !start.value())
+    const auto start = protocol.begin(session::SessionTime::now());
+    if (!start || start.value() != session::SessionProgress::Connected)
         return result;
     sync();
     SessionControlHandler control{
@@ -70,14 +75,14 @@ InboundSessionResult runInboundSession(SessionRuntimeContext& ctx, int socket, c
         .controlInput = ctx.preSessionControl.controlInput,
         .dispatcher = ctx.preSessionControl.dispatcher,
         .protocol = protocol,
-        .socket = socket,
+        .transport = writer,
         .outbound = false,
         .unpairRequested = result.unpairRequested,
         .switchPolicy = switchPolicy,
         .peerState = ctx.peerState,
         .localKeyboardChannel = ctx.localKeyboardChannel,
         .keyboardLinkTail = ctx.keyboardLinkTail,
-        .localHostName = ctx.localHostName,
+        .localHostName = ctx.config.localHostName,
         .clipboardState = ctx.clipboardState,
         .out = ctx.out};
     auto importHost = [&] {
@@ -91,31 +96,31 @@ InboundSessionResult runInboundSession(SessionRuntimeContext& ctx, int socket, c
         importHost();
         sync();
     };
-    while ((ctx.runForever || elapsedMs(loopStart) < timeoutMs) && connected && !result.unpairRequested) {
+    while ((ctx.config.runForever || elapsedMs(loopStart) < timeoutMs) && connected && !result.unpairRequested) {
         importHost();
         ctx.hidSwitcher.setEnabled(control.dispatcher.flowServiceEnabled && ctx.peerState.enabled);
-        ctx.hidSwitcher.pollOwnership(protocol.ownership(), lib::flowSlotFromLocalChannel(ctx.localChannel), ctx.err);
-        const auto tick = protocol.tick(session::SessionTime::now(), session::TickMode::TransportBusy);
+        ctx.hidSwitcher.pollOwnership(protocol.ownership(), lib::flowSlotFromLocalChannel(ctx.config.localChannel), ctx.err);
+        const auto tick = protocol.advance(session::SessionTime::now(), session::TickMode::TransportBusy);
         sync();
-        if (!tick || !tick.value() ||
-            !serviceClipboardSession(socket, protocol.sessionKeyId(), protocol.sessionKey(), ctx.localHostName,
+        if (!tick || tick.value() != session::SessionProgress::Connected ||
+            !serviceClipboardSession(writer, protocol.sessionKeyId(), protocol.sessionKey(), ctx.config.localHostName,
                                      ctx.clipboardState, ctx.err) ||
             !writer.flush())
             break;
         processControl();
         if (!connected || result.unpairRequested)
             break;
-        const int maximumWait = std::min(static_cast<int>(ctx.flowSocketReadMs), ctx.hidSwitcher.ownershipPollMs());
+        const int maximumWait = std::min(static_cast<int>(ctx.config.flowSocketReadMs), ctx.hidSwitcher.ownershipPollMs());
         const int wait = sessionWaitMs(protocol, writer.pending(), maximumWait);
         if (!fdReadable(socket, wait)) {
-            const auto idle = protocol.tick(session::SessionTime::now());
+            const auto idle = protocol.advance(session::SessionTime::now());
             sync();
-            if (!idle || !idle.value())
+            if (!idle || idle.value() != session::SessionProgress::Connected)
                 break;
             if (ctx.adState.advertisingActive(ctx.daemonStart))
                 ctx.presence.broadcast();
-            if ((ctx.udpFd >= 0 && fdReadable(ctx.udpFd, static_cast<int>(ctx.outboundUdpPollMs))) ||
-                (ctx.udpPeerFd >= 0 && fdReadable(ctx.udpPeerFd, static_cast<int>(ctx.outboundUdpPollMs))))
+            if ((ctx.udpFd >= 0 && fdReadable(ctx.udpFd, static_cast<int>(ctx.config.outboundUdpPollMs))) ||
+                (ctx.udpPeerFd >= 0 && fdReadable(ctx.udpPeerFd, static_cast<int>(ctx.config.outboundUdpPollMs))))
                 ctx.discovery.drain();
             processControl();
             continue;
@@ -129,9 +134,9 @@ InboundSessionResult runInboundSession(SessionRuntimeContext& ctx, int socket, c
         if (count <= 0)
             break;
         const auto received =
-            protocol.receive({bytes.data(), static_cast<std::size_t>(count)}, session::SessionTime::now());
+            protocol.processInput({bytes.data(), static_cast<std::size_t>(count)}, session::SessionTime::now());
         sync();
-        if (!received || !received.value())
+        if (!received || received.value() != session::SessionProgress::Connected)
             break;
     }
     result.connected = connected;

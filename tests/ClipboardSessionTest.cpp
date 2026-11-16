@@ -1,4 +1,5 @@
 #include "logi/flow/cli/ClipboardSession.hpp"
+#include "logi/flow/cli/CliClipboard.hpp"
 #include "logi/flow/cli/ClipboardSourceIdentity.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
 #include "logi/flow/lib/FlowProtocol.hpp"
@@ -9,12 +10,14 @@
 #include <fcntl.h>
 
 #include <chrono>
+#include <cerrno>
 #include <future>
 #include <iostream>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 namespace {
 namespace cli = logi::flow::cli;
@@ -41,42 +44,46 @@ struct Session {
     std::ostringstream out;
     std::ostringstream err;
 
-    Session() {
+    explicit Session(cli::AsyncSessionWriter::Limits limits = {}) {
         int pair[2];
         require(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0, "socketpair failed");
         sender.reset(pair[0]);
         receiver.reset(pair[1]);
-        writer = std::make_unique<cli::AsyncSessionWriter>(sender.get());
+        writer = std::make_unique<cli::AsyncSessionWriter>(sender.get(), limits);
     }
 
     void inject(const Bytes& body) {
         std::string klass;
         Bytes payload;
         require(!body.empty() && flow::parseFarsPacket(body, &klass, &payload), "invalid synthetic body");
-        require(cli::handleClipboardPacket(sender.get(), keyId, key, "local", state, klass, payload, out, err),
+        require(cli::handleClipboardPacket(*writer, keyId, key, "local", state, klass, payload, out, err),
                 "clipboard packet unrecognized");
     }
 
     void service() {
-        require(cli::serviceClipboardSession(sender.get(), keyId, key, "local", state, err), "service failed");
+        require(cli::serviceClipboardSession(*writer, keyId, key, "local", state, err), "service failed");
     }
 
     Bytes drain() {
-        while (writer->pending())
-            require(writer->flush(), "writer flush failed");
         Bytes bytes;
-        char buffer[16384];
-        for (;;) {
-            auto count = recv(receiver.get(), buffer, sizeof(buffer), MSG_DONTWAIT);
-            if (count <= 0)
-                break;
-            bytes.append(buffer, static_cast<std::size_t>(count));
-        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        do {
+            require(writer->flush(), "writer flush failed");
+            char buffer[16384];
+            for (;;) {
+                const auto count = recv(receiver.get(), buffer, sizeof(buffer), MSG_DONTWAIT);
+                if (count < 0 && errno == EINTR)
+                    continue;
+                if (count <= 0)
+                    break;
+                bytes.append(buffer, static_cast<std::size_t>(count));
+            }
+        } while (writer->pending() && std::chrono::steady_clock::now() < deadline);
+        require(!writer->pending(), "writer did not drain before the deadline");
         return bytes;
     }
 
-    Packet receive() {
-        const Bytes wire = drain();
+    Packet decode(const Bytes& wire) const {
         flow::Frame frame;
         Bytes plaintext;
         require(!wire.empty() && flow::parseMarconiFrame(wire, &frame), "missing or invalid response frame");
@@ -90,6 +97,8 @@ struct Session {
                 "response is not clipboard GlobalData");
         return inner;
     }
+
+    Packet receive() { return decode(drain()); }
 
     void update(const std::string& format = "text/plain", const std::string& clipboard = "clip") {
         inject(flow::makeClipboardUpdateBody("remote", clipboard, {format}));
@@ -282,7 +291,7 @@ void testReceiveDiagnosticsDoNotExposeClipboard() {
     Session session;
     session.inject(flow::makeClipboardUpdateBody("remote", "clip", {"file", "SECRET FORMAT"}));
     require(session.receive().klass == "GetFileDescriptorsPacket", "file update lost descriptor request");
-    require(cli::handleClipboardPacket(session.sender.get(), session.keyId, session.key, "local", session.state,
+    require(cli::handleClipboardPacket(*session.writer, session.keyId, session.key, "local", session.state,
         "FileDescriptorsPacket", "SECRET MALFORMED PAYLOAD", session.out, session.err), "malformed packet unrecognized");
     require(session.state.requestActive, "diagnostics changed malformed-response behavior");
     const auto request = session.state.lastRequestedRemoteRequestId;
@@ -427,6 +436,137 @@ void testSameSizeEditRejectsRemainingRanges() {
             "same-size source edit produced a mixed-version file");
 }
 
+template <typename Done>
+void await(Done done) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    do {
+        if (done())
+            return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (std::chrono::steady_clock::now() < deadline);
+    throw std::runtime_error("clipboard transport completion timed out");
+}
+
+void testExplicitAdvertisementsShareFifo() {
+    TemporaryFile source;
+    for (const bool files : {false, true}) {
+        cli::AsyncSessionWriter::Limits limits;
+        limits.flushOnEnqueue = false;
+        Session session(limits);
+        session.state.rememberLocal("previous", "text/plain", "old");
+        session.state.localFileClipboardId = "previous-files";
+        session.state.localFileDescriptors = {source.descriptor};
+        require(session.writer->queueFrame("prefix"), "FIFO prefix rejected");
+        std::string message;
+        const auto result = files
+            ? cli::sendClipboardFileControlFrames(*session.writer, session.keyId, session.key, "local", session.state,
+                                                 {"file-hex=" + flow::bytesToHex(source.path)}, &message)
+            : cli::sendClipboardControlFrames(*session.writer, session.keyId, session.key, "local", session.state,
+                                             {"hex=68656c6c6f"}, &message);
+        require(result.starts_with("ok ") && session.writer->pending(), "explicit advertisement was not accepted");
+        const auto id = files ? session.state.localFileClipboardId : session.state.localClipboardId;
+        require(id.starts_with("local") && (files
+                    ? session.state.localClipboardId.empty() && session.state.localFileDescriptors.size() == 1
+                    : session.state.localData == "hello" && session.state.localFileClipboardId.empty() &&
+                          session.state.localFileDescriptors.empty()),
+                "accepted queued advertisement did not commit the matching clipboard state");
+        char byte;
+        require(recv(session.receiver.get(), &byte, 1, MSG_DONTWAIT) < 0 &&
+                    (errno == EAGAIN || errno == EWOULDBLOCK), "advertisement bypassed the session FIFO");
+        require(session.writer->sendControlFrame("heartbeat"), "FIFO heartbeat rejected");
+        const auto wire = session.drain();
+        require(wire.starts_with("prefix") && wire.ends_with("heartbeat"), "advertisement reordered control frames");
+        const auto packet = session.decode(wire.substr(6, wire.size() - 6 - 9));
+        std::string host, clipboard;
+        std::vector<std::string> formats;
+        require(packet.klass == "ClipboardUpdatePacket" &&
+                    flow::parseClipboardUpdatePayload(packet.payload, &host, &clipboard, &formats) &&
+                    host == "local" && clipboard == id && formats == std::vector<std::string>{files ? "file" : "text/plain"},
+                "explicit advertisement changed the encrypted clipboard update");
+    }
+}
+
+void testExplicitAdvertisementFailureKeepsState() {
+    TemporaryFile source;
+    for (const bool files : {false, true}) {
+        cli::AsyncSessionWriter::Limits limits;
+        limits.maxQueuedBytes = 1;
+        limits.flushOnEnqueue = false;
+        Session session(limits);
+        session.state.rememberLocal("previous", "text/plain", "keep");
+        session.state.localFileClipboardId = "previous-files";
+        session.state.localFileDescriptors = {source.descriptor};
+        std::string message = "unchanged";
+        const auto result = files
+            ? cli::sendClipboardFileControlFrames(*session.writer, session.keyId, session.key, "local", session.state,
+                                                 {"file-hex=" + flow::bytesToHex(source.path)}, &message)
+            : cli::sendClipboardControlFrames(*session.writer, session.keyId, session.key, "local", session.state,
+                                             {"hex=68656c6c6f"}, &message);
+        require(result == "error ClipboardUpdate write failed\n" && session.writer->failed() &&
+                    !session.writer->pending() && message == "unchanged", "advertisement failure was not reported");
+        require(session.state.localClipboardId == "previous" && session.state.localFormat == "text/plain" &&
+                    session.state.localData == "keep" && session.state.localFileClipboardId == "previous-files" &&
+                    session.state.localFileDescriptors.size() == 1 &&
+                    session.state.localFileDescriptors[0].filePath == source.path,
+                "failed advertisement replaced the previous clipboard state");
+        char byte;
+        require(recv(session.receiver.get(), &byte, 1, MSG_DONTWAIT) == 0 &&
+                    !session.writer->sendControlFrame("later"), "failed advertisement left the stream writable");
+    }
+}
+
+void testPreparedFramesDoNotWaitForSlowReader() {
+    Session session;
+    const int bufferSize = 4096;
+    require(setsockopt(session.sender.get(), SOL_SOCKET, SO_SNDBUF, &bufferSize, sizeof(bufferSize)) == 0,
+            "cannot limit the test socket buffer");
+    const Bytes prepared(1024 * 1024, 'F');
+    session.state.fileWorker = std::make_shared<cli::ClipboardTaskWorker>();
+    require(session.state.fileWorker->submit([prepared] { return cli::ClipboardTaskWorker::Result{prepared, {}}; }),
+            "prepared frame task rejected");
+    await([&] {
+        const auto start = std::chrono::steady_clock::now();
+        session.service();
+        require(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(250),
+                "clipboard service waited for the slow reader");
+        return session.writer->pending();
+    });
+    require(session.writer->sendControlFrame("heartbeat"), "heartbeat behind prepared data rejected");
+    require(session.drain() == prepared + "heartbeat", "prepared data and heartbeat did not share the FIFO");
+}
+
+void testExplicitPacketAndCompletionFailuresCloseSession() {
+    {
+        Session session;
+        session.receiver.reset();
+        session.inject(flow::makeClipboardUpdateBody("remote", "clip", {"text/plain"}));
+        require(session.writer->failed() && session.state.clipboardSessionFailed && !session.state.requestActive &&
+                    !cli::serviceClipboardSession(*session.writer, session.keyId, session.key, "local", session.state,
+                                                  session.err), "clipboard request write failure did not end the session");
+    }
+    {
+        cli::AsyncSessionWriter::Limits limits;
+        limits.maxQueuedBytes = 4;
+        Session session(limits);
+        session.state.requestActive = true;
+        session.state.requestDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        session.state.remoteFiles.resize(1);
+        session.state.fileWorker = std::make_shared<cli::ClipboardTaskWorker>();
+        require(session.state.fileWorker->submit([] { return cli::ClipboardTaskWorker::Result{"oversized", {}}; }),
+                "oversized prepared task rejected before transport");
+        await([&] {
+            return !cli::serviceClipboardSession(*session.writer, session.keyId, session.key, "local", session.state,
+                                                 session.err);
+        });
+        require(session.writer->failed() && !session.writer->pending() && session.state.clipboardSessionFailed &&
+                    !session.state.requestActive && session.state.remoteFiles.empty(),
+                "prepared-frame rejection did not cancel clipboard state and close the stream");
+        char byte;
+        require(recv(session.receiver.get(), &byte, 1, MSG_DONTWAIT) == 0 &&
+                    !session.writer->queueFrame("late"), "prepared-frame failure allowed later output");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -439,6 +579,10 @@ int main() {
         testBackgroundServingAndAdvertisementValidation();
         testResetCancelsPreparedFrames();
         testSameSizeEditRejectsRemainingRanges();
+        testExplicitAdvertisementsShareFifo();
+        testExplicitAdvertisementFailureKeepsState();
+        testPreparedFramesDoNotWaitForSlowReader();
+        testExplicitPacketAndCompletionFailuresCloseSession();
     } catch (const std::exception& error) {
         std::cerr << "clipboard session test failed: " << error.what() << '\n';
         return 1;

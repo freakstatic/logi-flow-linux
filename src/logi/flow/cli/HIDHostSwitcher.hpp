@@ -21,6 +21,17 @@
 
 namespace logi::flow::cli {
 
+// Value snapshot for one peer connection. The worker never consults the
+// selected/legacy peer after a job has been queued.
+struct HidPeerTarget {
+    std::string peerId;
+    std::uint64_t connection = 0;
+    std::uint32_t localChannel = 0;
+    std::uint32_t peerChannel = 0;
+    std::uint32_t localKeyboardChannel = lib::unsetSettingsKeyboardChannel();
+    std::uint32_t peerKeyboardChannel = lib::unsetSettingsKeyboardChannel();
+};
+
 // Bridges inbound "SetCurrentHost" frames from the peer to the
 // local HID++ ChangeHost call. One worker and one replaceable pending job bound
 // resource use; generations cancel superseded work between device operations.
@@ -39,6 +50,10 @@ struct HIDHostSwitcher {
 
     void switchLocalHidToFlowChannel(std::uint32_t remoteFlowChannel, const char* prefix, bool switchToPeerSlot,
                                     HidSwitchPolicy policy = {});
+    void switchForPeer(const HidPeerTarget& target, std::uint32_t remoteFlowChannel, const char* prefix,
+                       bool toPeer, HidSwitchPolicy policy = {});
+    void cancelPeerSwitches(const std::string& peerId, std::uint64_t connection);
+    void resetPeerDedupState(const std::string& peerId, std::uint64_t connection);
     void refreshDeviceSettings();
     void setPeerKeyboardChannel(std::uint32_t channel);
     void cancelPendingSwitches();
@@ -50,6 +65,8 @@ struct HIDHostSwitcher {
     // Nonblocking on the Flow loop. Poll only the configured mouse's ChangeHost
     // currentHost on a worker, then publish native SetOwner after a positive
     // local observation. Never infer a peer owner from a timeout or switch ACK.
+    // Legacy fd-based publication helper. Active runners use pollOwnership and
+    // let FlowSession publish native owner actions through the explicit writer.
     bool serviceOwnership(FlowOwnership& ownership, bool canPublish, std::uint32_t localSlot,
                           int socket, const std::string& localHost, const Bytes& keyId, const Bytes& key,
                           bool* announced, std::ostream& err);
@@ -79,8 +96,18 @@ private:
     bool enabled = true;
     bool allowFallback = true;
     bool hadConfiguredMouse = false;
+    struct SwitchOrigin {
+        std::string peerId;
+        std::uint64_t connection = 0;
+        friend bool operator==(const SwitchOrigin&, const SwitchOrigin&) = default;
+    };
+    // Only the latest physical dispatch can be a duplicate. Keeping one entry
+    // also bounds state independently of reconnect count.
+    std::optional<SwitchOrigin> lastHidSwitchOrigin;
+    std::uint32_t lastKeyboardSwitchTarget = lib::unsetSettingsKeyboardChannel();
     struct SwitchJob {
         std::uint64_t generation = 0;
+        std::optional<SwitchOrigin> origin;
         std::uint32_t mouseTarget = 0;
         std::uint32_t keyboardTarget = lib::unsetSettingsKeyboardChannel();
         std::string prefix;
@@ -93,6 +120,7 @@ private:
     std::mutex workMutex;
     std::condition_variable workReady;
     std::optional<SwitchJob> pendingJob;
+    std::optional<SwitchOrigin> currentGenerationOrigin;
     std::vector<std::string> completedLogs;
     std::atomic<std::uint64_t> switchGeneration{0};
     bool stopping = false;
@@ -110,6 +138,10 @@ private:
     void resolveDevicePaths();
     void queueAsyncHidSwitch(std::uint32_t remoteFlowChannel, const char* prefix, bool switchToPeerSlot,
                              HidSwitchPolicy policy);
+    void queueSwitch(std::optional<SwitchOrigin> origin, std::uint32_t remoteFlowChannel,
+                     std::uint32_t mouseTarget, std::uint32_t keyboardTarget, const char* prefix,
+                     HidSwitchPolicy policy);
+    void resetDedupStateLocked();
     void runWorker();
     void drainLogs();
 };

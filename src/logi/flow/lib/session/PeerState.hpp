@@ -17,6 +17,8 @@ struct PeerState {
     std::uint32_t peerChannel = 0;
     std::uint32_t settingsCounter = 0;
     bool enabled = true;
+    // Host-owned persistent identifier, never serialized onto the Flow wire.
+    std::string peerId;
 };
 
 }  // namespace logi::flow::session

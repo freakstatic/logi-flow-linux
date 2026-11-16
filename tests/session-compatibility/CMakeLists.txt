@@ -5,13 +5,18 @@ target_compile_options(flow-session-compatibility-tests PRIVATE -Wall -Wextra -W
 add_dependencies(flow-session-compatibility-tests logi-flow-session-test-peer)
 
 foreach(scenario inbound inbound-peer-removal outbound outbound-local-removal outbound-vacant-slot fresh post-remove
-                 persistence-failure startup-reconnect startup-no-reconnect startup-remove-guard startup-no-peer
-                  readiness-ordering)
+                  persistence-failure connect-fixed-peer startup-reconnect startup-no-reconnect startup-remove-guard startup-no-peer
+                  readiness-ordering fresh-vacant-local-row device-settings-history device-settings-offline-unpair)
     add_test(NAME flow-session-${scenario}
         COMMAND flow-session-compatibility-tests $<TARGET_FILE:logi-flow-session-test-peer> ${scenario})
     set_tests_properties(flow-session-${scenario} PROPERTIES
         LABELS "session-compatibility" TIMEOUT 60 RESOURCE_LOCK flow-session-loopback)
 endforeach()
+
+add_test(NAME flow-session-fresh-settings-continuation
+    COMMAND flow-session-compatibility-tests $<TARGET_FILE:logi-flow-session-test-peer> fresh-settings-continuation)
+set_tests_properties(flow-session-fresh-settings-continuation PROPERTIES
+    LABELS "session-compatibility;pairing-policy" TIMEOUT 90 RESOURCE_LOCK flow-session-loopback)
 
 foreach(scenario input-safety keyboard-identity-refresh hid-control-inbound hid-control-outbound
                  scan-inbound scan-outbound scan-transition)

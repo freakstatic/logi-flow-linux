@@ -1,5 +1,6 @@
 
 #include "logi/flow/cli/ControlDispatcher.hpp"
+#include "logi/flow/cli/AdvertiseCommand.hpp"
 
 #include "logi/flow/cli/CliCommon.hpp"   // elapsedMs, tokenValue, parseInt, parseDouble, fmtFloat
 #include "logi/flow/cli/CliPeers.hpp"    // peersControlReply
@@ -18,7 +19,6 @@ namespace {
 // Daemon-local timeouts (ms) used only by the control dispatcher.
 // Kept here so the struct doesn't need them passed in.
 constexpr std::int64_t kMaxManualAdvertiseMs = 30000;
-constexpr std::int64_t kPairAdvertiseDiscoveryPreferMs = 3000;
 constexpr std::int64_t kDefaultControlScanMs = 3000;
 
 void clearRemoteClipboardFiles(ClipboardSyncState& state) {
@@ -78,141 +78,26 @@ ControlDispatchResult ControlDispatcher::handleServerControl(const logi::flow::c
         return r.str();
     }
     if (tokens[0] == "advertise") {
-        std::string secondsValue = logi::flow::cli::tokenValue(tokens, "seconds"),
-                    msValue = logi::flow::cli::tokenValue(tokens, "ms"),
-                    peerValue = logi::flow::cli::tokenValue(tokens, "peer");
-        const bool forcePair = std::find(tokens.begin(), tokens.end(), "pair") != tokens.end();
-        const bool forcePostRemove = std::find(tokens.begin(), tokens.end(), "after-remove") != tokens.end() ||
-                                     std::find(tokens.begin(), tokens.end(), "post-remove") != tokens.end();
-        if (std::find(tokens.begin(), tokens.end(), "stop") != tokens.end()) {
-            adState.untilMs = 0;
-            adState.pairAdvertise = false;
-            adState.pairOutboundAttempted = false;
-            adState.pairAdvertiseAfterRemove = false;
-            adState.pairAdvertiseDiscoveryOnlyUntilMs = 0;
-            savedPeerPresenceEnabled = reconnectEnabled;
-            savedPeerReconnectEnabled = reconnectEnabled;
-            advertisePeerAddress.clear();
-            pendingOutboundPeer.clear();
-            queuedSavedPeerOutbound = false;
-            adState.pingedBeaconSources.clear();
-            return "ok advertising=0 pairing=0 advertiseRemainingMs=0\n";
-        }
-        int durationMs = static_cast<int>(kMaxManualAdvertiseMs);
-        bool valueOk = true;
-        if (!msValue.empty()) {
-            auto v = logi::flow::cli::parseInt(msValue);
-            valueOk = v.has_value();
-            if (v)
-                durationMs = *v;
-        } else if (!secondsValue.empty()) {
-            auto v = logi::flow::cli::parseDouble(secondsValue);
-            valueOk = v && *v > 0.0 && *v <= 600.0;
-            if (valueOk)
-                durationMs = static_cast<int>(*v * 1000.0);
-        }
-        if (!peerValue.empty() && !logi::flow::cli::validIpOrAny(peerValue))
-            return "error invalid advertise peer address\n";
-        if (!valueOk || durationMs <= 0 || durationMs > 600000)
-            return "error invalid advertise duration; use seconds/ms up to 600s\n";
-        adState.untilMs = logi::flow::cli::elapsedMs(daemonStart) + durationMs;
-        adState.pairOutboundAttempted = false;
-        adState.pingedBeaconSources.clear();
-        adState.clearRemovePendingGuard("explicit advertise", daemonStart, removeGuardFile, out);
-        const bool pairInsteadOfSavedReconnect = forcePair || forcePostRemove || (peerState.valid && noReconnect);
-        if (pairInsteadOfSavedReconnect) {
-            if (peerState.valid) {
-                out << (forcePair ? "forcing" : "starting") << " pairing advertise; clearing saved peer "
-                    << peerState.peerHostName << "@" << peerState.peerAddress << "\n";
-            }
-            if (!logi::flow::cli::removePeerStateFile(stateFile))
-                out << "warning: failed to remove peer state " << stateFile << "\n";
-            if (!logi::flow::cli::removePeerStateFile(lastPeerFile))
-                out << "warning: failed to remove last-peer state " << lastPeerFile << "\n";
-            PersistedPeerState resetState;
-            resetState.localHostName = peerState.localHostName;
-            resetState.localChannel = static_cast<std::uint32_t>(localChannel);
-            peerState = resetState;
-            savedPeerPresenceEnabled = false;
-            savedPeerReconnectEnabled = false;
-            reconnectEnabled = false;
-            queuedSavedPeerOutbound = false;
-            adState.pairAdvertise = true;
-            adState.pairAdvertiseAfterRemove = forcePostRemove;
-            advertisePeerAddress = peerValue;
-            pendingOutboundPeer = advertisePeerAddress;
-            if (adState.pairAdvertiseAfterRemove && advertisePeerAddress.empty()) {
-                adState.pairAdvertiseDiscoveryOnlyUntilMs = std::min<std::int64_t>(
-                    adState.untilMs, logi::flow::cli::elapsedMs(daemonStart) + kPairAdvertiseDiscoveryPreferMs);
-                out << "pairing advertise is using post-remove handshake mode from control flag\n";
-                out << "pairing advertise after remove will briefly prefer InitiateDiscovery before beacon "
-                       "fallback\n";
-            } else {
-                adState.pairAdvertiseDiscoveryOnlyUntilMs = 0;
-            }
-            if (adState.advertisingActive(daemonStart)) {
-                if (!peerAddress.empty())
-                    udp.sendBroadcastPresenceTo(peerAddress);
-                if (!advertisePeerAddress.empty())
-                    udp.sendBroadcastPresenceTo(advertisePeerAddress);
-                udp.sendBroadcastPresenceTo(broadcastAddress);
-            }
-            return "ok advertising=1 pairing=1 forcePair=" + std::string(forcePair ? "1" : "0") +
-                   " postRemove=" + std::string(adState.pairAdvertiseAfterRemove ? "1" : "0") +
-                   " advertiseRemainingMs=" + std::to_string(adState.advertiseRemainingMs(daemonStart)) +
-                   (advertisePeerAddress.empty() ? std::string{} : " peer=" + advertisePeerAddress) + "\n";
-        }
-        if (peerState.valid) {
-            adState.pairAdvertise = false;
-            adState.pairAdvertiseAfterRemove = false;
-            adState.pairAdvertiseDiscoveryOnlyUntilMs = 0;
-            savedPeerPresenceEnabled = true;
-            savedPeerReconnectEnabled = !noReconnect;
-            advertisePeerAddress.clear();
-            if (savedPeerReconnectEnabled && !peerState.peerAddress.empty() && pendingOutboundPeer.empty()) {
-                pendingOutboundPeer = peerState.peerAddress;
-                queuedSavedPeerOutbound = true;
-                out << "queued saved-peer reconnect to " << peerState.peerAddress << " after advertise\n";
-            }
-            if (adState.advertisingActive(daemonStart)) {
-                if (!peerAddress.empty())
-                    udp.sendBroadcastPresenceTo(peerAddress);
-                if (!advertisePeerAddress.empty())
-                    udp.sendBroadcastPresenceTo(advertisePeerAddress);
-                udp.sendBroadcastPresenceTo(broadcastAddress);
-            }
-            return "ok advertising=1 pairing=0 presence=1 reconnect=" +
-                   std::string(savedPeerReconnectEnabled ? "1" : "0") +
-                   " advertiseRemainingMs=" + std::to_string(adState.advertiseRemainingMs(daemonStart)) +
-                   " peer=" + peerState.peerAddress + "\n";
-        }
-        adState.pairAdvertise = true;
-        savedPeerPresenceEnabled = false;
-        savedPeerReconnectEnabled = false;
-        reconnectEnabled = false;
-        queuedSavedPeerOutbound = false;
-        advertisePeerAddress = peerValue;
-        pendingOutboundPeer = advertisePeerAddress;
-        adState.pairAdvertiseAfterRemove = forcePostRemove;
-        if (adState.pairAdvertiseAfterRemove)
-            out << "pairing advertise is using post-remove handshake mode from control flag\n";
-        if (adState.pairAdvertiseAfterRemove && advertisePeerAddress.empty()) {
-            adState.pairAdvertiseDiscoveryOnlyUntilMs = std::min<std::int64_t>(
-                adState.untilMs, logi::flow::cli::elapsedMs(daemonStart) + kPairAdvertiseDiscoveryPreferMs);
-            out << "pairing advertise after remove will briefly prefer InitiateDiscovery before beacon fallback\n";
-        } else {
-            adState.pairAdvertiseDiscoveryOnlyUntilMs = 0;
-        }
-        if (adState.advertisingActive(daemonStart)) {
-            if (!peerAddress.empty())
-                udp.sendBroadcastPresenceTo(peerAddress);
-            if (!advertisePeerAddress.empty())
-                udp.sendBroadcastPresenceTo(advertisePeerAddress);
-            udp.sendBroadcastPresenceTo(broadcastAddress);
-        }
-        return "ok advertising=1 pairing=1 postRemove=" + std::string(adState.pairAdvertiseAfterRemove ? "1" : "0") +
-               " advertiseRemainingMs=" + std::to_string(adState.advertiseRemainingMs(daemonStart)) +
-               (advertisePeerAddress.empty() ? std::string{} : " peer=" + advertisePeerAddress) + "\n";
+        Bytes error;
+        const auto request = parseAdvertiseRequest(tokens, &error);
+        if (!request)
+            return error;
+        AdvertiseCommandPolicy policy{
+            .peerState = peerState,
+            .adState = adState,
+            .connection = connection,
+            .daemonStart = daemonStart,
+            .localChannel = localChannel,
+            .removeGuardFile = removeGuardFile,
+            .stateFile = stateFile,
+            .lastPeerFile = lastPeerFile,
+            .peerAddress = peerAddress,
+            .broadcastAddress = broadcastAddress,
+            .noReconnect = noReconnect,
+            .out = out,
+            .removeStateFile = removePeerStateFile,
+            .sendPresence = [&](const std::string& address) { udp.sendBroadcastPresenceTo(address); }};
+        return policy.apply(*request);
     }
     if (tokens[0] == "scan") {
         std::string secondsValue = logi::flow::cli::tokenValue(tokens, "seconds");
@@ -247,22 +132,24 @@ ControlDispatchResult ControlDispatcher::handleServerControl(const logi::flow::c
                        (message.empty() ? std::string("\n") : ": " + message + "\n");
             out << "control unpair: " << message << "\n";
         }
+        if (unpairCleanup)
+            unpairCleanup();
         PersistedPeerState resetState;
         resetState.localHostName = peerState.localHostName;
         resetState.localChannel = static_cast<std::uint32_t>(localChannel);
         peerState = resetState;
-        savedPeerPresenceEnabled = false;
-        savedPeerReconnectEnabled = false;
-        reconnectEnabled = false;
+        connection.savedPeerPresenceEnabled = false;
+        connection.savedPeerReconnectEnabled = false;
+        connection.reconnectEnabled = false;
         adState.untilMs = 0;
         adState.pairAdvertise = false;
         adState.pairOutboundAttempted = false;
         adState.pairAdvertiseAfterRemove = false;
         adState.pairAdvertiseDiscoveryOnlyUntilMs = 0;
         adState.pingedBeaconSources.clear();
-        advertisePeerAddress.clear();
-        pendingOutboundPeer.clear();
-        queuedSavedPeerOutbound = false;
+        connection.advertisePeerAddress.clear();
+        connection.pendingOutboundPeer.clear();
+        connection.queuedSavedPeerOutbound = false;
         adState.startRemovePendingGuard(logi::flow::cli::elapsedMs(daemonStart) + kPairAfterRemoveTimeoutMs,
                                         removeGuardFile, out);
         if (!logi::flow::cli::removePeerStateFile(stateFile))

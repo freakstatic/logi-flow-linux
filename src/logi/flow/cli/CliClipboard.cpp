@@ -43,9 +43,12 @@ std::optional<std::string> preferredClipboardFormat(const std::vector<std::strin
     return session::preferredClipboardFormat(formats);
 }
 
-Bytes sendClipboardControlFrames(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
-                                 const std::string& localHostName, ClipboardSyncState& clipboardState,
-                                 const Args& tokens, std::string* message) {
+namespace {
+
+template <typename SendFrame>
+Bytes advertiseClipboardText(const SendFrame& sendFrame, int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
+                             const std::string& localHostName, ClipboardSyncState& clipboardState,
+                             const Args& tokens, std::string* message) {
     std::string hex = tokenValue(tokens, "hex");
     if (hex.empty())
         hex = tokenValue(tokens, "data");
@@ -73,7 +76,7 @@ Bytes sendClipboardControlFrames(int sock, const Bytes& sessionKeyId, const Byte
         makeClipboardUpdateFrame(localHostName, clipboardId, {format}, sessionKeyId, sessionKey, &error);
     if (updateFrame.empty())
         return {"error ClipboardUpdate build/encrypt: " + error + "\n"};
-    if (!writeAll(sock, updateFrame))
+    if (!sendFrame(updateFrame))
         return {"error ClipboardUpdate write failed\n"};
 
     clipboardState.localFileDescriptors.clear();
@@ -87,9 +90,10 @@ Bytes sendClipboardControlFrames(int sock, const Bytes& sessionKeyId, const Byte
     return {"ok " + (message ? *message : std::string("clipboard sent")) + "\n"};
 }
 
-Bytes sendClipboardFileControlFrames(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
-                                     const std::string& localHostName, ClipboardSyncState& clipboardState,
-                                     const Args& tokens, std::string* message) {
+template <typename SendFrame>
+Bytes advertiseClipboardFiles(const SendFrame& sendFrame, int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
+                              const std::string& localHostName, ClipboardSyncState& clipboardState,
+                              const Args& tokens, std::string* message) {
     // Paths are sent as hex to preserve whitespace and avoid ambiguity in
     // the whitespace-delimited local control protocol. Keep file=<path>
     // for simple CLI callers for backwards compatibility.
@@ -157,10 +161,10 @@ Bytes sendClipboardFileControlFrames(int sock, const Bytes& sessionKeyId, const 
                                                        &error);
     if (updateFrame.empty())
         return {"error ClipboardUpdate build/encrypt: " + error + "\n"};
-    if (!writeAll(sock, updateFrame))
+    if (!sendFrame(updateFrame))
         return {"error ClipboardUpdate write failed\n"};
 
-    // Commit state only after the update was sent successfully.
+    // Commit only after the transport accepts the update (possibly queued).
     clipboardState.localFileDescriptors = std::move(descriptors);
     clipboardState.localFileClipboardId = clipboardId;
     clipboardState.localClipboardId.clear();
@@ -171,6 +175,36 @@ Bytes sendClipboardFileControlFrames(int sock, const Bytes& sessionKeyId, const 
         *message = "sent ClipboardUpdatePacket clipboardId=" + clipboardState.localFileClipboardId +
                    " format=file files=" + std::to_string(clipboardState.localFileDescriptors.size());
     return {"ok " + (message ? *message : std::string("file clipboard sent")) + "\n"};
+}
+
+}  // namespace
+
+Bytes sendClipboardControlFrames(AsyncSessionWriter& transport, const Bytes& sessionKeyId, const Bytes& sessionKey,
+                                 const std::string& localHostName, ClipboardSyncState& state,
+                                 const Args& tokens, std::string* message) {
+    return advertiseClipboardText([&transport](const Bytes& frame) { return transport.sendControlFrame(frame); },
+        transport.descriptor(), sessionKeyId, sessionKey, localHostName, state, tokens, message);
+}
+
+Bytes sendClipboardControlFrames(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
+                                 const std::string& localHostName, ClipboardSyncState& state,
+                                 const Args& tokens, std::string* message) {
+    return advertiseClipboardText([sock](const Bytes& frame) { return writeAll(sock, frame); },
+        sock, sessionKeyId, sessionKey, localHostName, state, tokens, message);
+}
+
+Bytes sendClipboardFileControlFrames(AsyncSessionWriter& transport, const Bytes& sessionKeyId, const Bytes& sessionKey,
+                                     const std::string& localHostName, ClipboardSyncState& state,
+                                     const Args& tokens, std::string* message) {
+    return advertiseClipboardFiles([&transport](const Bytes& frame) { return transport.sendControlFrame(frame); },
+        transport.descriptor(), sessionKeyId, sessionKey, localHostName, state, tokens, message);
+}
+
+Bytes sendClipboardFileControlFrames(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
+                                     const std::string& localHostName, ClipboardSyncState& state,
+                                     const Args& tokens, std::string* message) {
+    return advertiseClipboardFiles([sock](const Bytes& frame) { return writeAll(sock, frame); },
+        sock, sessionKeyId, sessionKey, localHostName, state, tokens, message);
 }
 
 Bytes sendClipboardGetFormatDataFrame(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,

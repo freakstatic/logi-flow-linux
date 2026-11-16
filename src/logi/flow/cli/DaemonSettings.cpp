@@ -2,11 +2,17 @@
 
 #include "logi/flow/cli/CliCommon.hpp"
 #include "logi/flow/cli/DeviceIdentity.hpp"
+#include "logi/flow/cli/SocketUtil.hpp"
 
+#include <algorithm>
+#include <cerrno>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <fcntl.h>
 #include <map>
+#include <sstream>
+#include <unistd.h>
 
 namespace logi::flow::cli {
 
@@ -97,15 +103,42 @@ bool saveDaemonSettings(const std::string& path, const DaemonSettings& settings)
     if (!parent.empty() && !std::filesystem::create_directories(parent, ec) && ec)
         return false;
 
-    std::ofstream out(path, std::ios::trunc);
-    if (!out)
-        return false;
-
+    std::ostringstream out;
     if (settings.flowDevice.has_value())
         saveConfiguredDevice(out, "flowDevice", settings.flowDevice.value());
     if (settings.keyboardDevice.has_value())
         saveConfiguredDevice(out, "keyboardDevice", settings.keyboardDevice.value());
-    return static_cast<bool>(out);
+    if (!out)
+        return false;
+    const auto contents = out.str();
+    auto temporary = (parent / ("." + std::filesystem::path(path).filename().string() + ".tmp.XXXXXX")).string();
+    UniqueFd file(mkostemp(temporary.data(), O_CLOEXEC));
+    if (!file)
+        return false;
+    struct Cleanup {
+        const std::string& path;
+        ~Cleanup() { static_cast<void>(unlink(path.c_str())); }
+    } cleanup{temporary};
+    std::size_t written = 0;
+    while (written < contents.size()) {
+        const auto n = write(file.get(), contents.data() + written,
+                             std::min<std::size_t>(contents.size() - written, 65536));
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            return false;
+        written += static_cast<std::size_t>(n);
+    }
+    int synced;
+    do {
+        synced = fsync(file.get());
+    } while (synced < 0 && errno == EINTR);
+    if (synced < 0 || close(file.release()) != 0)
+        return false;
+    // As with peer-state snapshots, replacement is atomic but directory
+    // durability across power loss is not promised.
+    std::filesystem::rename(temporary, path, ec);
+    return !ec;
 }
 
 bool removeDaemonSettingsFile(const std::string& path) {

@@ -65,8 +65,47 @@ void HIDHostSwitcher::switchLocalHidToFlowChannel(std::uint32_t remoteFlowChanne
 }
 
 void HIDHostSwitcher::resetDedupState() {
+    std::lock_guard lock(workMutex);
+    resetDedupStateLocked();
+}
+
+void HIDHostSwitcher::resetDedupStateLocked() {
     lastHidSwitchTarget.reset();
+    lastHidSwitchOrigin.reset();
     lastHidSwitchAt = logi::flow::cli::Clock::now() - std::chrono::milliseconds(dedupeMs);
+}
+
+void HIDHostSwitcher::resetPeerDedupState(const std::string& peerId, std::uint64_t connection) {
+    std::lock_guard lock(workMutex);
+    if (lastHidSwitchOrigin == SwitchOrigin{peerId, connection})
+        resetDedupStateLocked();
+}
+
+void HIDHostSwitcher::cancelPeerSwitches(const std::string& peerId, std::uint64_t connection) {
+    std::lock_guard lock(workMutex);
+    const SwitchOrigin origin{peerId, connection};
+    // A superseded active job already has an obsolete generation. Invalidate
+    // only the latest origin, not a newer pending/active job for another peer.
+    if (currentGenerationOrigin == origin) {
+        ++switchGeneration;
+        pendingJob.reset();
+        currentGenerationOrigin.reset();
+    }
+    if (lastHidSwitchOrigin == origin)
+        resetDedupStateLocked();
+}
+
+void HIDHostSwitcher::switchForPeer(const HidPeerTarget& target, std::uint32_t remoteFlowChannel,
+                                    const char* prefix, bool toPeer, HidSwitchPolicy policy) {
+    // Match the legacy mapping exactly: only the peer's own channel is
+    // translated to the local Flow slot on return; unrelated raw values pass
+    // through with the same clamp. Keyboard indices are raw, including zero.
+    const auto mouseTarget = remoteFlowChannel == target.peerChannel
+        ? (toPeer ? std::clamp(target.peerChannel, 0u, 3u)
+                  : std::clamp(flowSlotFromLocalChannel(target.localChannel), 0u, 3u))
+        : std::clamp(remoteFlowChannel, 0u, 3u);
+    queueSwitch(SwitchOrigin{target.peerId, target.connection}, remoteFlowChannel, mouseTarget,
+                toPeer ? target.peerKeyboardChannel : target.localKeyboardChannel, prefix, policy);
 }
 
 bool HIDHostSwitcher::serviceOwnership(FlowOwnership& ownership, bool canPublish, std::uint32_t localSlot,
@@ -158,7 +197,8 @@ void HIDHostSwitcher::cancelPendingSwitches() {
     std::lock_guard lock(workMutex);
     ++switchGeneration;
     pendingJob.reset();
-    resetDedupState();
+    currentGenerationOrigin.reset();
+    resetDedupStateLocked();
 }
 
 void HIDHostSwitcher::refreshDeviceSettings() {
@@ -200,31 +240,7 @@ void HIDHostSwitcher::drainLogs() {
 }
 
 void HIDHostSwitcher::queueAsyncHidSwitch(std::uint32_t remoteFlowChannel, const char* prefix, bool switchToPeerSlot,
-                                         HidSwitchPolicy policy) {
-    drainLogs();
-    if (!enabled || !policy.enabled || policy.dryRun) {
-        cancelPendingSwitches();
-        out << (prefix ? prefix : "peer") << " local HID switching suppressed"
-            << (policy.dryRun ? " (dry-run)" : "") << '\n';
-        return;
-    }
-    const std::uint32_t hidHostIndex = hidHostIndexForSetCurrentHost(remoteFlowChannel, switchToPeerSlot);
-    const auto now = logi::flow::cli::Clock::now();
-    if (lastHidSwitchTarget && *lastHidSwitchTarget == hidHostIndex && lastHidSwitchPolicy == policy &&
-        logi::flow::cli::elapsedMs(lastHidSwitchAt) < dedupeMs) {
-        out << (prefix ? prefix : "peer") << " SetCurrentHost targetFlowChannel=" << remoteFlowChannel
-            << " -> hidHostValue=" << hidHostIndex << " easySwitchChannel=" << hidHostIndex
-            << " skipped duplicate HID ChangeHost\n";
-        return;
-    }
-    lastHidSwitchTarget = hidHostIndex;
-    lastHidSwitchPolicy = policy;
-    lastHidSwitchAt = now;
-    const std::string prefixText(prefix ? prefix : "peer");
-    out << prefixText << " SetCurrentHost targetFlowChannel=" << remoteFlowChannel
-        << " -> hidHostValue=" << hidHostIndex << " easySwitchChannel=" << hidHostIndex
-        << " queued async HID ChangeHost\n";
-    out.flush();
+                                          HidSwitchPolicy policy) {
     std::uint32_t keyboardTarget = peerKeyboardChannel;
     if (!switchToPeerSlot) {
         keyboardTarget = lib::unsetSettingsKeyboardChannel();
@@ -233,13 +249,48 @@ void HIDHostSwitcher::queueAsyncHidSwitch(std::uint32_t remoteFlowChannel, const
             *daemonSettings.keyboardDevice->lastKnownFlowChannel <= 3)
             keyboardTarget = static_cast<std::uint32_t>(*daemonSettings.keyboardDevice->lastKnownFlowChannel);
     }
-    {
-        std::lock_guard lock(workMutex);
-        if (stopping)
-            return;
-        pendingJob = SwitchJob{++switchGeneration, hidHostIndex, keyboardTarget, prefixText, daemonSettings,
-                               cachedFlowDevicePath, cachedKeyboardDevicePath, policy, allowFallback};
+    queueSwitch(std::nullopt, remoteFlowChannel, hidHostIndexForSetCurrentHost(remoteFlowChannel, switchToPeerSlot),
+                keyboardTarget, prefix, policy);
+}
+
+void HIDHostSwitcher::queueSwitch(std::optional<SwitchOrigin> origin, std::uint32_t remoteFlowChannel,
+                                  std::uint32_t hidHostIndex, std::uint32_t keyboardTarget,
+                                  const char* prefix, HidSwitchPolicy policy) {
+    drainLogs();
+    if (!enabled || !policy.enabled || policy.dryRun) {
+        if (enabled && origin)
+            cancelPeerSwitches(origin->peerId, origin->connection);
+        else
+            cancelPendingSwitches();
+        out << (prefix ? prefix : "peer") << " local HID switching suppressed"
+            << (policy.dryRun ? " (dry-run)" : "") << '\n';
+        return;
     }
+    std::lock_guard lock(workMutex);
+    if (stopping)
+        return;
+    const auto now = logi::flow::cli::Clock::now();
+    if (lastHidSwitchTarget && *lastHidSwitchTarget == hidHostIndex && lastHidSwitchPolicy == policy &&
+        lastHidSwitchOrigin == origin && (!origin || lastKeyboardSwitchTarget == keyboardTarget) &&
+        logi::flow::cli::elapsedMs(lastHidSwitchAt) < dedupeMs) {
+        out << (prefix ? prefix : "peer") << " SetCurrentHost targetFlowChannel=" << remoteFlowChannel
+            << " -> hidHostValue=" << hidHostIndex << " easySwitchChannel=" << hidHostIndex
+            << " skipped duplicate HID ChangeHost\n";
+        return;
+    }
+    lastHidSwitchTarget = hidHostIndex;
+    lastHidSwitchPolicy = policy;
+    lastHidSwitchOrigin = origin;
+    lastKeyboardSwitchTarget = keyboardTarget;
+    lastHidSwitchAt = now;
+    const std::string prefixText(prefix ? prefix : "peer");
+    out << prefixText << " SetCurrentHost targetFlowChannel=" << remoteFlowChannel
+        << " -> hidHostValue=" << hidHostIndex << " easySwitchChannel=" << hidHostIndex
+        << " queued async HID ChangeHost\n";
+    out.flush();
+    currentGenerationOrigin = origin;
+    pendingJob = SwitchJob{++switchGeneration, std::move(origin), hidHostIndex, keyboardTarget, prefixText,
+                           daemonSettings, cachedFlowDevicePath, cachedKeyboardDevicePath, policy, allowFallback};
     workReady.notify_one();
 }
 
@@ -330,6 +381,7 @@ void HIDHostSwitcher::joinPendingThreads() {
         stopping = true;
         ++switchGeneration;
         pendingJob.reset();
+        currentGenerationOrigin.reset();
     }
     workReady.notify_one();
     if (worker.joinable())

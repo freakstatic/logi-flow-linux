@@ -159,7 +159,7 @@ Bytes buffer(const Bytes& used, unsigned endian = 2, unsigned prefix = 0, unsign
     return out;
 }
 
-Bytes format(const Bytes& buf, std::string_view name = "image") {
+Bytes formatDataFixture(const Bytes& buf, std::string_view name = "image") {
     auto out = common();
     string(out, name);
     return out + buf;
@@ -288,7 +288,7 @@ void testCompressionAndBuffer() {
     for (const auto name : {"image", "application/custom", "text/plain"}) {
         for (unsigned endian = 0; endian <= 2; ++endian) {
             for (const auto allocator : {"DefaultAllocator", "thekogans::util::DefaultAllocator"}) {
-                const auto fixture = format(buffer(zlibStored(binary), endian, 3, 7, allocator), name);
+                const auto fixture = formatDataFixture(buffer(zlibStored(binary), endian, 3, 7, allocator), name);
                 auto parsed = flow::parseFormatDataPayloadResult(fixture);
                 require(bool(parsed) && parsed.value().data == binary && parsed.value().dataEndianness == endian,
                         "nontext zlib, Buffer offsets/slack, endian or safe allocator misread");
@@ -297,7 +297,7 @@ void testCompressionAndBuffer() {
         }
         const auto built = payload(flow::makeFormatDataBody("sender", "opaque clipboard id", "request-1", name,
                                                             binary), "FormatDataPacket");
-        const auto prefix = format({}, name);
+        const auto prefix = formatDataFixture({}, name);
         require(built.starts_with(prefix), "FormatData common fields wrong");
         Reader reader{std::string_view(built).substr(prefix.size())};
         require(modelInflateBuiltBuffer(reader) == binary, "nontext builder sent raw bytes");
@@ -318,24 +318,24 @@ void testCompressionAndBuffer() {
     require(!flow::inflateClipboardPayloadChecked(corrupt, 20), "checksum failure accepted");
     require(!flow::inflateClipboardPayloadChecked(compressed.substr(2, compressed.size() - 6), 20),
             "raw DEFLATE accepted");
-    require(!flow::parseFormatDataPayloadResult(format(buffer("raw"))), "raw nontext accepted");
-    require(!flow::parseFormatDataPayloadResult(format(buffer(compressed + "x"))), "unused zlib suffix accepted");
-    require(!flow::parseFormatDataPayloadResult(format(buffer(compressed, 3))), "bad endian accepted");
-    require(!flow::parseFormatDataPayloadResult(format(buffer(compressed, 2, 0, 0, "EvilAllocator"))),
+    require(!flow::parseFormatDataPayloadResult(formatDataFixture(buffer("raw"))), "raw nontext accepted");
+    require(!flow::parseFormatDataPayloadResult(formatDataFixture(buffer(compressed + "x"))), "unused zlib suffix accepted");
+    require(!flow::parseFormatDataPayloadResult(formatDataFixture(buffer(compressed, 3))), "bad endian accepted");
+    require(!flow::parseFormatDataPayloadResult(formatDataFixture(buffer(compressed, 2, 0, 0, "EvilAllocator"))),
             "peer-selected arbitrary allocator accepted");
     auto malformed = Bytes(1, '\2'); size(malformed, 1); size(malformed, 2); size(malformed, 1);
     string(malformed, "DefaultAllocator"); malformed += 'x';
-    require(!flow::parseFormatDataPayloadResult(format(malformed)), "read > write offset accepted");
+    require(!flow::parseFormatDataPayloadResult(formatDataFixture(malformed)), "read > write offset accepted");
     malformed = Bytes(1, '\2'); size(malformed, 1); size(malformed, 0); size(malformed, 2);
     string(malformed, "DefaultAllocator"); malformed += 'x';
-    require(!flow::parseFormatDataPayloadResult(format(malformed)), "write > allocation accepted");
+    require(!flow::parseFormatDataPayloadResult(formatDataFixture(malformed)), "write > allocation accepted");
     malformed = Bytes(1, '\2'); size(malformed, std::numeric_limits<std::uint64_t>::max());
     size(malformed, 0); size(malformed, 0); string(malformed, "DefaultAllocator");
-    require(!flow::parseFormatDataPayloadResult(format(malformed)), "unbounded Buffer accepted");
-    require(bool(flow::parseFormatDataPayloadResult(format(buffer("")))), "native empty-used Buffer rejected");
+    require(!flow::parseFormatDataPayloadResult(formatDataFixture(malformed)), "unbounded Buffer accepted");
+    require(bool(flow::parseFormatDataPayloadResult(formatDataFixture(buffer("")))), "native empty-used Buffer rejected");
     const auto emptyBuilt = payload(flow::makeFormatDataBody("sender", "opaque clipboard id", "request-1",
                                                             "image", ""), "FormatDataPacket");
-    Reader emptyReader{std::string_view(emptyBuilt).substr(format({}).size())};
+    Reader emptyReader{std::string_view(emptyBuilt).substr(formatDataFixture({}).size())};
     require(modelInflateBuiltBuffer(emptyReader).empty(), "empty builder did not produce valid zlib");
 }
 

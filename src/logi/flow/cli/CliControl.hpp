@@ -27,7 +27,8 @@ namespace logi::flow::cli {
 
 /// Poll the daemon's `status` until the peer reports `connected=1` or
 /// the timeout elapses.
-int waitForAdvertiseCompletion(const std::string& host, int port, int timeoutMs, std::ostream& out);
+int waitForAdvertiseCompletion(const std::string& host, int port, int timeoutMs, std::ostream& out,
+                               const std::string& peerId = {}, bool additive = false);
 
 /// Top-level `logi-flow-cli control ...` command.  Forwards the verb to
 /// the daemon over the control socket and prints the response.

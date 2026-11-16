@@ -8,6 +8,9 @@
 
 namespace logi::flow::cli {
 
+// Compatibility helpers. Active control handlers use FlowSession instead; do
+// not introduce another native Settings/removal path through these fd APIs.
+
 /// Build, encrypt, and write a DeviceData(SettingsPacket) control frame.
 /// Returns a status line suitable for the control socket.
 Bytes sendPeerSettingsControlFrame(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,

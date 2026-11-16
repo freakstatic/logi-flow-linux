@@ -15,6 +15,11 @@ bool SessionEffects::operator()(const session::SessionAction& action) {
             return transport.sendControlFrame(value.bytes);
         } else if constexpr (std::is_same_v<T, s::PersistPeer>) {
             return save && save(value.peer);
+        } else if constexpr (std::is_same_v<T, s::LocalSettingsUpdated>) {
+            // Cache failure is diagnostic only: never reject accepted protocol
+            // history, nor turn a failed primary peer save into confirmation.
+            if (localSettingsUpdated)
+                localSettingsUpdated(value.body);
         } else if constexpr (std::is_same_v<T, s::ForgetPeer>) {
             if (forget)
                 forget(value.peer);
@@ -52,7 +57,7 @@ bool SessionEffects::operator()(const session::SessionAction& action) {
                 hid.resetDedupState();
         } else if constexpr (std::is_same_v<T, s::ClipboardPacket>) {
             if (protocol)
-                static_cast<void>(handleClipboardPacket(transport.descriptor(), protocol->sessionKeyId(), protocol->sessionKey(),
+                static_cast<void>(handleClipboardPacket(transport, protocol->sessionKeyId(), protocol->sessionKey(),
                     localHost, clipboard, value.packet.klass, value.packet.payload, out, err, "peer"));
         } else if constexpr (std::is_same_v<T, s::SessionEvent>) {
             if (protocol && lifecycle)

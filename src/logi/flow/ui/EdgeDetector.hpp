@@ -8,15 +8,16 @@
 
 #include <atomic>
 #include <cstdint>
+#include <chrono>
+#include <optional>
 
 namespace logi::flow::ui {
 
 ///
 /// Monitors mouse movement via /dev/input/eventX devices.
-/// Tracks absolute cursor position from relative deltas,
-/// and emits edgeTriggered() when the cursor hits a screen edge.
-///
-/// Works on both X11 and Wayland since it reads kernel input events directly.
+/// Kernel motion requests a GUI-thread cursor confirmation. Raw relative or
+/// touchpad counts never authorize an edge. Global confirmation is available
+/// only on native X11; Wayland/XWayland must use the consented portal backend.
 ///
 class EdgeDetector : public QObject {
     Q_OBJECT
@@ -70,6 +71,7 @@ public:
     /// if start() hasn't been called yet).  The UI uses this to populate
     /// a device-picker dropdown.
     QVector<MouseCandidate> deviceCandidates() const;
+    void refreshDeviceCandidates();
 
     /// Update screen geometry from Qt. Call on startup and when screens change.
     void updateScreenGeometry();
@@ -81,6 +83,7 @@ public:
     void setCooldownMs(int ms);
 
     bool isRunning() const;
+    static bool supportsSystemCursorPosition();
     void setCursorPosition(double x, double y, bool disarmIfAtEdge = true);
 
 signals:
@@ -106,6 +109,7 @@ private:
     void closeDevices();
     void processEvent(int fd);
     bool syncCursorPositionFromSystem(bool disarmIfAtEdge = false);
+    void checkConfirmedCursor(const QPoint& globalPosition);
 
     // Helper: emits a statusMessage() with the standard "[EdgeDetector]"
     // prefix so the in-app log lines up with the existing qDebug() output.
@@ -131,6 +135,7 @@ private:
     double m_cursorY = 0;
     bool m_cursorInitialized = false;
     bool m_disarmUntilLeaveEdge = false;
+    std::optional<std::chrono::steady_clock::time_point> m_lastTrigger;
 
     // File descriptors
     QList<int> m_fds;

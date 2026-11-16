@@ -31,7 +31,7 @@ bool DiscoveryPolicy::refreshPeerAddressFromDiscovery(const std::string& address
 bool DiscoveryPolicy::explicitAdvertisePeerMatches(const std::string& address) const {
     return adState.advertisingActive(daemonStart) &&
            ((!peerAddress.empty() && address == peerAddress) ||
-            (!advertisePeerAddress.empty() && address == advertisePeerAddress));
+            (!connection.advertisePeerAddress.empty() && address == connection.advertisePeerAddress));
 }
 
 bool DiscoveryPolicy::shouldAnswerInitiateDiscovery(const std::string& address,
@@ -51,7 +51,7 @@ bool DiscoveryPolicy::shouldAnswerBeacon(const std::string& address, const std::
     if (logi::flow::cli::elapsedMs(daemonStart) < adState.pairAfterRemoveDiscoveryOnlyUntilMs)
         return false;
     if (adState.pairingAdvertiseActive(daemonStart) && adState.pairAdvertiseAfterRemove && peerAddress.empty() &&
-        !postRemovePairingSessionActive)
+        !connection.postRemovePairingSessionActive)
         return false;
     if (logi::flow::cli::elapsedMs(daemonStart) < adState.pairAdvertiseDiscoveryOnlyUntilMs)
         return false;

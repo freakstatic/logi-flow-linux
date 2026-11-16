@@ -50,10 +50,10 @@ ClipboardTaskWorker::Result prepareFile(const lib::GetFileDataPayload& request,
     return {std::move(frame), {}};
 }
 
-session::ClipboardServices servicesFor(int socket, const Bytes& keyId, const Bytes& key, const std::string& host,
-                                      ClipboardSyncState& state, std::ostream& diagnostic) {
+session::ClipboardServices servicesFor(AsyncSessionWriter& transport, const Bytes& keyId, const Bytes& key,
+                                      const std::string& host, ClipboardSyncState& state, std::ostream& diagnostic) {
     return {
-        .send = [socket](const Bytes& frame) { return writeAll(socket, frame); },
+        .send = [&transport](const Bytes& frame) { return transport.sendControlFrame(frame); },
         .prepareFile = [&](const lib::GetFileDataPayload& request, const lib::FileDescriptor& descriptor) {
             if (!state.fileWorker)
                 state.fileWorker = std::make_shared<ClipboardTaskWorker>();
@@ -62,7 +62,7 @@ session::ClipboardServices servicesFor(int socket, const Bytes& keyId, const Byt
             });
         },
         .cancelWork = [&state] { if (state.fileWorker) state.fileWorker->cancel(); },
-        .outputFailed = [socket] { shutdown(socket, SHUT_RDWR); },
+        .outputFailed = [&transport] { shutdown(transport.descriptor(), SHUT_RDWR); },
         .diagnostic = [&diagnostic](const std::string& message) {
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -78,7 +78,7 @@ void resetClipboardSession(ClipboardSyncState& state) {
     session::resetClipboardSession(state, services);
 }
 
-bool serviceClipboardSession(int socket, const Bytes& keyId, const Bytes& key, const std::string& host,
+bool serviceClipboardSession(AsyncSessionWriter& transport, const Bytes& keyId, const Bytes& key, const std::string& host,
                               ClipboardSyncState& state, std::ostream& err) {
     if (state.clipboardSessionFailed)
         return false;
@@ -86,21 +86,22 @@ bool serviceClipboardSession(int socket, const Bytes& keyId, const Bytes& key, c
         for (auto& result : state.fileWorker->takeCompleted()) {
             if (!result.error.empty())
                 err << "clipboard background preparation failed\n";
-            if (!result.frame.empty() && !queueSessionFrame(socket, result.frame)) {
+            if (!result.frame.empty() && !transport.queueFrame(result.frame)) {
                 resetClipboardSession(state);
                 state.clipboardSessionFailed = true;
-                shutdown(socket, SHUT_RDWR);
+                shutdown(transport.descriptor(), SHUT_RDWR);
                 return false;
             }
         }
     }
-    return session::serviceClipboardSession(keyId, key, host, state, servicesFor(socket, keyId, key, host, state, err), err);
+    return session::serviceClipboardSession(keyId, key, host, state, servicesFor(transport, keyId, key, host, state, err), err);
 }
 
-bool handleClipboardPacket(int socket, const Bytes& keyId, const Bytes& key, const std::string& host,
+bool handleClipboardPacket(AsyncSessionWriter& transport, const Bytes& keyId, const Bytes& key, const std::string& host,
     ClipboardSyncState& state, const std::string& klass, const Bytes& payload,
     std::ostream& out, std::ostream& err, const char*) {
-    return session::handleClipboardPacket(keyId, key, host, state, servicesFor(socket, keyId, key, host, state, out), klass, payload, err);
+    return session::handleClipboardPacket(keyId, key, host, state, servicesFor(transport, keyId, key, host, state, out),
+                                         klass, payload, err);
 }
 
 }  // namespace logi::flow::cli

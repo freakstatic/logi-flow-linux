@@ -570,6 +570,75 @@ void testSettingsReplyAcceptsVacantThirdFlowSlot() {
     requireIncomplete(incomplete, "duplicate local row with a blank slot");
 }
 
+void testSettingsReplyAcceptsOccupiedThirdFlowSlot() {
+    // Sanitized decoded topology from .172 on 2026-11-04, not captured bytes.
+    // The Linux keyboard channel is not known to Windows until our reply.
+    const std::vector<flow::SettingsRow> observedRows{
+        {false, 0, 0xffffffffu, "desktop-pc", 1},
+        {false, 1, 1, "DESKTOP-BHSEAP9", 1},
+        {false, 2, 2, "dinm1H85271XBC", 1},
+    };
+    const auto plan = flow::analyzeSettingsReplyPlan(observedRows, "desktop-pc", 0, "DESKTOP-BHSEAP9", 1);
+    require(plan.action == flow::SettingsReplyPlan::Action::Reply && plan.peerRowConfirmed && !plan.duplicateLocalRows,
+            "occupied third Flow slot blocked confirmation of the observed peer rows");
+    require(plan.localChannel.value() == 0 && plan.peerChannel.value() == 1 &&
+                plan.peerKeyboardChannel.value() == 1,
+            "occupied third-slot reply changed peer channel mapping");
+    const auto reply = flow::makeSettingsBodyFromTemplateRows(observedRows, "desktop-pc", 0, 0,
+        "DESKTOP-BHSEAP9", 1, 1, 16018, true, true);
+    const auto decoded = flow::parseFarsPacketResult(reply);
+    require(static_cast<bool>(decoded), "occupied third-slot reply did not serialize");
+    const auto rows = flow::parseSettingsRows(decoded.value().payload);
+    require(rows.size() == 3 && rows[0].channel == 0 && rows[0].keyboardChannel == 0 &&
+                rows[2].channel == 2 && rows[2].keyboardChannel == 2 &&
+                rows[2].hostName == "dinm1H85271XBC" && rows[2].enabled == 1 &&
+                flow::settingsCounterFromPayload(decoded.value().payload, 0) == 16018,
+            "reply did not preserve the third peer and explicit keyboard channel zero");
+    auto requireUnconfirmed = [&](const auto& incomplete) {
+        const auto rejected = flow::analyzeSettingsReplyPlan(incomplete, "desktop-pc", 0, "DESKTOP-BHSEAP9", 1);
+        require(rejected.action != flow::SettingsReplyPlan::Action::Reply ||
+                    !rejected.peerRowConfirmed || rejected.duplicateLocalRows,
+                "malformed occupied-third-slot topology confirmed a peer");
+    };
+    for (const auto& host : {"", "desktop-pc", "DESKTOP-BHSEAP9", "--remove", "--remove-from-flow"}) {
+        auto incomplete = observedRows;
+        incomplete[2].hostName = host;
+        requireUnconfirmed(incomplete);
+    }
+    for (const auto channel : {0u, 1u, 3u, 0xffffffffu}) {
+        auto incomplete = observedRows;
+        incomplete[2].channel = channel;
+        requireUnconfirmed(incomplete);
+    }
+    auto incomplete = observedRows;
+    incomplete[2].keyboardChannel = 0xffffffffu;
+    requireUnconfirmed(incomplete);
+    for (std::size_t i = 0; i < observedRows.size(); ++i) {
+        incomplete = observedRows;
+        incomplete[i].isCompact = true;
+        requireUnconfirmed(incomplete);
+    }
+    incomplete = observedRows;
+    incomplete[1].hostName = "unexpected-host";
+    requireUnconfirmed(incomplete);
+    incomplete = observedRows;
+    incomplete[1].channel = 2;
+    requireUnconfirmed(incomplete);
+    incomplete = observedRows;
+    incomplete[0].hostName = "";
+    requireUnconfirmed(incomplete);
+    incomplete = observedRows;
+    incomplete.push_back(observedRows[0]);
+    requireUnconfirmed(incomplete);
+    auto mirroredSlots = observedRows;
+    mirroredSlots[1].channel = mirroredSlots[1].keyboardChannel = 2;
+    mirroredSlots[2].channel = mirroredSlots[2].keyboardChannel = 1;
+    const auto mirrored = flow::analyzeSettingsReplyPlan(mirroredSlots, "desktop-pc", 0, "DESKTOP-BHSEAP9", 2);
+    require(mirrored.action == flow::SettingsReplyPlan::Action::Reply && mirrored.peerRowConfirmed &&
+                mirrored.peerChannel.value() == 2 && mirrored.peerKeyboardChannel.value() == 2,
+            "occupied third-slot confirmation depended on peer channel one");
+}
+
 void testObservedSettingsCounterExchanges() {
     auto decode = [](const auto& packets) {
         std::vector<std::vector<flow::SettingsRow>> result;
@@ -865,6 +934,7 @@ int main() {
     testRemoveFromFlowSettingsPacketIsRecognized();
     testPlaceholderSettingsPacketParsesCompactAndFullRows();
     testSettingsReplyAcceptsVacantThirdFlowSlot();
+    testSettingsReplyAcceptsOccupiedThirdFlowSlot();
     testObservedSettingsCounterExchanges();
     testX25519RejectsSmallOrderSharedSecret();
     testDiscoveryDatagramParsesObservation();

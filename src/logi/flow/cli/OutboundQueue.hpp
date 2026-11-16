@@ -28,10 +28,7 @@ struct OutboundQueue {
     const bool& outboundSessionActive;
     const std::string& peerAddress;  // CLI --peer
     const std::string& removeGuardFile;
-    std::string& pendingOutboundPeer;       // output: address queued
-    bool& queuedSavedPeerOutbound;          // output: true after first
-                                            //         saved-peer queue
-    std::int64_t& lastSavedPeerOutboundMs;  // output: updated on queue
+    PeerConnectionState& connection;
     std::ostream& out;
     logi::flow::cli::Clock::time_point daemonStart;
 

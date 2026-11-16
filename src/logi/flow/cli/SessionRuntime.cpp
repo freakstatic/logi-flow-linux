@@ -1,6 +1,7 @@
 #include "logi/flow/cli/SessionRuntime.hpp"
 
 #include "logi/flow/cli/CliCommon.hpp"
+#include "logi/flow/cli/DeviceSettingsState.hpp"
 
 #include <algorithm>
 
@@ -10,19 +11,20 @@ session::SessionConfig makeSessionConfig(const SessionRuntimeContext& context, s
                                          const std::string& address) {
     return {
         .mode = mode,
-        .localHostName = context.localHostName,
-        .localChannel = static_cast<std::uint32_t>(context.localChannel),
+        .localHostName = context.config.localHostName,
+        .localChannel = static_cast<std::uint32_t>(context.config.localChannel),
         .localKeyboardChannel = context.localKeyboardChannel,
         .identity = lib::legacyIdentitySnapshot(),
         .keyboardSerialIdentity = context.keyboardSerialIdentity ? context.keyboardSerialIdentity() : Bytes{},
         .keyboardLinkTail = context.keyboardLinkTail,
-        .bootstrapId = context.bootstrapKeyId,
-        .bootstrapKey = context.bootstrapKey,
+        .bootstrapId = context.config.bootstrapKeyId,
+        .bootstrapKey = context.config.bootstrapKey,
         .peer = context.peerState,
         .initialOwnership = context.peerFlow.ownership,
         .remoteAddress = address,
-        .handshakeTimeout = std::chrono::milliseconds(context.outboundHandshakeTimeoutMs),
-        .switchRetryInterval = std::chrono::milliseconds(context.initiateFlowRetryMs),
+        .handshakeTimeout = std::chrono::milliseconds(context.config.outboundHandshakeTimeoutMs),
+        .switchRetryInterval = std::chrono::milliseconds(context.config.initiateFlowRetryMs),
+        .localSettingsBody = context.deviceSettings ? context.deviceSettings->body() : Bytes{},
     };
 }
 
@@ -47,23 +49,23 @@ int sessionWaitMs(const session::FlowSession& protocol, bool outputPending, int 
 }
 
 void forgetSessionPeer(SessionRuntimeContext& context, const PersistedPeerState& removed) {
-    context.reconnectEnabled = false;
-    context.savedPeerPresenceEnabled = false;
-    context.savedPeerReconnectEnabled = false;
+    context.connection.reconnectEnabled = false;
+    context.connection.savedPeerPresenceEnabled = false;
+    context.connection.savedPeerReconnectEnabled = false;
     context.adState.pairAdvertise = false;
     context.adState.pairOutboundAttempted = false;
     context.adState.pairAdvertiseAfterRemove = false;
     context.adState.pairAdvertiseDiscoveryOnlyUntilMs = 0;
     context.adState.untilMs = 0;
     context.adState.pingedBeaconSources.clear();
-    context.advertisePeerAddress.clear();
-    context.pendingOutboundPeer.clear();
-    context.queuedSavedPeerOutbound = false;
-    context.adState.startRemovePendingGuard(elapsedMs(context.daemonStart) + context.pairAfterRemoveTimeoutMs,
-                                            context.removeGuardFile, context.err);
+    context.connection.advertisePeerAddress.clear();
+    context.connection.pendingOutboundPeer.clear();
+    context.connection.queuedSavedPeerOutbound = false;
+    context.adState.startRemovePendingGuard(elapsedMs(context.daemonStart) + context.config.pairAfterRemoveTimeoutMs,
+                                            context.config.removeGuardFile, context.err);
     if (removed.valid) {
-        static_cast<void>(removePeerState(context.stateFile, removed));
-        static_cast<void>(removePeerState(context.lastPeerFile, removed));
+        static_cast<void>(removePeerState(context.config.stateFile, removed));
+        static_cast<void>(removePeerState(context.config.lastPeerFile, removed));
     }
 }
 

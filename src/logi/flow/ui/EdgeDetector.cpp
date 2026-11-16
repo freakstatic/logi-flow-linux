@@ -137,6 +137,11 @@ bool EdgeDetector::isRunning() const {
     return m_running.load();
 }
 
+bool EdgeDetector::supportsSystemCursorPosition() {
+    return QGuiApplication::platformName() == QStringLiteral("xcb")
+        && qEnvironmentVariable("XDG_SESSION_TYPE").compare("x11", Qt::CaseInsensitive) == 0;
+}
+
 void EdgeDetector::setCursorPosition(double x, double y, bool disarmIfAtEdge) {
     if (!std::isfinite(x) || !std::isfinite(y))
         return;
@@ -196,6 +201,8 @@ bool EdgeDetector::syncCursorPositionFromSystem(bool disarmIfAtEdge) {
             m_cursorSyncPending.store(false);
         return invoked;
     }
+    if (!supportsSystemCursorPosition())
+        return false; // Qt Wayland caches per-client positions; never trust it globally.
     const QPoint globalPos = QCursor::pos();
 
     QRect virtualGeometry;
@@ -206,8 +213,11 @@ bool EdgeDetector::syncCursorPositionFromSystem(bool disarmIfAtEdge) {
     if (!virtualGeometry.isValid() || virtualGeometry.isEmpty())
         return false;
 
-    setCursorPosition(static_cast<double>(globalPos.x()) - virtualGeometry.left(),
-                      static_cast<double>(globalPos.y()) - virtualGeometry.top(), disarmIfAtEdge);
+    if (disarmIfAtEdge)
+        setCursorPosition(static_cast<double>(globalPos.x()) - virtualGeometry.left(),
+                          static_cast<double>(globalPos.y()) - virtualGeometry.top(), true);
+    else
+        checkConfirmedCursor(globalPos);
     return true;
 }
 
@@ -405,6 +415,10 @@ QVector<EdgeDetector::MouseCandidate> EdgeDetector::deviceCandidates() const {
     return m_candidates;
 }
 
+void EdgeDetector::refreshDeviceCandidates() {
+    findMouseDevices();
+}
+
 int EdgeDetector::openDevices(const QStringList& devices) {
     if (devices.isEmpty()) {
         return -1;
@@ -474,6 +488,13 @@ bool EdgeDetector::start() {
     }
     stop(); // Also reap a worker that exited on an input error.
 
+    if (!supportsSystemCursorPosition()) {
+        // Do not open a motion worker whose cursor source cannot confirm
+        // desktop positions. Candidate refresh is an independent UI operation.
+        emit errorOccurred(tr("Evdev global edges require native X11; select the InputCapture portal on Wayland"));
+        return false;
+    }
+
     auto devices = findMouseDevices();
     if (devices.isEmpty()) {
         emit errorOccurred("No mouse input devices found in /dev/input/");
@@ -513,6 +534,7 @@ void EdgeDetector::stop() {
         m_thread = nullptr;
     }
     ++m_generation;
+    m_lastTrigger.reset();
     m_cursorSyncPending.store(false);
     closeDevices();
 }
@@ -528,9 +550,6 @@ void EdgeDetector::readLoop() {
         return pending;
     };
     auto pending = pollDevices();
-
-    using TriggerClock = std::chrono::steady_clock;
-    std::optional<TriggerClock::time_point> lastTrigger;
 
     {
         QMutexLocker gl(&m_geometryMutex);
@@ -643,7 +662,6 @@ void EdgeDetector::readLoop() {
     }
 
     int eventCount = 0;
-    int edgeCheckCount = 0;
 
     while (m_running.load()) {
         const int ret = poll(pending.data(), pending.size(), 100);
@@ -671,82 +689,55 @@ void EdgeDetector::readLoop() {
         if (inputFailed || !m_running.load())
             break;
 
-        // Check if cursor is at edge
-        const std::scoped_lock lock(m_geometryMutex, m_cursorMutex);
-
-        if (m_screenWidth <= 0 || m_screenHeight <= 0) {
-            if (edgeCheckCount++ % 100 == 0)
-                qDebug() << "EdgeDetector: screen geometry is invalid" << m_screenWidth << "x" << m_screenHeight;
-            continue;
-        }
-
-        QPointF cursor(m_cursorX, m_cursorY);
-        const QRect currentScreen = locateScreenForCursor(m_screenGeometries, &cursor);
-        if (currentScreen.isValid()) {
-            m_cursorX = cursor.x();
-            m_cursorY = cursor.y();
-        }
-
-        double x = m_cursorX;
-        double y = m_cursorY;
-
         if (eventCount > 0 && eventCount % 500 == 0) {
-            qDebug() << "EdgeDetector: cursor=" << x << "," << y << "virtual=" << m_screenWidth << "x" << m_screenHeight
-                     << "screen=" << currentScreen << "events=" << eventCount;
-        }
-
-        std::optional<int> side;
-        std::optional<int> direction;
-        double pos = 0.0;
-
-        if (currentScreen.isValid()) {
-            const QPoint point(qRound(x), qRound(y));
-            if (x <= currentScreen.left() + m_edgeThreshold &&
-                !hasScreenAtPoint(m_screenGeometries, QPoint(currentScreen.left() - 1, point.y()))) {
-                side = Left;
-                direction = Reverse;  // exposed left edge
-                pos = normalizedScreenPosition(currentScreen, y);
-            } else if (x >= currentScreen.right() - m_edgeThreshold &&
-                       !hasScreenAtPoint(m_screenGeometries, QPoint(currentScreen.right() + 1, point.y()))) {
-                side = Right;
-                direction = Forward;  // exposed right edge
-                pos = normalizedScreenPosition(currentScreen, y);
-            } else if (y <= currentScreen.top() + m_edgeThreshold &&
-                       !hasScreenAtPoint(m_screenGeometries, QPoint(point.x(), currentScreen.top() - 1))) {
-                side = Top;
-                direction = Reverse;  // exposed top edge
-                pos = normalizedScreenHorizontalPosition(currentScreen, x);
-            } else if (y >= currentScreen.bottom() - m_edgeThreshold &&
-                       !hasScreenAtPoint(m_screenGeometries, QPoint(point.x(), currentScreen.bottom() + 1))) {
-                side = Bottom;
-                direction = Forward;  // exposed bottom edge
-                pos = normalizedScreenHorizontalPosition(currentScreen, x);
-            }
-        }
-
-        if (m_disarmUntilLeaveEdge) {
-            if (!direction.has_value()) {
-                m_disarmUntilLeaveEdge = false;
-                qDebug() << "EdgeDetector: re-armed after leaving peer-warp edge";
-            } else {
-                continue;
-            }
-        }
-
-        if (side.has_value() && direction.has_value()) {
-            // Cooldown check
-            const auto now = TriggerClock::now();
-            if (!lastTrigger || now - *lastTrigger >= std::chrono::milliseconds(m_cooldownMs)) {
-                lastTrigger = now;
-                pos = std::clamp(pos, 0.0, 1.0);
-                qDebug() << "EdgeDetector: FIRING edgeTriggered side=" << side.value()
-                         << " direction=" << direction.value() << "pos=" << pos << "cursor=" << x << "," << y;
-                m_disarmUntilLeaveEdge = true;
-                emit edgeTriggered(side.value(), direction.value(), pos);
-            }
+            qDebug() << "EdgeDetector: input batches=" << eventCount << "(awaiting GUI cursor confirmation)";
         }
     }
     m_running.store(false);
+}
+
+void EdgeDetector::checkConfirmedCursor(const QPoint& globalPosition) {
+    std::unique_lock geometryLock(m_geometryMutex, std::defer_lock);
+    std::unique_lock cursorLock(m_cursorMutex, std::defer_lock);
+    std::lock(geometryLock, cursorLock);
+    if (!m_running.load() || !m_virtualGeometry.isValid()) return;
+    // Evaluate the supplied confirmation, never the estimate concurrently
+    // modified by the input worker. Reject gaps/out-of-layout points, don't snap
+    // them onto a synthetic edge.
+    const QPoint point = globalPosition - m_virtualGeometry.topLeft();
+    QRect screen;
+    for (const QRect& candidate : m_screenGeometries)
+        if (candidate.contains(point)) { screen = candidate; break; }
+    if (!screen.isValid()) return;
+    m_cursorX = point.x(); m_cursorY = point.y();
+    std::optional<int> side;
+    double position = 0;
+    if (point.x() <= screen.left() + m_edgeThreshold
+        && !hasScreenAtPoint(m_screenGeometries, {screen.left() - 1, point.y()})) {
+        side = Left; position = normalizedScreenPosition(screen, point.y());
+    } else if (point.x() >= screen.right() - m_edgeThreshold
+        && !hasScreenAtPoint(m_screenGeometries, {screen.right() + 1, point.y()})) {
+        side = Right; position = normalizedScreenPosition(screen, point.y());
+    } else if (point.y() <= screen.top() + m_edgeThreshold
+        && !hasScreenAtPoint(m_screenGeometries, {point.x(), screen.top() - 1})) {
+        side = Top; position = normalizedScreenHorizontalPosition(screen, point.x());
+    } else if (point.y() >= screen.bottom() - m_edgeThreshold
+        && !hasScreenAtPoint(m_screenGeometries, {point.x(), screen.bottom() + 1})) {
+        side = Bottom; position = normalizedScreenHorizontalPosition(screen, point.x());
+    }
+    if (m_disarmUntilLeaveEdge) {
+        if (!side) m_disarmUntilLeaveEdge = false;
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (side && (!m_lastTrigger || now - *m_lastTrigger >= std::chrono::milliseconds(m_cooldownMs))) {
+        m_lastTrigger = now;
+        m_disarmUntilLeaveEdge = true;
+        cursorLock.unlock();
+        geometryLock.unlock();
+        emit edgeTriggered(*side, *side == Left || *side == Top ? Reverse : Forward,
+                           std::clamp(position, 0.0, 1.0));
+    }
 }
 
 void EdgeDetector::processEvent(int fd) {

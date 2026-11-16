@@ -1,6 +1,8 @@
 #pragma once
 
-#include "logi/flow/lib/protocol/FlowProtocol.hpp"
+#include "logi/flow/lib/protocol/MarconiCrypto.hpp"
+
+#include <string_view>
 
 namespace logi::flow::lib {
 
@@ -12,5 +14,11 @@ struct ProtocolIdentity {
 };
 
 [[nodiscard]] ProtocolIdentity legacyIdentitySnapshot();
+[[nodiscard]] Bytes makeDeviceIdentityFromUniq(std::string_view uniq);
+void setConfiguredDeviceIdentity(Bytes identity);
+void clearConfiguredDeviceIdentity();
+// Native ID/serial supplied from verified metadata; empty clears it.
+void setConfiguredKeyboardIdentity(Bytes identity);
+[[nodiscard]] Bytes configuredKeyboardIdentity();
 
 }  // namespace logi::flow::lib

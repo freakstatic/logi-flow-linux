@@ -1,7 +1,6 @@
 #include "logi/flow/ui/TrayIcon.hpp"
 
 #include "logi/flow/ui/MainWindow.hpp"
-#include "logi/flow/ui/StatusLine.hpp"
 
 #include <QAction>
 #include <QApplication>
@@ -47,22 +46,44 @@ TrayIcon::TrayIcon(MainWindow* window, QObject* parent) : QObject(parent), m_win
     // Listen for status updates
     if (m_window) {
         connect(m_window, &MainWindow::statusUpdated, this,
-                [this](bool connected, const QString& peer, const QString& statusLine) {
-                    const auto map = parseStatusLine(statusLine);
-                    const bool paired = map.value("paired", "0") == "1";
-                    const QString peerAddress = map.value("peerAddress");
-                    QString peerDisplay = peer;
+                 [this](const DaemonStatus& status, const PeerTopology& topology) {
+                    m_unpairAction->setVisible(!status.multiPeer());
+                    m_unpairAction->setEnabled(status.daemonAvailable && status.paired && status.peers.size() <= 1);
+                    m_advertiseAction->setText(status.multiPeer() ? tr("Add computer…") : tr("Advertise (30s)"));
+                    m_advertiseAction->setEnabled(status.daemonAvailable && !status.advertising &&
+                                                  (!status.multiPeer() || status.peers.size() < 2));
+                    if (status.multiPeer()) {
+                        QStringList peers;
+                        bool ready = false;
+                        for (const auto& peer : status.peers) {
+                            ready |= peer.connected && peer.paired && peer.ready;
+                            peers.append(tr("%1: %2").arg(peer.hostName.isEmpty() ? peer.address : peer.hostName,
+                                !status.daemonAvailable ? tr("unknown") : !peer.enabled ? tr("disabled")
+                                : peer.connected ? peer.ready && peer.paired ? tr("ready") : tr("connecting")
+                                : peer.paired ? tr("offline (pairing saved)") : tr("not paired")));
+                        }
+                        setFlowConnected(status.daemonAvailable && ready);
+                        m_tray->setToolTip(tr("Logi Flow") + '\n' + peers.join('\n'));
+                        return;
+                    }
+                    const auto& peer = topology.primary ? *topology.primary : status.peer;
+                    const auto& peerAddress = peer.address;
+                    QString peerDisplay = peer.hostName;
                     if (peerDisplay.isEmpty())
                         peerDisplay = peerAddress;
                     else if (!peerAddress.isEmpty() && peerDisplay != peerAddress)
                         peerDisplay += QString(" @ %1").arg(peerAddress);
                     if (peerDisplay.isEmpty())
                         peerDisplay = tr("saved peer");
-                    setFlowConnected(connected);
-                    if (connected) {
+                    setFlowConnected(status.daemonAvailable && status.connected && status.ready);
+                    if (!status.daemonAvailable) {
+                        m_tray->setToolTip(tr("Logi Flow — local service unavailable; peer status unknown"));
+                    } else if (status.connected && status.ready) {
                         m_tray->setToolTip(tr("Logi Flow — connected to %1").arg(peerDisplay));
-                    } else if (paired) {
-                        m_tray->setToolTip(tr("Logi Flow — paired with %1 (idle)").arg(peerDisplay));
+                    } else if (status.connected) {
+                        m_tray->setToolTip(tr("Logi Flow — connecting to %1").arg(peerDisplay));
+                    } else if (status.paired) {
+                        m_tray->setToolTip(tr("Logi Flow — %1 offline (pairing saved)").arg(peerDisplay));
                     } else {
                         m_tray->setToolTip(tr("Logi Flow — disconnected"));
                     }

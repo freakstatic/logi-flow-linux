@@ -4,6 +4,7 @@
 #include "logi/flow/cli/AdvertisingState.hpp"
 #include "logi/flow/cli/CliTypes.hpp"
 #include "logi/flow/cli/UdpSender.hpp"
+#include "logi/flow/cli/PeerConnectionState.hpp"
 
 #include <string>
 
@@ -18,7 +19,7 @@ struct PresenceBroadcaster {
     const logi::flow::cli::Clock::time_point& daemonStart;
     UdpSender& udp;
     const std::string& peerAddress;
-    const std::string& advertisePeerAddress;
+    const PeerConnectionState& connection;
     const std::string& broadcastAddress;
 
     // Send the presence triplet to peerAddress (if non-empty),

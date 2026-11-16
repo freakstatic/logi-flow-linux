@@ -59,6 +59,31 @@ bool decodeControlHex(const std::string& hex, Bytes* data) {
 
 std::string formatHumanStatus(const Bytes& response) {
     const auto fields = parseControlFields(response);
+    if (controlField(fields, "protocolVersion") == "2" && controlField(fields, "capabilities") == "multi-peer") {
+        std::ostringstream out;
+        const auto count = parseInt(controlField(fields, "peerCount")).value_or(0);
+        out << "Daemon: running (multi-peer)\nFlow channel: " << controlField(fields, "flowChannel") << '\n';
+        out << "Advertising: " << (controlFlag(fields, "advertising") ? "active" : "off") << '\n';
+        if (count == 0)
+            out << "Peers: none\n";
+        for (int index = 0; index < std::clamp(count, 0, 2); ++index) {
+            const auto prefix = "peer" + std::to_string(index) + ".";
+            Bytes hostname;
+            if (!decodeControlHex(controlField(fields, prefix + "hostHex", ""), &hostname) ||
+                hostname.find_first_of("\n\r") != Bytes::npos)
+                hostname = controlField(fields, prefix + "host");
+            out << "Peer: " << (hostname.empty() ? "unknown" : hostname)
+                << " (" << controlField(fields, prefix + "address") << "), channel "
+                << controlField(fields, prefix + "channel") << ", "
+                << (controlFlag(fields, prefix + "ready") ? "ready" :
+                    controlFlag(fields, prefix + "connected") ? "handshaking" :
+                    controlFlag(fields, prefix + "paired") ? "offline" : "pairing")
+                << ", " << (controlFlag(fields, prefix + "enabled") ? "enabled" : "disabled")
+                << "\n  peer-id=" << controlField(fields, prefix + "id")
+                << " connection=" << controlField(fields, prefix + "connection") << '\n';
+        }
+        return out.str();
+    }
     const bool connected = controlFlag(fields, "connected");
     const bool hasReady = fields.find("ready") != fields.end();
     const bool ready = hasReady ? controlFlag(fields, "ready") : connected;

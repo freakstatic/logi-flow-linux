@@ -10,9 +10,15 @@
 
 namespace logi::flow::cli {
 
+class AsyncSessionWriter;
+
 /// Advertise a clipboard entry with ClipboardUpdatePacket; the peer requests
 /// its data separately with GetFormatDataPacket. Returns a
 /// status line suitable for sending back over the control socket.
+Bytes sendClipboardControlFrames(AsyncSessionWriter& transport, const Bytes& sessionKeyId, const Bytes& sessionKey,
+                                 const std::string& localHostName, ClipboardSyncState& clipboardState,
+                                 const Args& tokens, std::string* message);
+// Compatibility overload for callers without an explicitly owned session writer.
 Bytes sendClipboardControlFrames(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
                                  const std::string& localHostName, ClipboardSyncState& clipboardState,
                                  const Args& tokens, std::string* message);
@@ -20,6 +26,10 @@ Bytes sendClipboardControlFrames(int sock, const Bytes& sessionKeyId, const Byte
 /// Handle a file clipboard copy: store file descriptors in the clipboard
 /// state and send a ClipboardUpdatePacket(format=file) to the peer.
 /// The file paths are extracted from file-hex=<utf8-hex-path> tokens.
+Bytes sendClipboardFileControlFrames(AsyncSessionWriter& transport, const Bytes& sessionKeyId, const Bytes& sessionKey,
+                                     const std::string& localHostName, ClipboardSyncState& clipboardState,
+                                     const Args& tokens, std::string* message);
+// Compatibility overload for callers without an explicitly owned session writer.
 Bytes sendClipboardFileControlFrames(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
                                      const std::string& localHostName, ClipboardSyncState& clipboardState,
                                      const Args& tokens, std::string* message);

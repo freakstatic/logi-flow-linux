@@ -24,8 +24,8 @@ struct SettingsPayloadHeader {
     int rowsOffset = 0;
 };
 
-Bytes makeSettingsPayloadPrefix(const ProtocolIdentity& identity, std::uint32_t localChannel, std::uint32_t settingsCounter) {
-    static const std::string layout(kSettingsLayout);
+Bytes makeSettingsPayloadPrefix(const ProtocolIdentity& identity, std::uint32_t localChannel,
+                                std::uint32_t settingsCounter, const std::string& layout) {
     tutil::NetworkBuffer payload(identity.device.size() + sizeof(tutil::ui32) + sizeof(tutil::ui32) +
                                  tutil::Serializer::Size(layout));
     payload.Write(identity.device.data(), identity.device.size());
@@ -34,18 +34,25 @@ Bytes makeSettingsPayloadPrefix(const ProtocolIdentity& identity, std::uint32_t 
     return bytesFromBuffer(payload);
 }
 
-Bytes makeSettingsFields(const ProtocolIdentity& context, std::uint32_t localKeyboardChannel, std::uint32_t peerKeyboardChannel) {
+Bytes makeSettingsFields(const ProtocolIdentity& context, std::uint32_t localKeyboardChannel,
+                         std::uint32_t peerKeyboardChannel, const std::optional<SettingsPreferences>& preferences) {
     // Native version 1: six bools, keyboardId and keyboardSerialNumber.
     // The former 22-byte blob incorrectly included the first row's channels.
-    // Keep the existing flag/identity selection; reconciliation is separate.
+    // Ordinary builders keep their existing flag/identity selection. A native
+    // reconciliation can supply the received preferences instead.
     const auto& identity = context.keyboard;
     const bool keyboardChannelsUnknown = localKeyboardChannel == kUnsetChannel && peerKeyboardChannel == kUnsetChannel;
     // This is a HID host index, not a boolean/one-based Flow row selector.
     // The native keyboard path passes it directly to ChangeHost; zero is valid.
     const bool keyboardLinkEnabled = localKeyboardChannel != kUnsetChannel && !identity.empty();
     tutil::NetworkBuffer fields(kSettingsFieldsLength);
-    fields.Write(kSettingsFlagsPrefix.data(), kSettingsFlagsPrefix.size());
-    fields << static_cast<tutil::ui8>(0x00) << static_cast<tutil::ui8>(keyboardLinkEnabled ? 0x01 : 0x00);
+    auto flags = kSettingsFlagsPrefix;
+    if (preferences)
+        flags = {static_cast<tutil::ui8>(preferences->on), static_cast<tutil::ui8>(preferences->ctrlKey),
+                 static_cast<tutil::ui8>(preferences->copyPaste), static_cast<tutil::ui8>(preferences->dragDrop)};
+    fields.Write(flags.data(), flags.size());
+    fields << static_cast<tutil::ui8>(preferences ? preferences->hotCorners : false)
+           << static_cast<tutil::ui8>(preferences ? preferences->keyboardLink : keyboardLinkEnabled);
     if (keyboardChannelsUnknown || identity.empty()) {
         fields.Write(kUnknownKeyboardLinkToken.data(), kUnknownKeyboardLinkToken.size());
     } else {
@@ -54,10 +61,12 @@ Bytes makeSettingsFields(const ProtocolIdentity& context, std::uint32_t localKey
     return bytesFromBuffer(fields);
 }
 
-Bytes makeSettingsPayload(const ProtocolIdentity& identity, std::uint32_t localChannel, std::uint32_t settingsCounter, std::uint32_t localKeyboardChannel,
-                          std::uint32_t peerKeyboardChannel) {
-    Bytes payload = makeSettingsPayloadPrefix(identity, localChannel, settingsCounter);
-    payload.append(makeSettingsFields(identity, localKeyboardChannel, peerKeyboardChannel));
+Bytes makeSettingsPayload(const ProtocolIdentity& identity, std::uint32_t localChannel, std::uint32_t settingsCounter,
+                           std::uint32_t localKeyboardChannel, std::uint32_t peerKeyboardChannel,
+                           const std::optional<SettingsPreferences>& preferences = {}) {
+    Bytes payload = makeSettingsPayloadPrefix(identity, localChannel, settingsCounter,
+                                               preferences ? preferences->layout : std::string(kSettingsLayout));
+    payload.append(makeSettingsFields(identity, localKeyboardChannel, peerKeyboardChannel, preferences));
     return payload;
 }
 
@@ -319,22 +328,80 @@ Bytes makeSettingsBodyFromTemplateRows(const std::vector<SettingsRow>& templateR
 
 Bytes settingsBodyWithIdentity(const ProtocolIdentity& identity, const SettingsPacket& settings) {
     const auto& [localHostName, localChannel, localKeyboardChannel, peerHostName, peerChannel,
-                 peerKeyboardChannel, settingsCounter, peerEnabled, localEnabled, templateRows] = settings;
+                  peerKeyboardChannel, settingsCounter, peerEnabled, localEnabled, templateRows, preferences] = settings;
     logSettingsPacket(localHostName, localChannel, localKeyboardChannel, peerHostName, peerChannel, peerKeyboardChannel,
                       settingsCounter, peerEnabled, localEnabled);
 
     auto rows = templateRows.empty() ? emptySettingsRows(localChannel, peerHostName.empty() ? localChannel : peerChannel)
                                       : templateRows;
-    if (!validSettingsRows(rows) ||
+    if ((preferences && preferences->layout.size() > 64) || !validSettingsRows(rows) ||
         (!peerHostName.empty() && (localChannel == peerChannel || localHostName == peerHostName)))
         return {};
     if (!updateSettingsRow(&rows, localHostName, localChannel, localKeyboardChannel, localEnabled) ||
         (!peerHostName.empty() && !updateSettingsRow(&rows, peerHostName, peerChannel, peerKeyboardChannel, peerEnabled)) ||
         !validSettingsRows(rows))
         return {};
-    Bytes payload = makeSettingsPayload(identity, localChannel, settingsCounter, localKeyboardChannel, peerKeyboardChannel);
+    Bytes payload = makeSettingsPayload(identity, localChannel, settingsCounter, localKeyboardChannel,
+                                         peerKeyboardChannel, preferences);
     appendSettingsRows(&payload, rows);
     return makeFarsPacket("SettingsPacket", 1, payload);
+}
+
+Bytes settingsTableBodyWithIdentity(const ProtocolIdentity& identity, const DecodedSettings& settings) {
+    if (!validSettingsRows(settings.rows) || settings.senderChannel == kUnsetChannel ||
+        !isValidSettingsChannel(settings.senderChannel) || settings.preferences.layout.size() > 64 ||
+        (settings.keyboardIdentity && settings.keyboardIdentity->size() != 8) ||
+        std::ranges::any_of(settings.rows, [](const auto& row) { return row.isCompact; }))
+        return {};
+    Bytes payload = makeSettingsPayloadPrefix(identity, settings.senderChannel, settings.counter,
+                                              settings.preferences.layout);
+    const auto& p = settings.preferences;
+    for (const bool flag : {p.on, p.ctrlKey, p.copyPaste, p.dragDrop, p.hotCorners, p.keyboardLink})
+        payload += static_cast<char>(flag);
+    payload += settings.keyboardIdentity.value_or(Bytes(8, '\xff'));
+    appendSettingsRows(&payload, settings.rows);
+    return makeFarsPacket("SettingsPacket", 1, payload);
+}
+
+core::Result<HostRemovalSettings> hostRemovalBodiesWithIdentity(
+    const ProtocolIdentity& identity, const DecodedSettings& current, const std::string& localHost,
+    std::uint32_t localChannel, const std::string& targetHost, std::uint32_t targetChannel) {
+    // Native Device::SetSettings 2.9.994631, 0x141400457..0x141400785:
+    // temporarily mark only changed-to-empty rows, broadcast the whole table,
+    // then persist empty names. The separate reset-shaped encoder is not this
+    // operation. REA ev_cd92af09056bb1844744ed364aabd9c15957ad57fd4ff1de97b6716140a3d675.
+    const auto invalid = [] {
+        return core::Error(core::ErrorCode::Protocol, "invalid/ambiguous selective host removal");
+    };
+    if (current.counter == std::numeric_limits<std::uint32_t>::max() || localHost.empty() ||
+        targetHost.empty() || localHost == targetHost || localChannel == targetChannel ||
+        current.senderChannel != localChannel || !validSettingsRows(current.rows))
+        return invalid();
+    bool local = false, target = false;
+    for (std::size_t i = 0; i < current.rows.size(); ++i) {
+        const auto& row = current.rows[i];
+        if (row.isCompact || row.hostName.find("--remove") != std::string::npos)
+            return invalid();
+        for (std::size_t j = 0; j < i; ++j)
+            if (!row.hostName.empty() && row.hostName == current.rows[j].hostName)
+                return invalid();
+        local = local || (row.channel == localChannel && row.hostName == localHost);
+        target = target || (row.channel == targetChannel && row.hostName == targetHost);
+    }
+    if (!local || !target)
+        return invalid();
+    auto update = current;
+    ++update.counter;
+    const auto row = std::ranges::find_if(update.rows, [&](const auto& candidate) {
+        return candidate.channel == targetChannel;
+    });
+    row->hostName = "--remove-from-flow";
+    auto broadcast = settingsTableBodyWithIdentity(identity, update);
+    row->hostName.clear();
+    auto localBody = settingsTableBodyWithIdentity(identity, update);
+    if (broadcast.empty() || localBody.empty())
+        return invalid();
+    return HostRemovalSettings{std::move(broadcast), std::move(localBody)};
 }
 
 std::uint32_t settingsCounterFromPayload(const Bytes& payload, std::uint32_t fallback) {
@@ -375,6 +442,11 @@ core::Result<DecodedSettings> settingsWithIdentity(const ProtocolIdentity& ident
         return invalid();
     DecodedSettings decoded;
     decoded.counter = header.settingsCounter;
+    decoded.senderChannel = header.channel;
+    decoded.preferences = {header.layout, byteAt(payload, header.rowsOffset) != 0,
+        byteAt(payload, header.rowsOffset + 1) != 0, byteAt(payload, header.rowsOffset + 2) != 0,
+        byteAt(payload, header.rowsOffset + 3) != 0, byteAt(payload, header.rowsOffset + 4) != 0,
+        byteAt(payload, header.rowsOffset + 5) != 0};
     decoded.rows = std::move(rows);
     auto keyboard = payload.substr(static_cast<std::size_t>(header.rowsOffset) + 6, 8);
     if (readU32BeAt(keyboard, 0) != kUnsetChannel && readU32BeAt(keyboard, 4) != kUnsetChannel)
@@ -420,12 +492,17 @@ SettingsReplyPlan analyzeSettingsReplyPlan(const std::vector<SettingsRow>& rows,
     bool sawChannelZeroLocalRow = false;
     bool sawPlaceholderLocalLinkRow = false;
     bool sawVacantFlowSlot = false;
+    bool sawOccupiedThirdFlowSlot = false;
     bool sawPlaceholderPeerRow = false;
     bool sawPeerRow = false;
     std::uint32_t peerKeyboardChannelFromRows = peerChannel;
     for (const auto& row : rows) {
         if (isEmptySettingsSlot(row) && row.channel < 3 && row.channel != localChannel && row.channel != peerChannel)
             sawVacantFlowSlot = true;
+        if (!row.isCompact && row.channel < 3 && row.channel != localChannel && row.channel != peerChannel &&
+            row.hostName != localHostName && row.hostName != peerHostName && !rowRequiresDefer(row, peerHostName) &&
+            isValidSettingsChannel(row.keyboardChannel) && row.enabled <= 1)
+            sawOccupiedThirdFlowSlot = true;
         if (isChannelZeroLocalSettingsRow(row, localHostName)) {
             sawChannelZeroLocalRow = true;
             continue;
@@ -448,7 +525,16 @@ SettingsReplyPlan analyzeSettingsReplyPlan(const std::vector<SettingsRow>& rows,
     // rows plus a separate vacant slot before accepting this additional shape.
     const bool hasVacantThirdFlowSlot =
         rows.size() == 3 && localChannel == 0 && peerChannel > 0 && peerChannel < 3 && sawVacantFlowSlot;
-    if (sawChannelZeroLocalRow && (sawPlaceholderLocalLinkRow || hasVacantThirdFlowSlot) && sawPeerRow) {
+    // Observed .172 Settings also retains a third, already-paired Windows host.
+    // The Linux row's unknown keyboard channel is what our reply supplies; it
+    // must not deadlock negotiation solely because the spare slot is occupied.
+    // Require three distinct native slots/hosts and a settled third row. Do not
+    // accept missing, overlapping, removal or unknown-keyboard third rows here.
+    const bool hasOccupiedThirdFlowSlot =
+        rows.size() == 3 && localChannel == 0 && peerChannel > 0 && peerChannel < 3 && sawOccupiedThirdFlowSlot &&
+        std::none_of(rows.begin(), rows.end(), [](const auto& row) { return row.isCompact; });
+    if (sawChannelZeroLocalRow &&
+        (sawPlaceholderLocalLinkRow || hasVacantThirdFlowSlot || hasOccupiedThirdFlowSlot) && sawPeerRow) {
         plan.action = SettingsReplyPlan::Action::Reply;
         plan.peerRowConfirmed = true;
         plan.peerKeyboardChannel = KeyboardChannelId(sawPlaceholderPeerRow ? peerChannel : peerKeyboardChannelFromRows);

@@ -11,6 +11,7 @@
 #include "logi/flow/cli/PeerState.hpp"
 #include "logi/flow/cli/PreSessionControlHandler.hpp"
 #include "logi/flow/cli/PresenceBroadcaster.hpp"
+#include "logi/flow/cli/SessionRuntimeConfig.hpp"
 #include "logi/flow/session/FlowSession.hpp"
 
 #include <cstdint>
@@ -20,7 +21,10 @@
 
 namespace logi::flow::cli {
 
+class DeviceSettingsState;
+
 struct SessionRuntimeContext {
+    const SessionRuntimeConfig& config;
     int udpFd = -1;
     int udpPeerFd = -1;
 
@@ -34,41 +38,20 @@ struct SessionRuntimeContext {
     HIDHostSwitcher& hidSwitcher;
     ClipboardSyncState& clipboardState;
 
-    const int& localChannel;
+    // Reloadable values: deliberately not copied into the startup config.
     const std::uint32_t& localKeyboardChannel;
     const Bytes& keyboardLinkTail;
-    bool& reconnectEnabled;
-    bool& savedPeerPresenceEnabled;
-    bool& savedPeerReconnectEnabled;
-    bool& postRemovePairingSessionActive;
-    std::string& advertisePeerAddress;
-    std::string& pendingOutboundPeer;
-    bool& queuedSavedPeerOutbound;
+    PeerConnectionState& connection;
     std::string& error;
 
-    const bool& runForever;
-    const bool& manualAdvertise;
-    const bool& noReconnect;
-    const std::string& localHostName;
-    const std::string& stateFile;
-    const std::string& lastPeerFile;
-    const std::string& removeGuardFile;
-    const Bytes& bootstrapKeyId;
-    const Bytes& bootstrapKey;
     const logi::flow::cli::Clock::time_point& daemonStart;
-
-    std::int64_t outboundTcpConnectMs = 3000;
-    std::int64_t flowSocketReadMs = 1000;
-    std::int64_t initiateFlowRetryMs = 75;
-    std::int64_t outboundHandshakeTimeoutMs = 15000;
-    std::int64_t outboundUdpPollMs = 10;
-    std::int64_t pairAfterRemoveTimeoutMs = kPairAfterRemoveTimeoutMs;
 
     std::ostream& out;
     std::ostream& err;
     std::function<bool(const logi::flow::cli::PersistedPeerState&)> saveKnownPeerState;
     std::function<void(const Bytes&)> observeKeyboardIdentity;
     std::function<Bytes()> keyboardSerialIdentity;
+    DeviceSettingsState* deviceSettings = nullptr;
 };
 
 [[nodiscard]] session::SessionConfig makeSessionConfig(const SessionRuntimeContext& context, session::SessionMode mode,

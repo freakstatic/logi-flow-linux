@@ -56,6 +56,13 @@ struct EdgeDetectorTestAccess {
         return detector.m_thread == nullptr && detector.m_fds.isEmpty();
     }
     static double cursorX(const EdgeDetector& detector) { return detector.m_cursorX; }
+    static void confirm(EdgeDetector& detector, const QPoint& point) { detector.checkConfirmedCursor(point); }
+    static void testGeometry(EdgeDetector& detector) {
+        detector.m_virtualGeometry = QRect(0, 0, 1200, 1920);
+        detector.m_screenGeometries = {detector.m_virtualGeometry};
+        detector.m_screenWidth = 1200; detector.m_screenHeight = 1920;
+        detector.m_running.store(true);
+    }
 };
 }  // namespace logi::flow::ui
 
@@ -65,6 +72,25 @@ int main(int argc, char** argv) {
     using logi::flow::ui::EdgeDetector;
     using Access = logi::flow::ui::EdgeDetectorTestAccess;
     try {
+        {
+            EdgeDetector detector;
+            Access::testGeometry(detector);
+            detector.setCooldownMs(0);
+            int edges = 0;
+            QObject::connect(&detector, &EdgeDetector::edgeTriggered, [&] { ++edges; });
+            detector.setCursorPosition(1199, 800, false); // Unverified estimate cannot fire.
+            Access::confirm(detector, {600, 900});
+            if (edges) throw std::runtime_error("raw estimate authorized a switch");
+            Access::confirm(detector, {1199, 900});
+            Access::confirm(detector, {1199, 900});
+            if (edges != 1) throw std::runtime_error("confirmed edge or rearm guard failed");
+            detector.setCursorPosition(600, 900, false); // Synthetic placement alone is not an edge.
+            Access::confirm(detector, {600, 900});
+            Access::confirm(detector, {5000, 900}); // Must not snap outside points onto edges.
+            if (edges != 1) throw std::runtime_error("outside point became a synthetic edge");
+            Access::confirm(detector, {1199, 900});
+            if (edges != 2) throw std::runtime_error("trusted center did not rearm");
+        }
         EdgeDetector detector;
         const int writer = Access::attachPipe(detector);
         input_event motion{};

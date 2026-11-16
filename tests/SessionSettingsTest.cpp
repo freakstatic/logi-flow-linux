@@ -156,12 +156,75 @@ void testKnownAsymmetriesStayExplicit() {
                 !saved.peerRowsConfirmed && saved.reply.counter.value() == 100,
             "confirmed saved Settings permissive policy changed during extraction");
 }
+
+void testVacantLocalReconciliation() {
+    using Action = cli::OutboundSettingsPlan::Action;
+    using Mode = cli::OutboundSettingsMode;
+    using Context = logi::flow::session::SettingsReconciliationContext;
+    const cli::SettingsPeerContext peer{localHost, 0, 0, peerHost, 1};
+    const std::vector<flow::SettingsRow> vacant{
+        {false, 0, unset, "", 1}, {false, 1, 1, peerHost, 1}, {false, 2, unset, "", 1}};
+    for (const auto mode : {Mode::FreshPairing, Mode::SavedReconnect}) {
+        const auto plan = cli::planOutboundSettings(vacant, peer, 16070, mode, false, 0,
+                                                    {1, 16069, false});
+        require(plan.action == Action::ReconcileLocalRow && plan.sendReply && !plan.peerRowsConfirmed &&
+                    plan.reply.counter.value() == 16071 && plan.reply.localChannel.value() == 0 &&
+                    plan.reply.localKeyboardChannel.value() == 0 && plan.reply.peerKeyboardChannel.value() == 1,
+                "native vacant-local-row correction did not advance revision without confirmation");
+        auto full = vacant;
+        full[0].hostName = localHost;
+        full[0].keyboardChannel = 0;
+        const auto stale = cli::planOutboundSettings(full, peer, 16070, mode, false, 1, {1, 16071, true});
+        require(!stale.sendReply && !stale.peerRowsConfirmed && stale.action == Action::Defer,
+                "stale rows confirmed the newer local correction");
+        const auto wrongSender = cli::planOutboundSettings(full, peer, 16071, mode, false, 1, {0, 16071, true});
+        require(!wrongSender.sendReply && !wrongSender.peerRowsConfirmed,
+                "mismatched sender confirmed the local correction");
+        const auto disabled = cli::planOutboundSettings(full, peer, 16071, mode, false, 1, {1, 16071, true, false});
+        require(!disabled.sendReply && !disabled.peerRowsConfirmed,
+                "Flow-off follow-up confirmed a local correction");
+        const auto confirmed = cli::planOutboundSettings(full, peer, 16071, mode, false, 1, {1, 16071, true});
+        require(confirmed.peerRowsConfirmed && !confirmed.sendReply &&
+                    confirmed.action == (mode == Mode::SavedReconnect ? Action::SavedReconnect
+                                                                       : Action::FinalizeWithoutReply),
+                "matching correction follow-up did not confirm within the reply budget");
+        const auto repeated = cli::planOutboundSettings(vacant, peer, 16071, mode, false, 1, {1, 16071, true});
+        require(!repeated.sendReply && !repeated.peerRowsConfirmed, "vacant-row update caused a reply burst");
+    }
+    const auto rejected = [&](const std::vector<flow::SettingsRow>& rows, Context context, int replies = 0) {
+        const auto p = cli::planOutboundSettings(rows, peer, 16070, Mode::FreshPairing, false, replies, context);
+        require(!p.sendReply && !p.peerRowsConfirmed, "ambiguous/stale vacant topology authorized reconciliation");
+    };
+    for (const auto sender : {0u, 2u, unset})
+        rejected(vacant, {sender, 0, false});
+    rejected(vacant, {std::nullopt, 0, false});
+    rejected(vacant, {1, 16071, false});
+    rejected(vacant, {1, 0, false, false});
+    rejected(vacant, {1, 0, false}, 1);
+    auto malformed = vacant;
+    malformed.pop_back();
+    rejected(malformed, {1, 0, false});
+    for (unsigned variant = 0; variant < 6; ++variant) {
+        malformed = vacant;
+        if (variant == 0) malformed[0].hostName = "occupied-local-slot";
+        if (variant == 1) malformed[2].channel = 0;
+        if (variant == 2) malformed[1].enabled = 0;
+        if (variant == 3) malformed[2].hostName = "--remove-from-flow";
+        if (variant == 4) malformed[1].isCompact = true;
+        if (variant == 5) malformed[1].hostName = "wrong-peer";
+        rejected(malformed, {1, 0, false});
+    }
+    const auto postRemove = cli::planOutboundSettings(vacant, peer, 16070, Mode::PostRemovePairing, false, 0,
+                                                     {1, 0, false});
+    require(!postRemove.sendReply, "vacant-row change broadened the separate post-remove startup policy");
+}
 }  // namespace
 
 int main() {
     try {
         testDirectionSpecificSettingsPlans();
         testKnownAsymmetriesStayExplicit();
+        testVacantLocalReconciliation();
         std::cout << "session Settings policy tests passed\n";
     } catch (const std::exception& error) {
         std::cerr << "session Settings policy test failed: " << error.what() << '\n';

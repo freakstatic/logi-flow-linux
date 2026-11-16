@@ -13,6 +13,7 @@
 #include <set>
 #include <sstream>
 #include <unistd.h>
+#include <openssl/sha.h>
 
 namespace logi::flow::cli {
 
@@ -50,6 +51,9 @@ namespace {
     if (const auto it = values.find(prefix + "enabled"); it != values.end())
         state.enabled = (it->second == "true" || it->second == "1");
     state.valid = isValidPeerState(state);
+    state.peerId = valueOrEmpty(values, prefix + "id");
+    if (!validPeerId(state.peerId))
+        state.peerId = legacyPeerId(state);
     return state;
 }
 
@@ -58,6 +62,8 @@ void upsertPeer(std::vector<PersistedPeerState>* peers, const PersistedPeerState
         return;
 
     auto matchesPeer = [&](const PersistedPeerState& existing) {
+        if (!state.peerId.empty() && !existing.peerId.empty())
+            return existing.peerId == state.peerId;
         if (existing.peerChannel == state.peerChannel)
             return true;
         if (!existing.peerAddress.empty() && existing.peerAddress == state.peerAddress)
@@ -82,6 +88,13 @@ void upsertPeer(std::vector<PersistedPeerState>* peers, const PersistedPeerState
 }
 
 [[nodiscard]] PersistedPeerState preferredPeerState(const PersistedPeersState& state) {
+    if (!state.preferredPeerId.empty()) {
+        const auto it = std::ranges::find_if(state.peers, [&](const auto& peer) {
+            return peer.peerId == state.preferredPeerId;
+        });
+        if (it != state.peers.end())
+            return *it;
+    }
     if (state.preferredPeerChannel.has_value()) {
         const auto it = std::ranges::find_if(state.peers, [&](const PersistedPeerState& peer) {
             return peer.peerChannel == state.preferredPeerChannel.value();
@@ -94,9 +107,11 @@ void upsertPeer(std::vector<PersistedPeerState>* peers, const PersistedPeerState
     return {};
 }
 
-void writePeer(std::ostream& out, const PersistedPeerState& peer, std::size_t index) {
-    const std::string prefix = "peer" + std::to_string(index) + ".";
-    out << prefix << "peerAddress=" << peer.peerAddress << "\n"
+void writePeer(std::ostream& out, const PersistedPeerState& peer, std::size_t index,
+               const std::string& group = "peer") {
+    const std::string prefix = group + std::to_string(index) + ".";
+    out << prefix << "id=" << (peer.peerId.empty() ? legacyPeerId(peer) : peer.peerId) << "\n"
+        << prefix << "peerAddress=" << peer.peerAddress << "\n"
         << prefix << "peerHostName=" << peer.peerHostName << "\n"
         << prefix << "localHostName=" << peer.localHostName << "\n"
         << prefix << "localChannel=" << peer.localChannel << "\n"
@@ -141,6 +156,27 @@ bool writeSnapshotAtomically(const std::filesystem::path& path, const std::strin
 
 }  // namespace
 
+bool validPeerId(const std::string& id) {
+    return !id.empty() && id.size() <= 64 && std::ranges::all_of(id, [](unsigned char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+               (c >= '0' && c <= '9') || c == '-' || c == '_';
+    });
+}
+
+std::string legacyPeerId(const PersistedPeerState& peer) {
+    const auto identity = peer.localHostName + '\n' + std::to_string(peer.localChannel) + '\n' +
+        (peer.peerHostName.empty() ? peer.peerAddress : peer.peerHostName) + '\n' + std::to_string(peer.peerChannel);
+    unsigned char digest[SHA256_DIGEST_LENGTH];
+    SHA256(reinterpret_cast<const unsigned char*>(identity.data()), identity.size(), digest);
+    constexpr char hex[] = "0123456789abcdef";
+    std::string id;
+    for (unsigned i = 0; i < 16; ++i) {
+        id += hex[digest[i] >> 4];
+        id += hex[digest[i] & 15];
+    }
+    return id;
+}
+
 std::string defaultPeerStateFilePath() {
     if (const char* xdg = std::getenv("XDG_STATE_HOME"); xdg && *xdg)
         return std::string(xdg) + "/logi-flow-cli/paired-peer.conf";
@@ -171,6 +207,7 @@ PersistedPeersState loadPeerStates(const std::string& path) {
         v.has_value() && v.value() >= 0) {
         state.preferredPeerChannel = static_cast<std::uint32_t>(v.value());
     }
+    state.preferredPeerId = valueOrEmpty(values, "preferredPeerId");
 
     // Iterate stored indexes, not a potentially corrupt peerCount. Sparse
     // snapshots remain readable and a huge count cannot cause billions of probes.
@@ -192,14 +229,30 @@ PersistedPeersState loadPeerStates(const std::string& path) {
                 break;
             PersistedPeerState peer = parsePeerStateFromValues(values, "peer" + std::to_string(index) + ".");
             if (peer.valid)
-                upsertPeer(&state.peers, peer);
+                state.peers.push_back(std::move(peer)); // Do not hide conflicting records during load.
         }
-    } else {
+    } else if (!values.contains("peerCount")) {
         PersistedPeerState peer = parsePeerStateFromValues(values, "");
         if (peer.valid) {
             upsertPeer(&state.peers, peer);
             state.preferredPeerChannel = peer.peerChannel;
         }
+    }
+    std::set<std::uint32_t> removedIndexes;
+    for (const auto& [key, _] : values) {
+        if (!key.starts_with("removed"))
+            continue;
+        const auto dot = key.find('.', 7);
+        if (dot != std::string::npos)
+            if (const auto index = parseUint32(std::string_view(key).substr(7, dot - 7)))
+                removedIndexes.insert(*index);
+    }
+    for (const auto index : removedIndexes) {
+        if (index >= parseUint32(valueOrEmpty(values, "removedCount")).value_or(0))
+            break;
+        auto peer = parsePeerStateFromValues(values, "removed" + std::to_string(index) + ".");
+        if (peer.valid)
+            state.removedPeers.push_back(std::move(peer));
     }
 
     if (state.preferredPeerChannel.has_value()) {
@@ -223,15 +276,20 @@ bool savePeerStates(const std::string& path, const PersistedPeersState& state) {
     if (!parent.empty() && !std::filesystem::create_directories(parent, ec) && ec)
         return false;
 
-    if (state.peers.empty())
+    if (state.peers.empty() && state.removedPeers.empty())
         return removePeerStateFile(path);
 
     std::ostringstream out;
     if (state.preferredPeerChannel.has_value())
         out << "preferredPeerChannel=" << state.preferredPeerChannel.value() << "\n";
+    if (!state.preferredPeerId.empty())
+        out << "preferredPeerId=" << state.preferredPeerId << "\n";
     out << "peerCount=" << state.peers.size() << "\n";
     for (std::size_t i = 0; i < state.peers.size(); ++i)
         writePeer(out, state.peers[i], i);
+    out << "removedCount=" << state.removedPeers.size() << "\n";
+    for (std::size_t i = 0; i < state.removedPeers.size(); ++i)
+        writePeer(out, state.removedPeers[i], i, "removed");
     return out && writeSnapshotAtomically(path, out.str());
 }
 
@@ -244,9 +302,65 @@ bool savePeerState(const std::string& path, const PersistedPeerState& state) {
         return false;
 
     PersistedPeersState peersState = loadPeerStates(path);
-    upsertPeer(&peersState.peers, state);
+    auto record = state;
+    if (record.peerId.empty())
+        record.peerId = legacyPeerId(record);
+    upsertPeer(&peersState.peers, record);
     peersState.preferredPeerChannel = state.peerChannel;
+    peersState.preferredPeerId = record.peerId;
     return savePeerStates(path, peersState);
+}
+
+bool savePeerRecord(const std::string& path, const PersistedPeerState& peer, bool select) {
+    if (!peer.valid || !isValidPeerState(peer) || !validPeerId(peer.peerId))
+        return false;
+    auto state = loadPeerStates(path);
+    if (std::ranges::any_of(state.removedPeers, [&](const auto& removed) { return removed.peerId == peer.peerId; }))
+        return false;
+    auto found = state.peers.end();
+    for (auto it = state.peers.begin(); it != state.peers.end(); ++it) {
+        if (it->peerId == peer.peerId) {
+            if (found != state.peers.end())
+                return false;
+            found = it;
+        } else if (it->peerAddress == peer.peerAddress || it->peerChannel == peer.peerChannel ||
+                   (!peer.peerHostName.empty() && it->peerHostName == peer.peerHostName)) {
+            return false;
+        }
+    }
+    if (found == state.peers.end()) {
+        if (state.peers.size() >= 2)
+            return false;
+        state.peers.push_back(peer);
+    } else {
+        *found = peer;
+    }
+    if (select || (state.preferredPeerId.empty() && !state.preferredPeerChannel)) {
+        state.preferredPeerId = peer.peerId;
+        state.preferredPeerChannel = peer.peerChannel;
+    }
+    return savePeerStates(path, state);
+}
+
+bool removePeerRecord(const std::string& path, const std::string& peerId) {
+    if (!validPeerId(peerId))
+        return false;
+    auto state = loadPeerStates(path);
+    const auto count = std::ranges::count_if(state.peers, [&](const auto& peer) { return peer.peerId == peerId; });
+    if (count != 1)
+        return false;
+    const auto it = std::ranges::find_if(state.peers, [&](const auto& peer) { return peer.peerId == peerId; });
+    state.removedPeers.push_back(*it);
+    state.peers.erase(it);
+    if (state.preferredPeerId == peerId ||
+        !std::ranges::any_of(state.peers, [&](const auto& peer) {
+            return state.preferredPeerChannel && peer.peerChannel == *state.preferredPeerChannel;
+        })) {
+        state.preferredPeerId = state.peers.empty() ? "" : state.peers.front().peerId;
+        state.preferredPeerChannel = state.peers.empty() ? std::nullopt :
+            std::optional(state.peers.front().peerChannel);
+    }
+    return savePeerStates(path, state);
 }
 
 bool removePeerState(const std::string& path, const PersistedPeerState& state) {

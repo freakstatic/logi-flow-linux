@@ -21,6 +21,13 @@ target_link_libraries(installed-header-compatibility PRIVATE LogiFlow::Session)
 target_compile_options(installed-header-compatibility PRIVATE -Wall -Wextra -Werror -pedantic-errors)
 add_test(NAME installed-header-compatibility COMMAND installed-header-compatibility)
 
+add_executable(installed-domain-headers ../protocol-consumer/domain/Main.cpp ../protocol-consumer/domain/Settings.cpp
+    ../protocol-consumer/domain/Discovery.cpp ../protocol-consumer/domain/Device.cpp ../protocol-consumer/domain/Identity.cpp
+    ../protocol-consumer/domain/LegacyContext.cpp)
+target_link_libraries(installed-domain-headers PRIVATE LogiFlow::Protocol)
+target_compile_options(installed-domain-headers PRIVATE -Wall -Wextra -Werror -pedantic-errors)
+add_test(NAME installed-domain-headers COMMAND installed-domain-headers)
+
 add_library(consumer-plugin SHARED plugin.cpp)
 target_link_libraries(consumer-plugin PRIVATE LogiFlow::Protocol)
 target_compile_options(consumer-plugin PRIVATE -Wall -Wextra -Werror -pedantic-errors)

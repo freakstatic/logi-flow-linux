@@ -13,18 +13,24 @@
 #include "logi/flow/cli/ControlDispatcher.hpp"
 #include "logi/flow/cli/DiscoveryPolicy.hpp"
 #include "logi/flow/cli/DiscoveryProcessor.hpp"
+#include "logi/flow/cli/DeviceSettingsState.hpp"
 #include "logi/flow/cli/HIDHostSwitcher.hpp"
 #include "logi/flow/cli/HidSwitch.hpp"
 #include "logi/flow/cli/InboundSessionRunner.hpp"
+#include "logi/flow/cli/InboundPeerPolicy.hpp"
 #include "logi/flow/cli/OutboundHandshakeRunner.hpp"
 #include "logi/flow/cli/OutboundQueue.hpp"
 #include "logi/flow/cli/OutboundSessionState.hpp"
+#include "logi/flow/cli/PairingCompletionPolicy.hpp"
 #include "logi/flow/cli/PeerFlowState.hpp"
+#include "logi/flow/cli/PeerDaemon.hpp"
 #include "logi/flow/cli/PeerMatcher.hpp"
 #include "logi/flow/cli/PeerState.hpp"
 #include "logi/flow/cli/PreSessionControlHandler.hpp"
 #include "logi/flow/cli/PresenceBroadcaster.hpp"
 #include "logi/flow/cli/ScanRunner.hpp"
+#include "logi/flow/cli/RuntimeDeviceSettings.hpp"
+#include "logi/flow/cli/SessionRuntimeConfig.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
 #include "logi/flow/cli/UdpSender.hpp"
 #include "logi/flow/lib/FlowProtocol.hpp"
@@ -33,7 +39,6 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
@@ -49,7 +54,6 @@ namespace logi::flow::cli {
 
 using logi::flow::lib::clearConfiguredDeviceIdentity;
 using logi::flow::lib::makeDeviceIdentityFromUniq;
-using logi::flow::lib::readU32BeAt;
 using logi::flow::lib::setConfiguredDeviceIdentity;
 
 namespace {
@@ -95,39 +99,47 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         clearConfiguredDeviceIdentity();
     }
 
+    // Long-lived daemon sessions share one fair scheduler. Keep the bounded
+    // serve-peer command's single-connection characterization path unchanged.
+    if (cfg.runForever) {
+        if (cfg.controlPort > 0 && daemonAlreadyRunning(cfg.controlBindAddress, cfg.controlPort)) {
+            out << "daemon already running\n";
+            return 0;
+        }
+        return runPeerDaemon(std::move(cfg), out, err);
+    }
+
+    const SessionRuntimeConfig sessionConfig = makeSessionRuntimeConfig(cfg);
     const std::string& bindAddress = cfg.bindAddress;
     const std::string& peerAddress = cfg.peerAddress;
     const std::string& broadcastAddress = cfg.broadcastAddress;
     const int timeoutMs = cfg.timeoutMs;
-    const bool runForever = cfg.runForever;
-    const std::string& stateFile = cfg.stateFile;
-    const std::string& removeGuardFile = cfg.removeGuardFile;
-    const std::string& lastPeerFile = cfg.lastPeerFile;
+    const bool runForever = sessionConfig.runForever;
+    const std::string& stateFile = sessionConfig.stateFile;
+    const std::string& removeGuardFile = sessionConfig.removeGuardFile;
+    const std::string& lastPeerFile = sessionConfig.lastPeerFile;
     PersistedPeerState& peerState = cfg.peerState;
-    const bool manualAdvertise = cfg.manualAdvertise;
-    const bool noReconnect = cfg.noReconnect;
-    bool reconnectEnabled = cfg.reconnectEnabled;
-    bool savedPeerPresenceEnabled = cfg.savedPeerPresenceEnabled;
-    bool savedPeerReconnectEnabled = cfg.savedPeerReconnectEnabled;
+    const bool manualAdvertise = sessionConfig.manualAdvertise;
+    const bool noReconnect = sessionConfig.noReconnect;
+    PeerConnectionState connection{
+        .reconnectEnabled = cfg.reconnectEnabled,
+        .savedPeerPresenceEnabled = cfg.savedPeerPresenceEnabled,
+        .savedPeerReconnectEnabled = cfg.savedPeerReconnectEnabled,
+    };
+    // Local names keep the observed branch order readable; services borrow the
+    // single coordination owner, never independent copies of these flags.
+    auto& reconnectEnabled = connection.reconnectEnabled;
     bool flowServiceEnabled = true;
-    const std::string& localHostName = cfg.localHostName;
-    int localChannel = cfg.localChannel;
-    Bytes configuredKeyboardLinkTail;
-    std::uint32_t configuredLocalKeyboardChannel = lib::unsetSettingsKeyboardChannel();
+    const std::string& localHostName = sessionConfig.localHostName;
+    const int& localChannel = sessionConfig.localChannel;
     const int controlPort = cfg.controlPort;
     const std::string& controlBindAddress = cfg.controlBindAddress;
-    const Bytes bootstrapKey = hexToBytes(cfg.bootstrapKeyHex);
-    const Bytes bootstrapKeyId = hexToBytes(cfg.bootstrapKeyIdHex);
+    const Bytes& bootstrapKey = sessionConfig.bootstrapKey;
+    const Bytes& bootstrapKeyId = sessionConfig.bootstrapKeyId;
 
     constexpr std::int64_t kHidSwitchDedupeMs = 10000;
-    constexpr std::int64_t kInitialSavedPeerBackdateMs = -30000;
-    constexpr std::int64_t kOutboundTcpConnectMs = 3000;
     constexpr std::int64_t kUdpDrainPollMs = 50;
-    constexpr std::int64_t kFlowSocketReadMs = 1000;
     constexpr std::int64_t kHidAsyncChangeHostTimeoutMs = 150;
-    constexpr std::int64_t kInitiateFlowRetryMs = 75;
-    constexpr std::int64_t kOutboundHandshakeTimeoutMs = 15000;
-    constexpr std::int64_t kOutboundUdpPollMs = 10;
     constexpr std::int64_t kMainLoopIdleSleepMs = 500;
 
     auto saveKnownPeerState = [&](const PersistedPeerState& state) {
@@ -141,77 +153,30 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
             err << "warning: primary peer state saved but diagnostic peer snapshot failed " << lastPeerFile << "\n";
         return true;
     };
-    // Resolve the configured keyboard's own local HID host index before opening
-    // the tunnel. It need not match the mouse slot, and index zero is valid.
-    // Never run this potentially slow probe on the active Flow read loop.
-    if (cfg.daemonSettings.keyboardDevice) {
-        const auto keyboard = resolveConfiguredKeyboardDevice(cfg.daemonSettings);
-        if (keyboard) {
-            const auto host = inferFlowChannelFromHidDevice(keyboard->path, 250, nullptr);
-            if (host && *host >= 0 && *host <= 3 &&
-                cfg.daemonSettings.keyboardDevice->lastKnownFlowChannel != host) {
-                cfg.daemonSettings.keyboardDevice->lastKnownFlowChannel = host;
-                if (!saveDaemonSettings(defaultDaemonSettingsFilePath(), cfg.daemonSettings))
-                    err << "warning: could not persist observed local keyboard host index\n";
-            }
-        }
+    // Only the selected configured physical mouse may supply durable history.
+    // An explicit different --flow-device, absent uniq, or fallback wire identity
+    // must not accidentally borrow the configured mouse's cache namespace.
+    std::optional<ConfiguredFlowDevice> settingsDevice;
+    if (cfg.daemonSettings.flowDevice && !cfg.flowDeviceUniq.empty()) {
+        auto selected = *cfg.daemonSettings.flowDevice;
+        selected.uniq = cfg.flowDeviceUniq;
+        const auto selectedKey = DeviceSettingsState::physicalKey(selected);
+        if (selectedKey && selectedKey == DeviceSettingsState::physicalKey(*cfg.daemonSettings.flowDevice))
+            settingsDevice = std::move(selected);
     }
-    auto applyDaemonDeviceSettings = [&](const DaemonSettings& settings, bool verbose) -> Bytes {
-        lib::setConfiguredKeyboardIdentity({});
-        if (settings.keyboardDevice.has_value()) {
-            const auto& keyboardDevice = settings.keyboardDevice.value();
-            const std::string keyboardIdentity =
-                !keyboardDevice.uniq.empty() ? keyboardDevice.uniq : keyboardDevice.path;
-            configuredLocalKeyboardChannel = keyboardDevice.lastKnownFlowChannel.has_value() &&
-                                                      *keyboardDevice.lastKnownFlowChannel >= 0 &&
-                                                      *keyboardDevice.lastKnownFlowChannel <= 3
-                                                  ? static_cast<std::uint32_t>(*keyboardDevice.lastKnownFlowChannel)
-                                                  : lib::unsetSettingsKeyboardChannel();
-            configuredKeyboardLinkTail = lib::makeKeyboardLinkTail(keyboardIdentity, "keyboard", 84);
-            if (keyboardDevice.protocolDeviceId) {
-                auto identity = makeDeviceIdentityFromUniq(keyboardDevice.uniq);
-                if (identity.size() == 8) {
-                    const auto id = *keyboardDevice.protocolDeviceId;
-                    for (unsigned byte = 0; byte < 4; ++byte)
-                        identity[byte] = static_cast<char>(id >> (24 - byte * 8));
-                    lib::setConfiguredKeyboardIdentity(std::move(identity));
-                }
-            }
-            if (verbose)
-                out << "reloaded keyboard device " << keyboardDevice.path << "\n";
-            return Bytes("ok keyboard-link enabled\n");
-        }
-
-        configuredLocalKeyboardChannel = lib::unsetSettingsKeyboardChannel();
-        configuredKeyboardLinkTail.clear();
-        if (verbose)
-            out << "reloaded keyboard settings: no keyboard configured\n";
-        return Bytes("ok keyboard-link disabled\n");
-    };
-    applyDaemonDeviceSettings(cfg.daemonSettings, false);
-    std::function<void()> devicesReloaded;
-    auto reloadRuntimeDeviceSettings = [&]() -> Bytes {
-        cfg.daemonSettings = loadDaemonSettings(defaultDaemonSettingsFilePath());
-        auto result = applyDaemonDeviceSettings(cfg.daemonSettings, true);
-        if (devicesReloaded)
-            devicesReloaded();
-        return result;
-    };
-    auto observePeerKeyboardIdentity = [&](const Bytes& payload) {
-        if (!cfg.daemonSettings.keyboardDevice)
-            return;
-        const auto identity = payload.size() == 8 ? std::optional(payload) : lib::parseSettingsKeyboardIdentity(payload);
-        const auto serial = makeDeviceIdentityFromUniq(cfg.daemonSettings.keyboardDevice->uniq);
-        if (!identity || serial.size() != 8 || identity->substr(4) != serial.substr(4))
-            return;
-        const auto id = readU32BeAt(*identity, 0);
-        if (cfg.daemonSettings.keyboardDevice->protocolDeviceId != id) {
-            cfg.daemonSettings.keyboardDevice->protocolDeviceId = id;
-            if (!saveDaemonSettings(defaultDaemonSettingsFilePath(), cfg.daemonSettings))
-                err << "warning: could not persist verified keyboard protocol identity\n";
-        }
-        lib::setConfiguredKeyboardIdentity(*identity);
-    };
+    DeviceSettingsState deviceSettings(stateFile, settingsDevice, lib::legacyIdentitySnapshot(), err);
+    deviceSettings.load();
+    RuntimeDeviceSettings devices(std::move(cfg.daemonSettings), {
+        .load = [] { return loadDaemonSettings(defaultDaemonSettingsFilePath()); },
+        .save = [](const DaemonSettings& settings) {
+            return saveDaemonSettings(defaultDaemonSettingsFilePath(), settings);
+        },
+        .probeKeyboardChannel = [](const DaemonSettings& settings) -> std::optional<int> {
+            const auto keyboard = resolveConfiguredKeyboardDevice(settings);
+            return keyboard ? inferFlowChannelFromHidDevice(keyboard->path, 250, nullptr) : std::nullopt;
+        },
+    }, out, err);
+    devices.initialize();
 
     PeerFlowState peerFlow;
     ClipboardSyncState clipboardState;
@@ -240,11 +205,9 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
     const auto daemonStart = Clock::now();
     AdvertisingState adState = AdvertisingState::makeInitial(manualAdvertise, removeGuardFile);
     const std::int64_t advertiseForever = AdvertisingState::kForever;
-    std::string advertisePeerAddress;
-    std::string pendingOutboundPeer;
-    bool queuedSavedPeerOutbound = false;
-    bool postRemovePairingSessionActive = false;
-    std::int64_t lastSavedPeerOutboundMs = kInitialSavedPeerBackdateMs;
+    auto& pendingOutboundPeer = connection.pendingOutboundPeer;
+    auto& queuedSavedPeerOutbound = connection.queuedSavedPeerOutbound;
+    auto& lastSavedPeerOutboundMs = connection.lastSavedPeerOutboundMs;
     UdpSender udp{.localChannel = localChannel,
                   .bootstrapKeyId = bootstrapKeyId,
                   .bootstrapKey = bootstrapKey,
@@ -252,36 +215,54 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                   .localHostName = localHostName,
                   .broadcastAddress = broadcastAddress};
     PeerMatcher matcher{.peerState = peerState,
-                        .reconnectEnabled = reconnectEnabled,
-                        .savedPeerPresenceEnabled = savedPeerPresenceEnabled,
-                        .savedPeerReconnectEnabled = savedPeerReconnectEnabled};
+                        .connection = connection};
     DiscoveryPolicy discoveryPolicy{
         .matcher = matcher,
         .adState = adState,
         .peerState = peerState,
         .peerAddress = peerAddress,
-        .advertisePeerAddress = advertisePeerAddress,
-        .postRemovePairingSessionActive = postRemovePairingSessionActive,
+        .connection = connection,
         .daemonStart = daemonStart,
         .out = out,
         .saveKnownPeerState = [&](const logi::flow::cli::PersistedPeerState& s) { return saveKnownPeerState(s); }};
     OutboundSessionState outboundSession;
+    PairingCompletionPolicy pairingCompletion{
+        .config = sessionConfig,
+        .advertising = adState,
+        .connection = connection,
+        .peer = peerState,
+        .out = out,
+        .err = err,
+        .removeState = [](const std::string& path, const PersistedPeerState& peer) {
+            return removePeerState(path, peer);
+        }};
+    InboundPeerPolicy inboundPeers{
+        .config = sessionConfig,
+        .peerAddress = peerAddress,
+        .connection = connection,
+        .peer = peerState,
+        .advertising = adState,
+        .daemonStart = daemonStart,
+        .out = out,
+        .loadSavedPeers = loadPeerStates};
     OutboundQueue outQueue{.adState = adState,
                            .matcher = matcher,
                            .peerState = peerState,
                            .outboundSessionActive = outboundSession.active,
                            .peerAddress = peerAddress,
                            .removeGuardFile = removeGuardFile,
-                           .pendingOutboundPeer = pendingOutboundPeer,
-                           .queuedSavedPeerOutbound = queuedSavedPeerOutbound,
-                           .lastSavedPeerOutboundMs = lastSavedPeerOutboundMs,
+                           .connection = connection,
                            .out = out,
                            .daemonStart = daemonStart};
-    PresenceBroadcaster presence{adState, daemonStart, udp, peerAddress, advertisePeerAddress, broadcastAddress};
+    PresenceBroadcaster presence{adState, daemonStart, udp, peerAddress, connection, broadcastAddress};
 
-    HIDHostSwitcher hidSwitcher{peerState, cfg.daemonSettings, out, static_cast<int>(kHidAsyncChangeHostTimeoutMs),
+    HIDHostSwitcher hidSwitcher{peerState, devices.settings(), out, static_cast<int>(kHidAsyncChangeHostTimeoutMs),
                                 static_cast<int>(kHidSwitchDedupeMs)};
-    devicesReloaded = [&] { hidSwitcher.refreshDeviceSettings(); };
+    auto reloadRuntimeDeviceSettings = [&] {
+        auto result = devices.reload();
+        hidSwitcher.refreshDeviceSettings();
+        return result;
+    };
     ScanRunner scanRunner{.bootstrapKeyId = bootstrapKeyId,
                           .bootstrapKey = bootstrapKey,
                           .error = error,
@@ -303,10 +284,8 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .udp = udp,
         .outQueue = outQueue,
         .daemonStart = daemonStart,
-        .pendingOutboundPeer = pendingOutboundPeer,
+        .connection = connection,
         .peerAddress = peerAddress,
-        .advertisePeerAddress = advertisePeerAddress,
-        .reconnectEnabled = reconnectEnabled,
         .out = out,
         .saveKnownPeerState = [&](const logi::flow::cli::PersistedPeerState& s) { return saveKnownPeerState(s); },
         .refreshPeerAddressFromDiscovery =
@@ -337,14 +316,9 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .peerAddress = peerAddress,
         .broadcastAddress = broadcastAddress,
         .flowServiceEnabled = flowServiceEnabled,
-        .savedPeerPresenceEnabled = savedPeerPresenceEnabled,
-        .savedPeerReconnectEnabled = savedPeerReconnectEnabled,
-        .reconnectEnabled = reconnectEnabled,
+        .connection = connection,
         .manualAdvertise = manualAdvertise,
         .noReconnect = noReconnect,
-        .advertisePeerAddress = advertisePeerAddress,
-        .pendingOutboundPeer = pendingOutboundPeer,
-        .queuedSavedPeerOutbound = queuedSavedPeerOutbound,
         .out = out,
         .scanFromDaemon = [&](int scanMs, bool active, bool debug) { return scanRunner.begin(scanMs, active, debug); },
         .reloadDeviceSettings = reloadRuntimeDeviceSettings,
@@ -354,6 +328,9 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
              },
         .setFlowServiceEnabled = [&](bool enabled) {
             hidSwitcher.setEnabled(enabled && peerState.enabled);
+        },
+        .unpairCleanup = [&] {
+            static_cast<void>(deviceSettings.clearPeerTopology(localHostName, static_cast<std::uint32_t>(localChannel)));
         }};
 
     // Local clients belong to the daemon, not an individual Flow connection.
@@ -366,6 +343,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .controlInput = controlInput};
 
     SessionRuntimeContext sessionRuntime{
+        .config = sessionConfig,
         .udpFd = udpFd.get(),
         .udpPeerFd = udpPeerFd.get(),
         .peerState = peerState,
@@ -377,41 +355,17 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .peerFlow = peerFlow,
         .hidSwitcher = hidSwitcher,
         .clipboardState = clipboardState,
-        .localChannel = localChannel,
-        .localKeyboardChannel = configuredLocalKeyboardChannel,
-        .keyboardLinkTail = configuredKeyboardLinkTail,
-        .reconnectEnabled = reconnectEnabled,
-        .savedPeerPresenceEnabled = savedPeerPresenceEnabled,
-        .savedPeerReconnectEnabled = savedPeerReconnectEnabled,
-        .postRemovePairingSessionActive = postRemovePairingSessionActive,
-        .advertisePeerAddress = advertisePeerAddress,
-        .pendingOutboundPeer = pendingOutboundPeer,
-        .queuedSavedPeerOutbound = queuedSavedPeerOutbound,
+        .localKeyboardChannel = devices.keyboardChannel(),
+        .keyboardLinkTail = devices.keyboardLinkTail(),
+        .connection = connection,
         .error = error,
-        .runForever = runForever,
-        .manualAdvertise = manualAdvertise,
-        .noReconnect = noReconnect,
-        .localHostName = localHostName,
-        .stateFile = stateFile,
-        .lastPeerFile = lastPeerFile,
-        .removeGuardFile = removeGuardFile,
-        .bootstrapKeyId = bootstrapKeyId,
-        .bootstrapKey = bootstrapKey,
         .daemonStart = daemonStart,
-        .outboundTcpConnectMs = kOutboundTcpConnectMs,
-        .flowSocketReadMs = kFlowSocketReadMs,
-        .initiateFlowRetryMs = kInitiateFlowRetryMs,
-        .outboundHandshakeTimeoutMs = kOutboundHandshakeTimeoutMs,
-        .outboundUdpPollMs = kOutboundUdpPollMs,
-        .pairAfterRemoveTimeoutMs = kPairAfterRemoveTimeoutMs,
         .out = out,
         .err = err,
         .saveKnownPeerState = [&](const logi::flow::cli::PersistedPeerState& s) { return saveKnownPeerState(s); },
-        .observeKeyboardIdentity = observePeerKeyboardIdentity,
-        .keyboardSerialIdentity = [&] {
-            return cfg.daemonSettings.keyboardDevice
-                ? makeDeviceIdentityFromUniq(cfg.daemonSettings.keyboardDevice->uniq) : Bytes{};
-        }};
+        .observeKeyboardIdentity = [&](const Bytes& payload) { devices.observeKeyboardIdentity(payload); },
+        .keyboardSerialIdentity = [&] { return devices.keyboardSerialIdentity(); },
+        .deviceSettings = &deviceSettings};
     OutboundHandshakeRunner outboundHandshake{sessionRuntime};
 
     // Manual advertising gates fresh pairing, not reconnecting a saved peer.
@@ -438,58 +392,8 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                 lastSavedPeerOutboundMs = elapsedMs(daemonStart);
                 outboundHandshake.run(target);
                 queuedSavedPeerOutbound = false;
-                if (wasPairingAttempt) {
-                    adState.pairAdvertise = false;
-                    adState.pairAdvertiseAfterRemove = false;
-                    adState.pairAdvertiseDiscoveryOnlyUntilMs = 0;
-                    adState.untilMs = 0;
-                    advertisePeerAddress.clear();
-                    pendingOutboundPeer.clear();
-                    if (outboundSession.lastHandoffCompleted) {
-                        reconnectEnabled = !noReconnect;
-                        savedPeerPresenceEnabled = true;
-                        savedPeerReconnectEnabled = !noReconnect;
-                        if (!noReconnect && peerState.valid && !peerState.peerAddress.empty()) {
-                            pendingOutboundPeer = peerState.peerAddress;
-                            queuedSavedPeerOutbound = true;
-                            out << "pairing outbound reached owner/heartbeat; stopped advertising; queued immediate "
-                                   "saved-peer reconnect to "
-                                << peerState.peerAddress << "\n";
-                        } else {
-                            out << "pairing outbound reached owner/heartbeat; stopped advertising; waiting for peer "
-                                   "inbound reconnect\n";
-                        }
-                    } else if (outboundSession.lastPaired) {
-                        reconnectEnabled = !noReconnect;
-                        savedPeerPresenceEnabled = true;
-                        savedPeerReconnectEnabled = !noReconnect;
-                        if (!noReconnect && peerState.valid && !peerState.peerAddress.empty()) {
-                            pendingOutboundPeer = peerState.peerAddress;
-                            queuedSavedPeerOutbound = true;
-                            out << "pairing outbound finalized Settings; kept paired state; queued immediate "
-                                   "saved-peer reconnect to "
-                                << peerState.peerAddress << "\n";
-                        } else {
-                            out << "pairing outbound finalized Settings; kept paired state and stopped advertising; "
-                                   "waiting for peer inbound reconnect\n";
-                        }
-                    } else {
-                        const PersistedPeerState failedPeerState = peerState;
-                        PersistedPeerState resetState;
-                        resetState.localHostName = localHostName;
-                        resetState.localChannel = static_cast<std::uint32_t>(localChannel);
-                        peerState = resetState;
-                        reconnectEnabled = false;
-                        savedPeerPresenceEnabled = false;
-                        savedPeerReconnectEnabled = false;
-                        if (failedPeerState.valid && !removePeerState(stateFile, failedPeerState))
-                            err << "failed to remove partial peer state " << stateFile << "\n";
-                        if (failedPeerState.valid && !removePeerState(lastPeerFile, failedPeerState))
-                            err << "failed to remove partial last-peer state " << lastPeerFile << "\n";
-                        out << "pairing outbound did not finalize Settings/owner; cleared partial state and stopped "
-                               "advertising\n";
-                    }
-                }
+                if (wasPairingAttempt)
+                    pairingCompletion.finishOutboundAttempt(outboundSession);
                 continue;
             }
             if (adState.advertisingActive(daemonStart))
@@ -500,31 +404,9 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
             preSessionControl.process();
             if (fdReadable(serverFd.get(), 900))
                 acceptedSock = acceptPending(serverFd.get(), &peerIp, &peerPort);
-            if (acceptedSock >= 0 &&
-                adState.removePendingGuardActive(daemonStart, removeGuardFile) &&
-                !adState.pairingAdvertiseActive(daemonStart)) {
-                out << "rejected inbound Flow connection from " << peerIp
-                    << " during remove-from-flow guard; explicit pairing is required\n";
+            if (acceptedSock >= 0 && inboundPeers.evaluate(peerIp) != InboundAdmission::Accepted) {
                 UniqueFd rejectedSock(acceptedSock);
                 acceptedSock = -1;
-            }
-            if (acceptedSock >= 0) {
-                bool knownPeer = peerState.valid && peerState.peerAddress == peerIp;
-                if (!knownPeer) {
-                    const auto saved = loadPeerStates(stateFile);
-                    knownPeer = std::any_of(saved.peers.begin(), saved.peers.end(), [&](const auto& peer) {
-                        return peer.peerAddress == peerIp;
-                    });
-                }
-                const bool pairingWindow = adState.pairingAdvertiseActive(daemonStart) ||
-                    (!manualAdvertise && !peerState.valid && adState.advertisingActive(daemonStart));
-                const bool requestedAddress = (peerAddress.empty() || peerAddress == peerIp) &&
-                    (advertisePeerAddress.empty() || advertisePeerAddress == peerIp);
-                if (!knownPeer && !(pairingWindow && requestedAddress)) {
-                    out << "rejected unknown inbound Flow peer " << peerIp << "; explicit pairing is required\n";
-                    UniqueFd rejectedSock(acceptedSock);
-                    acceptedSock = -1;
-                }
             }
         }
         if (acceptedSock < 0) {

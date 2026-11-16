@@ -17,3 +17,12 @@ add_executable(flow-session-peer-example ${PROJECT_SOURCE_DIR}/examples/SessionP
 target_link_libraries(flow-session-peer-example PRIVATE LogiFlow::Session)
 target_compile_options(flow-session-peer-example PRIVATE -Wall -Wextra -Werror -pedantic-errors)
 add_test(NAME flow-session-peer-example COMMAND flow-session-peer-example)
+
+# Compile each domain independently, without an earlier umbrella include hiding
+# missing declarations or accidental dependencies. The installed consumer repeats it.
+add_executable(flow-protocol-domain-tests domain/Main.cpp domain/Settings.cpp domain/Discovery.cpp
+    domain/Device.cpp domain/Identity.cpp domain/LegacyContext.cpp)
+target_link_libraries(flow-protocol-domain-tests PRIVATE LogiFlow::Protocol)
+target_compile_options(flow-protocol-domain-tests PRIVATE -Wall -Wextra -Werror -pedantic-errors)
+logi_flow_configure_target(flow-protocol-domain-tests)
+add_test(NAME flow-protocol-domain-tests COMMAND flow-protocol-domain-tests)

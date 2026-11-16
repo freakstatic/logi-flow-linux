@@ -135,6 +135,12 @@ void ClipboardTransferState::remoteApplied() {
     m_ack = !m_remoteId.isEmpty();
 }
 
+void ClipboardTransferState::remoteApplicationRejected() {
+    if (m_appliedId == m_remoteId)
+        m_appliedId.clear();
+    m_ack = false;
+}
+
 bool ClipboardTransferState::acknowledge(const QString& response) {
     const bool success = m_ack && clipboardAckSucceeded(response);
     if (success)

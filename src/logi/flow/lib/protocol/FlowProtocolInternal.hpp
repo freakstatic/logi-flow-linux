@@ -14,6 +14,11 @@
 
 namespace logi::flow::lib {
 
+[[nodiscard]] Bytes settingsTableBodyWithIdentity(const ProtocolIdentity& identity, const DecodedSettings& settings);
+[[nodiscard]] core::Result<HostRemovalSettings> hostRemovalBodiesWithIdentity(
+    const ProtocolIdentity& identity, const DecodedSettings& current, const std::string& localHost,
+    std::uint32_t localChannel, const std::string& targetHost, std::uint32_t targetChannel);
+
 namespace tutil = thekogans::util;
 
 inline constexpr std::string_view kFallbackIdentityHex = "0006b0234c477493";
@@ -128,7 +133,6 @@ bool captureCurrentException(std::string* error, std::string_view fallback);
 [[nodiscard]] core::Result<std::uint32_t> settingsCounterWithIdentity(const ProtocolIdentity&, const Bytes&);
 [[nodiscard]] Bytes discoveryBodyWithIdentity(const ProtocolIdentity&, DiscoveryKind, const std::string&,
                                                std::uint32_t, std::uint8_t, const Bytes&);
-[[nodiscard]] Bytes makeFarsPacket(std::string_view packetClass, std::uint16_t version, const Bytes& payload);
 [[nodiscard]] bool replacePacketHostAndResize(Bytes* body, const std::string& hostName, std::string* error = nullptr);
 
 }  // namespace logi::flow::lib

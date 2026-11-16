@@ -59,10 +59,10 @@ void DiscoveryProcessor::drain() {
                         outQueue.queueSavedPeerOutbound(dg.senderAddress, senderFlowChannel, discoveredHostName,
                                                         "discovery");
                     }
-                    if (adState.advertisingActive(daemonStart) && pendingOutboundPeer.empty() &&
-                        (peerAddress.empty() || dg.senderAddress == peerAddress) && reconnectEnabled &&
+                    if (adState.advertisingActive(daemonStart) && connection.pendingOutboundPeer.empty() &&
+                        (peerAddress.empty() || dg.senderAddress == peerAddress) && connection.reconnectEnabled &&
                         !adState.pairingAdvertiseActive(daemonStart)) {
-                        pendingOutboundPeer = dg.senderAddress;
+                        connection.pendingOutboundPeer = dg.senderAddress;
                         out << "queued outbound to " << dg.senderAddress << " after discovery\n";
                     }
                 }

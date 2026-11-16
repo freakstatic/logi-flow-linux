@@ -18,6 +18,7 @@ public:
     void reset() {
         settingsFinalized_ = false;
         ownerHandshake_ = false;
+        confirmedHandoffRequired_ = false;
         ready_ = false;
         removed_ = false;
     }
@@ -46,6 +47,7 @@ public:
     bool ownerHandshakeObserved() const { return ownerHandshake_; }
 
     void awaitOwnerHandshake() { ownerHandshake_ = false; }
+    void requireConfirmedHandoff() { confirmedHandoffRequired_ = true; }
 
     void remove() {
         reset();
@@ -63,9 +65,11 @@ public:
 
     // Preserve the outbound runner's historical return-to-main-loop result.
     // Fresh pairing can finish its owner handshake before confirmed persistence;
-    // this result must not be confused with control ready=1.
+    // this result must not be confused with control ready=1. A vacant-local-row
+    // reconciliation explicitly requires confirmed persistence even here.
     bool outboundHandoffCompleted(const PeerState& peer, bool unpairRequested) const {
         return mode_ != Mode::Inbound && ownerHandshake_ && peer.valid &&
+               (!confirmedHandoffRequired_ || peer.confirmed) &&
                (mode_ != Mode::OutboundSaved || peer.confirmed) && !removed_ && !unpairRequested;
     }
 
@@ -78,6 +82,7 @@ private:
     Mode mode_;
     bool settingsFinalized_ = false;
     bool ownerHandshake_ = false;
+    bool confirmedHandoffRequired_ = false;
     bool ready_ = false;
     bool removed_ = false;
 };

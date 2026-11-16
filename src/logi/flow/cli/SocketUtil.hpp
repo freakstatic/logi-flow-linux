@@ -127,6 +127,9 @@ void setNonblock(int fd, bool on = true);
 [[nodiscard]] bool recvUdpDatagram(int fd, UdpDatagram* d);
 [[nodiscard]] bool fdReadable(int fd, int timeoutMs);
 [[nodiscard]] bool fdWritable(int fd, int timeoutMs);
+// Legacy fd bridge: on the writer's thread, registered tunnel descriptors join
+// its FIFO; unregistered sockets use bounded direct I/O (not queue acceptance).
+// Active protocol/clipboard adapters must take their writer explicitly.
 [[nodiscard]] bool writeAll(int fd, const Bytes& data, int timeoutMs = 1000);
 // Background-prepared payloads must never wait for writability on the reader.
 // Registered sessions enqueue atomically; unregistered test/caller sockets use

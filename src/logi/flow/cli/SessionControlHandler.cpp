@@ -21,7 +21,7 @@ void SessionControlHandler::process() {
             state.peerChannelKnown, state.peerChannel, static_cast<int>(state.frames), protocol.sessionKeyId(),
             [&](const ControlSwitchRequest& command) { return switchHost(command); },
             [&](std::string* message) {
-                if (!state.connected || !state.peerChannelKnown || socket < 0)
+                if (!state.connected || !state.peerChannelKnown || transport.descriptor() < 0)
                     return false;
                 const auto removed = protocol.removePeer();
                 if (message)
@@ -37,18 +37,18 @@ void SessionControlHandler::process() {
 }
 
 Bytes SessionControlHandler::switchHost(const ControlSwitchRequest& request) {
-    if (outbound && (socket < 0 || protocol.sessionKeyId().empty() || protocol.sessionKey().empty()))
+    if (outbound && (transport.descriptor() < 0 || protocol.sessionKeyId().empty() || protocol.sessionKey().empty()))
         return "error no active Flow session\n";
     switchPolicy = request.hid;
     const bool queued = outbound && !protocol.snapshot().readiness.ownerHandshakeObserved();
-    const auto sent = protocol.requestSwitch({
+    const auto sent = protocol.submitSwitch({
         .direction = request.direction,
         .position = static_cast<float>(request.position),
         .count = request.count,
         .adaptiveRetry = request.adaptiveRetry,
         .notBefore = std::nullopt,
     }, session::SessionTime::now());
-    if (!sent || !sent.value())
+    if (!sent || sent.value() == session::SwitchSubmission::TransportRejected)
         return "error failed to send InitiateFlowPacket\n";
     if (outbound)
         return queued ? "ok switch queued; waiting for peer owner/heartbeat\n" : "ok switch requested\n";
@@ -62,8 +62,8 @@ Bytes SessionControlHandler::apply(ControlAction action, const Args& tokens) {
     switch (action) {
     case ControlAction::Unpair:
         unpairRequested = true;
-        if (socket >= 0)
-            shutdown(socket, SHUT_WR);
+        if (transport.descriptor() >= 0)
+            shutdown(transport.descriptor(), SHUT_WR);
         // Dispatcher already cleared persisted state. Do not re-import a stale snapshot.
         importControlState(protocol, peerState, localKeyboardChannel, keyboardLinkTail, state.lastSettingsCounter);
         protocol.close();
@@ -75,7 +75,7 @@ Bytes SessionControlHandler::apply(ControlAction action, const Args& tokens) {
         if (refresh)
             importControlState(protocol, peerState, localKeyboardChannel, keyboardLinkTail, state.lastSettingsCounter);
         if (!state.connected || !state.peerChannelKnown || (outbound &&
-            (socket < 0 || protocol.sessionKeyId().empty() || protocol.sessionKey().empty()))) {
+            (transport.descriptor() < 0 || protocol.sessionKeyId().empty() || protocol.sessionKey().empty()))) {
             return outbound ? "error no active outbound Flow session with known peer\n"
                             : "error no active Flow session with known peer\n";
         }
@@ -92,9 +92,9 @@ Bytes SessionControlHandler::apply(ControlAction action, const Args& tokens) {
     case ControlAction::AdvertiseClipboardText: {
         std::string message;
         auto reply = action == ControlAction::AdvertiseClipboardFiles
-            ? sendClipboardFileControlFrames(socket, protocol.sessionKeyId(), protocol.sessionKey(), localHostName,
+            ? sendClipboardFileControlFrames(transport, protocol.sessionKeyId(), protocol.sessionKey(), localHostName,
                                               clipboardState, tokens, &message)
-            : sendClipboardControlFrames(socket, protocol.sessionKeyId(), protocol.sessionKey(), localHostName,
+            : sendClipboardControlFrames(transport, protocol.sessionKeyId(), protocol.sessionKey(), localHostName,
                                           clipboardState, tokens, &message);
         if (reply.starts_with("ok"))
             out << "control " << message << '\n';

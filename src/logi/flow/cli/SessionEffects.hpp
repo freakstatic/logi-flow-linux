@@ -23,6 +23,7 @@ struct SessionEffects {
     std::function<void(const Bytes&)> learnKeyboard;
     std::function<void()> switchSignal;
     session::FlowSession* protocol = nullptr;
+    std::function<void(const Bytes&)> localSettingsUpdated;
 
     bool operator()(const session::SessionAction& action);
 };

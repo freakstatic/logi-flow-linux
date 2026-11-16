@@ -32,6 +32,20 @@ struct Peer {
         config.peer.localHostName = host;
         config.peer.localChannel = config.localChannel;
         config.peer.peerChannel = initiator ? 0 : 1;
+        // This saved-reconnect fixture includes its device Settings history.
+        // Explicit refreshes edit a complete table; they never invent one from
+        // the connected peer alone (which could discard a third host).
+        const wire::SettingsPacket settings{
+            .localHostName = host,
+            .localChannel = config.localChannel,
+            .localKeyboardChannel = config.localKeyboardChannel,
+            .peerHostName = config.peer.peerHostName,
+            .peerChannel = config.peer.peerChannel,
+            .peerKeyboardChannel = config.peer.peerChannel,
+            .counter = 1,
+            .templateRows = {},
+        };
+        config.localSettingsBody = wire::ProtocolContext::create(config.identity).value().settingsBody(settings).value();
         return config;
     }
 
@@ -60,6 +74,15 @@ void accepted(const logi::core::Result<bool>& result) {
         throw std::runtime_error(result ? "session rejected operation" : result.error().message());
 }
 
+void accepted(const logi::core::Result<flow::SessionProgress>& result) {
+    if (!result || result.value() != flow::SessionProgress::Connected)
+        throw std::runtime_error(result ? "session closed" : result.error().message());
+}
+void accepted(const logi::core::Result<flow::SwitchSubmission>& result) {
+    if (!result || result.value() == flow::SwitchSubmission::TransportRejected)
+        throw std::runtime_error(result ? "switch frames rejected" : result.error().message());
+}
+
 void exchange(Peer& first, Peer& second) {
     for (unsigned round = 0; round < 100; ++round) {
         if (first.output.empty() && second.output.empty())
@@ -68,7 +91,7 @@ void exchange(Peer& first, Peer& second) {
             while (!pair.first->output.empty()) {
                 auto bytes = std::move(pair.first->output.front());
                 pair.first->output.pop_front();
-                accepted(pair.second->protocol.receive(bytes, flow::SessionTime::now()));
+                accepted(pair.second->protocol.processInput(bytes, flow::SessionTime::now()));
             }
         }
     }
@@ -79,24 +102,24 @@ int main() {
     try {
         Peer server("server", false);
         Peer client("client", true);
-        accepted(server.protocol.start(flow::SessionTime::now()));
-        accepted(client.protocol.start(flow::SessionTime::now()));
+        accepted(server.protocol.begin(flow::SessionTime::now()));
+        accepted(client.protocol.begin(flow::SessionTime::now()));
         exchange(client, server);
         accepted(client.protocol.refreshSettings());
         exchange(client, server);
         server.protocol.observeMouse(0);
-        accepted(server.protocol.tick(flow::SessionTime::now(), flow::TickMode::TransportBusy));
+        accepted(server.protocol.advance(flow::SessionTime::now(), flow::TickMode::TransportBusy));
         exchange(server, client);
         if (!client.protocol.snapshot().readiness.ready() || !server.protocol.snapshot().readiness.ready())
             throw std::runtime_error("peers did not become ready: client=" +
                 client.protocol.snapshot().readiness.describe(true, client.saved) + " server=" +
                 server.protocol.snapshot().readiness.describe(true, server.saved) + " finalized=" +
                 std::to_string(server.protocol.snapshot().readiness.settingsFinalized()));
-        accepted(client.protocol.requestSwitch({}, flow::SessionTime::now()));
+        accepted(client.protocol.submitSwitch({}, flow::SessionTime::now()));
         exchange(client, server);
         if (server.switches != 1 || client.switches != 2)
             throw std::runtime_error("host switching lost departure or local-return actions");
-        accepted(server.protocol.requestSwitch({}, flow::SessionTime::now()));
+        accepted(server.protocol.submitSwitch({}, flow::SessionTime::now()));
         exchange(server, client);
         if (server.switches != 3 || client.switches != 3)
             throw std::runtime_error("reverse handoff lost departure or local-return actions");

@@ -14,6 +14,9 @@ using PersistedPeerState = session::PeerState;
 struct PersistedPeersState {
     std::vector<PersistedPeerState> peers;
     std::optional<std::uint32_t> preferredPeerChannel;
+    std::string preferredPeerId;
+    // Exact peer removals survive restart without suppressing other peers.
+    std::vector<PersistedPeerState> removedPeers;
 };
 
 [[nodiscard]] std::string defaultPeerStateFilePath();
@@ -27,5 +30,10 @@ struct PersistedPeersState {
 [[nodiscard]] bool savePeerState(const std::string& path, const PersistedPeerState& state);
 [[nodiscard]] bool removePeerState(const std::string& path, const PersistedPeerState& state);
 [[nodiscard]] bool removePeerStateFile(const std::string& path);
+[[nodiscard]] bool validPeerId(const std::string& id);
+[[nodiscard]] std::string legacyPeerId(const PersistedPeerState& peer);
+// Registry operations never select/replace a different record by channel/IP.
+[[nodiscard]] bool savePeerRecord(const std::string& path, const PersistedPeerState& peer, bool select = false);
+[[nodiscard]] bool removePeerRecord(const std::string& path, const std::string& peerId);
 
 }  // namespace logi::flow::cli

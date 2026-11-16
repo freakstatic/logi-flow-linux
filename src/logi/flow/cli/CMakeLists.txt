@@ -4,6 +4,9 @@ add_executable(logi-flow-cli
     Main.cpp
     FlowCli.cpp
     FlowCli.hpp
+    PeerDaemon.cpp
+    PeerDaemon.hpp
+    PeerDaemonMain.cpp
 
     # Daemon session state and policy helpers.
     AdvertisingState.cpp
@@ -13,6 +16,8 @@ add_executable(logi-flow-cli
     OutboundQueue.cpp
     OutboundQueue.hpp
     OutboundSessionState.hpp
+    PairingCompletionPolicy.cpp
+    PairingCompletionPolicy.hpp
     SessionReadiness.hpp
     SessionSettings.cpp
     SessionSettings.hpp
@@ -20,9 +25,15 @@ add_executable(logi-flow-cli
     SessionEffects.hpp
     SessionRuntime.cpp
     SessionRuntime.hpp
+    SessionRuntimeConfig.cpp
+    SessionRuntimeConfig.hpp
+    RuntimeDeviceSettings.cpp
+    RuntimeDeviceSettings.hpp
     SessionControlBridge.hpp
     InboundSessionRunner.cpp
     InboundSessionRunner.hpp
+    InboundPeerPolicy.cpp
+    InboundPeerPolicy.hpp
     PeerFlowState.cpp
     PeerFlowState.hpp
     FlowOwnership.hpp
@@ -37,6 +48,8 @@ add_executable(logi-flow-cli
     ClipboardTaskWorker.hpp
     ControlDispatcher.cpp
     ControlDispatcher.hpp
+    AdvertiseCommand.cpp
+    AdvertiseCommand.hpp
     PreSessionControlHandler.cpp
     PreSessionControlHandler.hpp
     SessionControlHandler.cpp
@@ -71,6 +84,8 @@ add_executable(logi-flow-cli
     # Persistence, sockets, and shared CLI utilities.
     PeerState.cpp
     PeerState.hpp
+    DeviceSettingsState.cpp
+    DeviceSettingsState.hpp
     SocketUtil.cpp
     SocketUtil.hpp
     CliCommon.hpp
@@ -98,6 +113,10 @@ add_executable(logi-flow-cli
     CliDevice.hpp
     CliControl.cpp
     CliControl.hpp
+    LocalControlClient.cpp
+    LocalControlClient.hpp
+    ControlClipboardPull.cpp
+    ControlClipboardPull.hpp
     CliSetup.cpp
     CliSetup.hpp
     CliServeConfig.cpp
@@ -137,6 +156,7 @@ add_executable(logi-flow-cli-tests
     AdvertisingState.cpp
     ControlDispatcher.cpp
     OutboundQueue.cpp
+    AdvertiseCommand.cpp
     PeerMatcher.cpp
     PeerState.cpp
     PeerFlowState.cpp
@@ -233,6 +253,98 @@ target_compile_features(flow-peer-state-tests PRIVATE cxx_std_20)
 target_compile_options(flow-peer-state-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
 add_test(NAME flow-peer-state-tests COMMAND flow-peer-state-tests)
 set_tests_properties(flow-peer-state-tests PROPERTIES LABELS "failure-path;persistence")
+
+add_executable(flow-daemon-settings-tests
+    ${PROJECT_SOURCE_DIR}/tests/DaemonSettingsPersistenceTest.cpp
+    DaemonSettings.cpp DeviceIdentity.cpp)
+target_link_libraries(flow-daemon-settings-tests PRIVATE logi-flow-protocol)
+target_compile_features(flow-daemon-settings-tests PRIVATE cxx_std_20)
+target_compile_options(flow-daemon-settings-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+add_test(NAME flow-daemon-settings-tests COMMAND flow-daemon-settings-tests)
+set_tests_properties(flow-daemon-settings-tests PROPERTIES TIMEOUT 10 LABELS "failure-path;persistence")
+
+add_executable(flow-two-peer-tests ${PROJECT_SOURCE_DIR}/tests/PeerDaemonTest.cpp
+    PeerDaemon.cpp PeerState.cpp SocketUtil.cpp ControlDispatcher.cpp AdvertiseCommand.cpp
+    AdvertisingState.cpp PeerFlowState.cpp CliClipboard.cpp ClipboardSession.cpp ClipboardTaskWorker.cpp
+    CliPeers.cpp CliUsage.cpp CliControlProtocol.cpp UdpSender.cpp PairingCompletionPolicy.cpp)
+target_link_libraries(flow-two-peer-tests PRIVATE logi-flow-session Threads::Threads)
+target_compile_features(flow-two-peer-tests PRIVATE cxx_std_20)
+target_compile_options(flow-two-peer-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+add_test(NAME flow-two-peer-tests COMMAND flow-two-peer-tests)
+set_tests_properties(flow-two-peer-tests PROPERTIES TIMEOUT 20 LABELS "multi-peer;failure-path")
+
+add_executable(flow-device-settings-state-tests
+    ${PROJECT_SOURCE_DIR}/tests/DeviceSettingsStateTest.cpp
+    DeviceSettingsState.cpp PeerState.cpp SocketUtil.cpp)
+target_link_libraries(flow-device-settings-state-tests PRIVATE logi-flow-protocol)
+target_compile_features(flow-device-settings-state-tests PRIVATE cxx_std_20)
+target_compile_options(flow-device-settings-state-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+logi_flow_configure_target(flow-device-settings-state-tests)
+add_test(NAME flow-device-settings-state-tests COMMAND flow-device-settings-state-tests)
+set_tests_properties(flow-device-settings-state-tests PROPERTIES TIMEOUT 10 LABELS "failure-path;persistence;settings-policy")
+
+add_executable(flow-session-runtime-config-tests ${PROJECT_SOURCE_DIR}/tests/SessionRuntimeConfigTest.cpp
+    SessionRuntimeConfig.cpp)
+target_link_libraries(flow-session-runtime-config-tests PRIVATE logi-flow-protocol)
+target_compile_features(flow-session-runtime-config-tests PRIVATE cxx_std_20)
+target_compile_options(flow-session-runtime-config-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+logi_flow_configure_target(flow-session-runtime-config-tests)
+add_test(NAME flow-session-runtime-config-tests COMMAND flow-session-runtime-config-tests)
+set_tests_properties(flow-session-runtime-config-tests PROPERTIES TIMEOUT 10)
+
+add_executable(flow-runtime-device-settings-tests ${PROJECT_SOURCE_DIR}/tests/RuntimeDeviceSettingsTest.cpp
+    RuntimeDeviceSettings.cpp)
+target_link_libraries(flow-runtime-device-settings-tests PRIVATE logi-flow-protocol)
+target_compile_features(flow-runtime-device-settings-tests PRIVATE cxx_std_20)
+target_compile_options(flow-runtime-device-settings-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+logi_flow_configure_target(flow-runtime-device-settings-tests)
+add_test(NAME flow-runtime-device-settings-tests COMMAND flow-runtime-device-settings-tests)
+set_tests_properties(flow-runtime-device-settings-tests PROPERTIES TIMEOUT 10)
+
+add_executable(flow-peer-connection-state-tests ${PROJECT_SOURCE_DIR}/tests/PeerConnectionStateTest.cpp
+    PeerMatcher.cpp OutboundQueue.cpp AdvertisingState.cpp)
+target_link_libraries(flow-peer-connection-state-tests PRIVATE logi-flow-protocol)
+target_compile_features(flow-peer-connection-state-tests PRIVATE cxx_std_20)
+target_compile_options(flow-peer-connection-state-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+logi_flow_configure_target(flow-peer-connection-state-tests)
+add_test(NAME flow-peer-connection-state-tests COMMAND flow-peer-connection-state-tests)
+set_tests_properties(flow-peer-connection-state-tests PROPERTIES TIMEOUT 10)
+
+add_executable(flow-pairing-completion-policy-tests ${PROJECT_SOURCE_DIR}/tests/PairingCompletionPolicyTest.cpp
+    PairingCompletionPolicy.cpp)
+target_link_libraries(flow-pairing-completion-policy-tests PRIVATE logi-flow-protocol)
+target_compile_features(flow-pairing-completion-policy-tests PRIVATE cxx_std_20)
+target_compile_options(flow-pairing-completion-policy-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+logi_flow_configure_target(flow-pairing-completion-policy-tests)
+add_test(NAME flow-pairing-completion-policy-tests COMMAND flow-pairing-completion-policy-tests)
+set_tests_properties(flow-pairing-completion-policy-tests PROPERTIES TIMEOUT 10 LABELS "pairing-policy")
+
+add_executable(flow-inbound-peer-policy-tests ${PROJECT_SOURCE_DIR}/tests/InboundPeerPolicyTest.cpp
+    InboundPeerPolicy.cpp AdvertisingState.cpp)
+target_link_libraries(flow-inbound-peer-policy-tests PRIVATE logi-flow-protocol)
+target_compile_features(flow-inbound-peer-policy-tests PRIVATE cxx_std_20)
+target_compile_options(flow-inbound-peer-policy-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+logi_flow_configure_target(flow-inbound-peer-policy-tests)
+add_test(NAME flow-inbound-peer-policy-tests COMMAND flow-inbound-peer-policy-tests)
+set_tests_properties(flow-inbound-peer-policy-tests PROPERTIES TIMEOUT 10 LABELS "admission-policy")
+
+add_executable(flow-advertise-command-tests ${PROJECT_SOURCE_DIR}/tests/AdvertiseCommandTest.cpp
+    AdvertiseCommand.cpp AdvertisingState.cpp SocketUtil.cpp)
+target_link_libraries(flow-advertise-command-tests PRIVATE logi-flow-protocol Threads::Threads)
+target_compile_features(flow-advertise-command-tests PRIVATE cxx_std_20)
+target_compile_options(flow-advertise-command-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+logi_flow_configure_target(flow-advertise-command-tests)
+add_test(NAME flow-advertise-command-tests COMMAND flow-advertise-command-tests)
+set_tests_properties(flow-advertise-command-tests PROPERTIES TIMEOUT 10 LABELS "advertise-policy")
+
+add_executable(flow-local-control-client-tests ${PROJECT_SOURCE_DIR}/tests/LocalControlClientTest.cpp
+    LocalControlClient.cpp ControlClipboardPull.cpp CliControlProtocol.cpp SocketUtil.cpp)
+target_link_libraries(flow-local-control-client-tests PRIVATE logi-flow-protocol Threads::Threads)
+target_compile_features(flow-local-control-client-tests PRIVATE cxx_std_20)
+target_compile_options(flow-local-control-client-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+logi_flow_configure_target(flow-local-control-client-tests)
+add_test(NAME flow-local-control-client-tests COMMAND flow-local-control-client-tests)
+set_tests_properties(flow-local-control-client-tests PROPERTIES TIMEOUT 15)
 
 # Compile the production session/control loops unchanged, replacing only host
 # HID access. The loopback harness must never probe or switch real devices.

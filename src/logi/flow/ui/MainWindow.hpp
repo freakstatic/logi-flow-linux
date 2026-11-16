@@ -1,40 +1,51 @@
 #pragma once
 
 #include "logi/flow/ui/DaemonManager.hpp"
+#include "logi/flow/ui/DaemonStatusModel.hpp"
+#include "logi/flow/ui/ClipboardStartupPolicy.hpp"
+#include "logi/flow/ui/PeerPlacement.hpp"
 
 #include <QBoxLayout>
 #include <QByteArray>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
 #include <QFrame>
 #include <QLabel>
 #include <QMainWindow>
 #include <QPushButton>
 #include <QTextEdit>
 #include <QTimer>
+#include <QGridLayout>
+#include <QSet>
 
 #include <optional>
 #include <vector>
 
 namespace logi::flow::ui {
 
+// Apply before the first native window is created so Qt decorations match the UI.
+void applyDarkWindowPalette();
+
 class TrayIcon;
 class EdgeDetector;
 class DaemonControlClient;
 class ClipboardController;
+class PortalEdgeDetector;
+class PortalClipboard;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
 
 public:
-    explicit MainWindow(QWidget* parent = nullptr);
+    explicit MainWindow(QWidget* parent = nullptr, bool edgeTestOnly = false);
     ~MainWindow() override;
 
     // Public for TrayIcon — one-shot command to daemon
     void sendControlCommand(const QString& command);
 
 signals:
-    void statusUpdated(bool connected, const QString& peer, const QString& statusLine);
+    void statusUpdated(const DaemonStatus& status, const PeerTopology& topology);
 
 public slots:
     void onAdvertise();
@@ -62,19 +73,11 @@ private slots:
     void onFlowKeyboardChanged(int index);
 
 private:
-    struct PeerCardStatus {
-        QString hostName;
-        QString address;
-        QString channel;
-        bool enabled = true;
-        bool connected = false;
-    };
-
     void setupUi();
+    void openSettings();
     void updateStatusDisplay();
     void handleControlResponse(const QString& command, const QString& response);
-    std::optional<int> expectedEdgeSide() const;
-    std::optional<int> expectedEdgeDirection() const;
+    void handleDaemonStatusLoss(bool invalidResponse);
     std::optional<int> resolvedPeerPlacementSide() const;
     void applyPeerPlacement(std::optional<int> side, bool persist);
     void loadPeerPlacementPreference();
@@ -84,7 +87,23 @@ private:
     void updateDaemonStatusDisplay();
     void updatePeerDragFeedback(const QPoint& globalPos);
     void endPeerDragFeedback();
-    void positionCursorFromPeerFlow(int direction, double pos);
+    void positionCursorFromPeerFlow(int direction, double pos, std::optional<int> sourceSide = std::nullopt);
+    void syncPeerPlacements();
+    bool applyPeerPlacementFor(const QString& peerId, std::optional<int> side, bool persist);
+    void updateMultiPeerPlacementHint();
+    void updateMultiPeerCards();
+    void peerCommand(const QString& command, const QString& peerId);
+    void addComputer();
+    const PeerStatus* edgePeer(int side) const;
+    void beginPeerHandoff(const PeerStatus& peer, int direction, double position);
+    bool matchesHandoffCommand(const QString& command) const;
+    void configureEdgeBackend();
+    void updateEdgeControlVisibility();
+    void retryAutomaticEdges();
+    void updateAutomaticEdges();
+    void updateClipboardStartup();
+    void pauseAutomaticEdges(const QString& reason);
+    void recoverMultiPeerHandoff(const QString& reason);
 
     QLabel* m_titleLabel = nullptr;
     QLabel* m_subtitleLabel = nullptr;
@@ -95,7 +114,13 @@ private:
     QLabel* m_advertisingLabel = nullptr;
     QLabel* m_enabledLabel = nullptr;
     QLabel* m_edgeLabel = nullptr;
+    QLabel* m_placementLabel = nullptr;
     QLabel* m_clipboardLabel = nullptr;
+    QPushButton* m_clipboardPortalButton = nullptr;
+    QCheckBox* m_clipboardStartupCheck = nullptr;
+    ClipboardStartupPolicy m_clipboardStartup;
+    PortalClipboard* m_portalClipboard = nullptr;
+    bool m_useClipboardPortal = false;
     QLabel* m_peerCardTitleLabel = nullptr;
     QLabel* m_peerCardDetailLabel = nullptr;
     QLabel* m_peerCardStateLabel = nullptr;
@@ -113,6 +138,8 @@ private:
     QFrame* m_localCardFrame = nullptr;
     QFrame* m_connectionWidget = nullptr;
     QBoxLayout* m_topologyClusterLayout = nullptr;
+    QGridLayout* m_multiPeerLayout = nullptr;
+    bool m_multiPeerLayoutActive = false;
     QBoxLayout* m_connectionBridgeLayout = nullptr;
     QFrame* m_connectionLineLeft = nullptr;
     QFrame* m_connectionLineRight = nullptr;
@@ -120,9 +147,25 @@ private:
     QTextEdit* m_logView = nullptr;
     QCheckBox* m_flowToggleBtn = nullptr;
     QPushButton* m_advertiseBtn = nullptr;
-    QPushButton* m_scanBtn = nullptr;
+    QPushButton* m_settingsButton = nullptr;
+    QDialog* m_settingsWindow = nullptr;
     QPushButton* m_unpairBtn = nullptr;
     QComboBox* m_inputDeviceCombo = nullptr;
+    QComboBox* m_edgeBackendCombo = nullptr;
+    QPushButton* m_portalArmButton = nullptr;
+    QCheckBox* m_continuousEdgeTest = nullptr;
+    QTimer m_testResumeTimer;
+    unsigned m_testEdges = 0;
+    bool m_testReturnGuard = false;
+    bool m_testGuardSeen = false;
+    QTimer m_autoResumeTimer;
+    bool m_autoBlocked = false;
+    bool m_autoAway = false;
+    bool m_autoReturning = false; // Until the no-switch guard completes AND local mouse ownership is confirmed.
+    bool m_ownershipWait = false; // Consent retained, but capture/switching blocked until recovery + guard.
+    bool m_returnGuard = false;
+    bool m_usePortal = false;
+    bool m_edgeTestOnly = false;
 
     QComboBox* m_flowKeyboardCombo = nullptr;
     QPushButton* m_refreshDevicesBtn = nullptr;
@@ -143,36 +186,37 @@ private:
     QTimer* m_pollTimer = nullptr;
     bool m_statusPollInFlight = false;
     bool m_daemonConnected = false;
-    QString m_statusResponse;
-
-    bool m_flowConnected = false;
-    bool m_flowPaired = false;
-    bool m_advertising = false;
-    bool m_clipboardPending = false;
-    int m_advertiseRemainingMs = 0;
-    QString m_peerHostName;
-    QString m_peerAddress;
-    QString m_peerChannel;
-    std::vector<PeerCardStatus> m_knownPeers;
-    bool m_enabled = true;
-    bool m_peerEnabled = true;
+    DaemonStatusModel m_statusModel;
     std::optional<bool> m_pendingEnabledState;
-    QString m_flowChannel;
-    int m_sessionFrames = 0;
-    quint64 m_lastPeerFlowSeq = 0;
-    quint64 m_lastLocalFlowAckSeq = 0;
-    bool m_seenStatus = false;
     bool m_waitingForSwitchAck = false;
+    bool m_flowEnableInFlight = false;
+    QPushButton* m_retryEdgesButton = nullptr;
     bool m_dragPreviewActive = false;
     std::optional<int> m_appliedPeerPlacementSide;
     std::optional<int> m_dropHighlightSide;
     QPoint m_dragGrabOffset;
     std::optional<int> m_userPeerPlacementSide;
     std::optional<int> m_peerPlacementDirection;
+    PeerPlacements m_peerPlacements;
+    QSet<QString> m_loadedPeerPlacements;
+    QMap<QString, int> m_peerCardSlots; // Widget ownership is stable across reorder/selection/removal of the other peer.
+    QString m_dragPeerId;
+    QString m_peerPlacementNotice;
+    struct Handoff {
+        QString peerId, connection, daemonInstance;
+        quint64 request = 0, layout = 0;
+        bool switchSent = false;
+    };
+    std::optional<Handoff> m_handoff;
+    quint64 m_nextHandoffRequest = 0;
+    QTimer m_handoffLimit;
+    QString m_clipboardPeerId, m_clipboardConnection, m_clipboardDaemon;
 
     EdgeDetector* m_edgeDetector = nullptr;
+    PortalEdgeDetector* m_portalDetector = nullptr;
 
     friend class TrayIcon;
+    friend struct MainWindowEdgeTestAccess;
 };
 
 }  // namespace logi::flow::ui

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "logi/flow/cli/PeerState.hpp"
+#include "logi/flow/cli/PeerConnectionState.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -14,14 +15,12 @@ namespace logi::flow::cli {
 // the runtime reconnect-enable flags.
 //
 // The struct holds references to the live session state — it
-// must not outlive the PersistedPeerState or the bool flags it
-// was constructed with.  Cheap to construct; just wire up the
+// must not outlive the PersistedPeerState or connection state it
+// was constructed with. Cheap to construct; just wire up the
 // references at the top of the function.
 struct PeerMatcher {
     const logi::flow::cli::PersistedPeerState& peerState;
-    const bool& reconnectEnabled;
-    const bool& savedPeerPresenceEnabled;
-    const bool& savedPeerReconnectEnabled;
+    const PeerConnectionState& connection;
 
     // True when `discoveredChannel` is the saved peer's flow
     // channel, with tolerance for the 0-based vs 1-based

@@ -1,4 +1,5 @@
 #include "logi/flow/ui/DaemonManager.hpp"
+#include "logi/flow/ui/CliProcessJob.hpp"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -134,41 +135,26 @@ void DaemonManager::enumerateHidDevices() {
         return;
     }
 
-    auto* process = new QProcess(this);
-    m_hidProcess = process;
-    connect(process, &QProcess::readyReadStandardOutput, this, [process]() {
-        process->setProperty("stdout", process->property("stdout").toByteArray() + process->readAllStandardOutput());
-    });
-    connect(process, &QProcess::readyReadStandardError, this, [process]() {
-        process->setProperty("stderr", process->property("stderr").toByteArray() + process->readAllStandardError());
-    });
-    connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-            [this, process](int exitCode, QProcess::ExitStatus exitStatus) {
-                const QByteArray stdoutData = process->property("stdout").toByteArray() + process->readAllStandardOutput();
-                const QByteArray stderrData = process->property("stderr").toByteArray() + process->readAllStandardError();
-                m_hidProcess = nullptr;
-                process->deleteLater();
-                if (exitStatus != QProcess::NormalExit || exitCode != 0) {
-                    emit errorOccurred(QString::fromLocal8Bit(stderrData).trimmed().isEmpty()
-                                           ? tr("HID device enumeration failed")
-                                           : QString::fromLocal8Bit(stderrData).trimmed());
-                    return;
-                }
-                QJsonParseError parseError{};
-                const QJsonDocument document = QJsonDocument::fromJson(stdoutData, &parseError);
-                if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-                    emit errorOccurred(tr("Could not parse HID device list: %1").arg(parseError.errorString()));
-                    return;
-                }
-                emit hidDevicesEnumerated(parseHidListJson(stdoutData));
-            });
-    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart) {
-            m_hidProcess = nullptr;
+    auto* process = new CliProcessJob(this, [this](CliProcessResult result) {
+        m_hidProcess = nullptr;
+        if (result.outcome == CliProcessOutcome::FailedToStart) {
             emit errorOccurred(tr("Could not start HID device enumeration"));
-            process->deleteLater();
+            return;
         }
+        if (!result.succeeded()) {
+            const auto detail = QString::fromLocal8Bit(result.standardError).trimmed();
+            emit errorOccurred(detail.isEmpty() ? tr("HID device enumeration failed") : detail);
+            return;
+        }
+        QJsonParseError parseError{};
+        const QJsonDocument document = QJsonDocument::fromJson(result.standardOutput, &parseError);
+        if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+            emit errorOccurred(tr("Could not parse HID device list: %1").arg(parseError.errorString()));
+            return;
+        }
+        emit hidDevicesEnumerated(parseHidListJson(result.standardOutput));
     });
+    m_hidProcess = process;
     process->start(m_cliBinaryPath,
                    {QStringLiteral("hid-list"), QStringLiteral("--json"), QStringLiteral("--timeout-ms"),
                     QStringLiteral("250")});
@@ -185,49 +171,34 @@ void DaemonManager::queryConfiguredDevices() {
         return;
     }
 
-    auto* process = new QProcess(this);
-    m_settingsProcess = process;
-    connect(process, &QProcess::readyReadStandardOutput, this, [process]() {
-        process->setProperty("stdout", process->property("stdout").toByteArray() + process->readAllStandardOutput());
-    });
-    connect(process, &QProcess::readyReadStandardError, this, [process]() {
-        process->setProperty("stderr", process->property("stderr").toByteArray() + process->readAllStandardError());
-    });
-    connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-            [this, process](int exitCode, QProcess::ExitStatus exitStatus) {
-                const QByteArray stdoutData = process->property("stdout").toByteArray() + process->readAllStandardOutput();
-                const QByteArray stderrData = process->property("stderr").toByteArray() + process->readAllStandardError();
-                m_settingsProcess = nullptr;
-                process->deleteLater();
-                if (exitStatus != QProcess::NormalExit || exitCode != 0) {
-                    const QString detail = QString::fromLocal8Bit(stderrData).trimmed();
-                    emit errorOccurred(detail.isEmpty() ? tr("Could not read CLI device settings") : detail);
-                    return;
-                }
-
-                QString flowMousePath;
-                QString keyboardPath;
-                const QStringList lines = QString::fromLocal8Bit(stdoutData).split(QLatin1Char('\n'));
-                for (const QString& line : lines) {
-                    if (line.startsWith(QStringLiteral("flowDevice.resolved="))) {
-                        flowMousePath = line.mid(QStringLiteral("flowDevice.resolved=").size());
-                        if (flowMousePath == QStringLiteral("missing"))
-                            flowMousePath.clear();
-                    } else if (line.startsWith(QStringLiteral("keyboardDevice.resolved="))) {
-                        keyboardPath = line.mid(QStringLiteral("keyboardDevice.resolved=").size());
-                        if (keyboardPath == QStringLiteral("missing"))
-                            keyboardPath.clear();
-                    }
-                }
-                emit configuredDevicesEnumerated(flowMousePath, keyboardPath);
-            });
-    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
-        if (error != QProcess::FailedToStart)
-            return;
+    auto* process = new CliProcessJob(this, [this](CliProcessResult result) {
         m_settingsProcess = nullptr;
-        process->deleteLater();
-        emit errorOccurred(tr("Could not start CLI device settings query"));
+        if (result.outcome == CliProcessOutcome::FailedToStart) {
+            emit errorOccurred(tr("Could not start CLI device settings query"));
+            return;
+        }
+        if (!result.succeeded()) {
+            const QString detail = QString::fromLocal8Bit(result.standardError).trimmed();
+            emit errorOccurred(detail.isEmpty() ? tr("Could not read CLI device settings") : detail);
+            return;
+        }
+        QString flowMousePath;
+        QString keyboardPath;
+        const QStringList lines = QString::fromLocal8Bit(result.standardOutput).split(QLatin1Char('\n'));
+        for (const QString& line : lines) {
+            if (line.startsWith(QStringLiteral("flowDevice.resolved="))) {
+                flowMousePath = line.mid(QStringLiteral("flowDevice.resolved=").size());
+                if (flowMousePath == QStringLiteral("missing"))
+                    flowMousePath.clear();
+            } else if (line.startsWith(QStringLiteral("keyboardDevice.resolved="))) {
+                keyboardPath = line.mid(QStringLiteral("keyboardDevice.resolved=").size());
+                if (keyboardPath == QStringLiteral("missing"))
+                    keyboardPath.clear();
+            }
+        }
+        emit configuredDevicesEnumerated(flowMousePath, keyboardPath);
     });
+    m_settingsProcess = process;
     process->start(m_cliBinaryPath, {QStringLiteral("device"), QStringLiteral("show")});
 }
 
@@ -253,31 +224,16 @@ void DaemonManager::runDeviceCommand(const QString& action, const QString& kind,
         return;
     }
 
-    auto* process = new QProcess(this);
-    m_deviceCommandProcess = process;
-    connect(process, &QProcess::readyReadStandardOutput, this, [process]() {
-        process->setProperty("stdout", process->property("stdout").toByteArray() + process->readAllStandardOutput());
-    });
-    connect(process, &QProcess::readyReadStandardError, this, [process]() {
-        process->setProperty("stderr", process->property("stderr").toByteArray() + process->readAllStandardError());
-    });
-    connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-            [this, process, action, kind, path](int exitCode, QProcess::ExitStatus exitStatus) {
-                QByteArray output = process->property("stdout").toByteArray() + process->readAllStandardOutput();
-                output += process->property("stderr").toByteArray() + process->readAllStandardError();
-                m_deviceCommandProcess = nullptr;
-                process->deleteLater();
-                emit deviceCommandFinished(action, kind, path,
-                                           exitStatus == QProcess::NormalExit && exitCode == 0,
-                                           QString::fromLocal8Bit(output).trimmed());
-            });
-    connect(process, &QProcess::errorOccurred, this, [this, process, action, kind, path](QProcess::ProcessError error) {
-        if (error != QProcess::FailedToStart)
-            return;
+    auto* process = new CliProcessJob(this, [this, action, kind, path](CliProcessResult result) {
         m_deviceCommandProcess = nullptr;
-        process->deleteLater();
-        emit deviceCommandFinished(action, kind, path, false, tr("Could not start logi-flow-cli device command"));
+        if (result.outcome == CliProcessOutcome::FailedToStart) {
+            emit deviceCommandFinished(action, kind, path, false, tr("Could not start logi-flow-cli device command"));
+            return;
+        }
+        const QByteArray output = result.standardOutput + result.standardError;
+        emit deviceCommandFinished(action, kind, path, result.succeeded(), QString::fromLocal8Bit(output).trimmed());
     });
+    m_deviceCommandProcess = process;
 
     QStringList arguments{QStringLiteral("device"), action, QStringLiteral("--kind"), kind,
                           QStringLiteral("--control-port"), QString::number(m_controlPort)};

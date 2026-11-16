@@ -3,6 +3,7 @@
 #include "logi/flow/cli/ControlDispatcher.hpp"
 #include "logi/flow/cli/ControlInput.hpp"
 #include "logi/flow/cli/HidSwitchPolicy.hpp"
+#include "logi/flow/cli/SocketUtil.hpp"
 #include "logi/flow/lib/session/FlowSession.hpp"
 
 namespace logi::flow::cli {
@@ -15,7 +16,7 @@ struct SessionControlHandler {
     ControlInput& controlInput;
     ControlDispatcher& dispatcher;
     session::FlowSession& protocol;
-    int socket;
+    AsyncSessionWriter& transport;
     bool outbound;
     bool& unpairRequested;
     HidSwitchPolicy& switchPolicy;

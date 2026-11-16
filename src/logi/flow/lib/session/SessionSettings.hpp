@@ -3,6 +3,7 @@
 #include "logi/flow/lib/protocol/FlowProtocol.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,13 @@ struct InboundSettingsPlan {
 
 enum class OutboundSettingsMode { SavedReconnect, FreshPairing, PostRemovePairing };
 
+struct SettingsReconciliationContext {
+    std::optional<std::uint32_t> senderChannel;
+    std::uint32_t localCounter = 0;
+    bool localRowReplied = false;
+    bool peerFlowEnabled = true;
+};
+
 struct OutboundSettingsPlan {
     enum class Action {
         RemoveFromFlow,
@@ -44,6 +52,7 @@ struct OutboundSettingsPlan {
         FinalizeWithoutReply,
         Reply,
         ReplyLimitReached,
+        ReconcileLocalRow,
     };
 
     Action action = Action::Defer;
@@ -58,6 +67,7 @@ InboundSettingsPlan planInboundSettings(const std::vector<lib::SettingsRow>& row
                                          std::uint32_t receivedCounter, bool replyAlreadySent, bool keyboardConfigured);
 OutboundSettingsPlan planOutboundSettings(const std::vector<lib::SettingsRow>& rows, const SettingsPeerContext& peer,
                                            std::uint32_t receivedCounter, OutboundSettingsMode mode,
-                                           bool peerAlreadyConfirmed, int repliesSent);
+                                            bool peerAlreadyConfirmed, int repliesSent,
+                                            const SettingsReconciliationContext& reconciliation = {});
 
 }  // namespace logi::flow::session

@@ -232,6 +232,32 @@ void testScopeAndDescriptorReuse() {
     require(received == "new-session", "reused descriptor write lost");
 }
 
+void testLegacyPreparedFrameBridge() {
+    SocketPair session;
+    SocketPair unrelated;
+    std::string received;
+    {
+        cli::AsyncSessionWriter::Limits limits;
+        limits.flushOnEnqueue = false;
+        cli::AsyncSessionWriter writer(session.sender.get(), limits);
+        require(cli::queueSessionFrame(session.sender.get(), "prepared"), "legacy prepared enqueue failed");
+        require(cli::writeAll(session.sender.get(), "control"), "legacy control enqueue failed");
+        require(writer.pendingBytes() == 15, "legacy bridge bypassed writer accounting");
+        require(!drain(session.receiver.get(), &received) && received.empty(), "legacy bridge bypassed the FIFO");
+        require(cli::queueSessionFrame(unrelated.sender.get(), "direct"), "unregistered bridge write failed");
+        drain(unrelated.receiver.get(), &received);
+        require(received == "direct", "session registration affected an unrelated socket");
+        received.clear();
+        require(writer.flush(), "legacy bridge flush failed");
+        drain(session.receiver.get(), &received);
+        require(received == "preparedcontrol", "legacy bridge reordered prepared/control frames");
+    }
+    received.clear();
+    require(cli::queueSessionFrame(session.sender.get(), "after-scope"), "bridge retained a dead writer");
+    drain(session.receiver.get(), &received);
+    require(received == "after-scope", "post-scope bridge did not use bounded direct writes");
+}
+
 void testAbandonedQueueShutdown() {
     SocketPair sockets;
     {
@@ -323,6 +349,7 @@ int main() {
         testAbsoluteFrameDeadline();
         testPeerCloseNoSigpipe();
         testScopeAndDescriptorReuse();
+        testLegacyPreparedFrameBridge();
         testAbandonedQueueShutdown();
         testDirectWriteTotalDeadline();
         testInterruptedDirectWriteDeadline();
