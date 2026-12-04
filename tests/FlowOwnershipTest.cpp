@@ -9,7 +9,7 @@ void require(bool value, const char* message) {
     if (!value)
         throw std::runtime_error(message);
 }
-}  // namespace
+}
 
 int main() {
     try {

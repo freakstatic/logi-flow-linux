@@ -18,4 +18,4 @@ struct PlaintextFarsPacket {
 
 [[nodiscard]] PlaintextFarsPacket parsePlaintextFarsPacket(const Bytes& plaintext);
 
-}  // namespace logi::flow::lib
+}

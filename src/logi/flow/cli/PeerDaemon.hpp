@@ -14,8 +14,6 @@
 
 namespace logi::flow::cli {
 
-// One coordinator thread owns all connections. Factories are injected so tests
-// exercise the production scheduler with socketpairs, never production ports.
 class PeerDaemon {
 public:
     struct Dial {
@@ -40,7 +38,8 @@ public:
         std::function<void()> reloadDevices;
     };
 
-    PeerDaemon(ServeConfig config, PersistedPeersState saved, Services services, std::ostream& out, std::ostream& err);
+    PeerDaemon(ServeConfig config, PersistedPeersState saved, Services services, std::ostream& out, std::ostream& err,
+               lib::ProtocolIdentity identity = {});
     ~PeerDaemon();
     PeerDaemon(const PeerDaemon&) = delete;
     PeerDaemon& operator=(const PeerDaemon&) = delete;
@@ -64,7 +63,6 @@ private:
     std::unique_ptr<Impl> _impl;
 };
 
-// Production endpoint factory. The protocol's fixed ports are unchanged.
 int runPeerDaemon(ServeConfig config, std::ostream& out, std::ostream& err);
 
-}  // namespace logi::flow::cli
+}

@@ -10,7 +10,6 @@ namespace logi::flow::ui {
 
 class MainWindow;
 
-/// System tray icon with quick actions.
 class TrayIcon : public QObject {
     Q_OBJECT
 
@@ -36,4 +35,4 @@ private:
     bool _flow_connected = false;
 };
 
-}  // namespace logi::flow::ui
+}

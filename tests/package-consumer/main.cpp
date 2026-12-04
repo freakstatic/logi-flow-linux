@@ -2,6 +2,7 @@
 #include "logi/flow/lib/FlowProtocol.hpp"
 #include "logi/flow/lib/GlobalDataReassembler.hpp"
 #include "logi/flow/lib/PlaintextPacket.hpp"
+#include "logi/flow/lib/ProtocolContext.hpp"
 
 #include <openssl/evp.h>
 
@@ -24,8 +25,13 @@ bool roundTrip(char identity) {
     namespace flow = logi::flow::lib;
     const flow::Bytes keyId(32, identity);
     const flow::Bytes key(32, 'K');
-    const auto bytes = flow::makeDiscoveryFrame(2, keyId, key);
-    const auto observation = flow::parseDiscoveryDatagram(bytes, keyId, key);
+    const auto codec = flow::ProtocolContext::create({flow::Bytes(8, identity), {}});
+    if (!codec)
+        return false;
+    const auto bytes = codec.value().discoveryFrame(flow::DiscoveryKind::Initiate, {}, 2, keyId, key);
+    if (!bytes)
+        return false;
+    const auto observation = flow::parseDiscoveryDatagram(bytes.value(), keyId, key);
     const auto compressed = flow::deflateClipboardPayload("clipboard");
     flow::GlobalDataReassembler reassembler;
     const auto globalBody = flow::makeGlobalDataBody("sender", flow::makeSetOwnerBody("sender"));
@@ -42,7 +48,7 @@ bool roundTrip(char identity) {
 int main() {
     if (!hostCryptoWorks())
         return 1;
-    // Make the very first protocol/crypto use concurrent, not just later calls.
+
     std::atomic<bool> go = false;
     std::atomic<bool> ok = true;
     std::vector<std::thread> workers;

@@ -4,8 +4,6 @@
 
 namespace logi::flow::lib {
 
-// Distinct wire metadata domains. These wrappers do not validate, normalize or
-// add one to a native value; unknown keyboard channels retain their sentinel.
 struct FlowChannelId {
     std::uint32_t raw = 0;
     constexpr explicit FlowChannelId(std::uint32_t value = 0) noexcept : raw(value) {}
@@ -54,4 +52,4 @@ struct FlowSlotId {
     return KeyboardChannelId(defaultSettingsKeyboardChannel(localChannel.value()));
 }
 
-}  // namespace logi::flow::lib
+}

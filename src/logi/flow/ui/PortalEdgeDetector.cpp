@@ -34,10 +34,59 @@ std::optional<PortalBarrier> portalBarrier(const QRect& zone, int side) {
     return std::nullopt;
 }
 
+bool validPortalZones(const QVector<QRect>& zones) {
+    constexpr qsizetype kMaxPortalZones = 64;
+    if (zones.isEmpty() || zones.size() > kMaxPortalZones)
+        return false;
+    for (qsizetype i = 0; i < zones.size(); ++i) {
+        const QRect& z = zones[i];
+        if (!portalBarrier(z, 0))
+            return false;
+        for (qsizetype j = i + 1; j < zones.size(); ++j) {
+            if (z.intersects(zones[j]))
+                return false;
+        }
+    }
+    return true;
+}
+
+QVector<ZoneBarrier> portalBarriers(const QVector<QRect>& zones, int side) {
+    if (!validPortalZones(zones) || side < 0 || side > 3)
+        return {};
+    QVector<ZoneBarrier> result;
+    for (qsizetype i = 0; i < zones.size(); ++i) {
+        const QRect& z = zones[i];
+        const qint64 zRight = qint64(z.x()) + z.width();
+        const qint64 zBottom = qint64(z.y()) + z.height();
+        bool blocked = false;
+        for (qsizetype j = 0; j < zones.size(); ++j) {
+            if (i == j)
+                continue;
+            const QRect& o = zones[j];
+            const qint64 oRight = qint64(o.x()) + o.width();
+            const qint64 oBottom = qint64(o.y()) + o.height();
+            const bool verticalOverlap = o.top() <= z.bottom() && z.top() <= o.bottom();
+            const bool horizontalOverlap = o.left() <= z.right() && z.left() <= o.right();
+            if ((side == 0 && oRight <= z.x() && verticalOverlap) ||
+                (side == 1 && o.x() >= zRight && verticalOverlap) ||
+                (side == 2 && oBottom <= z.y() && horizontalOverlap) ||
+                (side == 3 && o.y() >= zBottom && horizontalOverlap)) {
+                blocked = true;
+                break;
+            }
+        }
+        if (blocked)
+            continue;
+        if (const auto barrier = portalBarrier(z, side))
+            result.append({z, *barrier});
+    }
+    return result;
+}
+
 std::optional<double> portalEdgePosition(const QRect& zone, int side, const QPointF& position) {
     if (!portalBarrier(zone, side) || !std::isfinite(position.x()) || !std::isfinite(position.y()))
         return std::nullopt;
-    // The compositor may report a point beyond a barrier after fast motion.
+
     const double value =
         side < 2 ? (position.y() - zone.y()) / (zone.height() - 1.0) : (position.x() - zone.x()) / (zone.width() - 1.0);
     return std::clamp(value, 0.0, 1.0);
@@ -62,7 +111,7 @@ PortalEdgeDetector::PortalEdgeDetector(QObject* parent)
 PortalEdgeDetector::~PortalEdgeDetector() {
     for (auto* process : findChildren<QProcess*>()) {
         process->disconnect(this);
-        process->kill();  // Closing its dedicated bus also releases capture.
+        process->kill();
         process->waitForFinished(1000);
     }
 }
@@ -111,11 +160,7 @@ void PortalEdgeDetector::start(int side, bool continuous, bool guardReturn, bool
         if (_process == process)
             consume(process);
     });
-    connect(process, &QProcess::readyReadStandardError, this, [process] {
-        // Drain library diagnostics without exposing input data or allowing an
-        // unbounded QProcess stderr buffer. Status uses the validated stdout API.
-        process->readAllStandardError();
-    });
+    connect(process, &QProcess::readyReadStandardError, this, [process] { process->readAllStandardError(); });
     connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
         if (_process == process && error == QProcess::FailedToStart)
             fail(tr("Could not start portal helper"));
@@ -181,7 +226,6 @@ void PortalEdgeDetector::suspend() {
     _suspend_limit.start();
     if (_prepared)
         _process->write("PAUSE\n");
-    // If setup is still pending, consume(ready) sends PAUSE instead of RESUME.
 }
 
 void PortalEdgeDetector::configureSides(QVector<int> sides, quint64 layoutGeneration) {
@@ -201,8 +245,7 @@ void PortalEdgeDetector::configureSides(QVector<int> sides, quint64 layoutGenera
         return;
     }
     _configuration_pending = true;
-    // If replacement is already in flight, its matching acknowledgement starts
-    // the latest desired configuration. Never overlap SetPointerBarriers.
+
     if (_configuration_sent)
         return;
     if (!_process || !_continuous || !_prepared)
@@ -248,7 +291,7 @@ void PortalEdgeDetector::consume(QProcess* process) {
         const auto event = row.value("event").toString();
         if (_multi_sides && (event == "edge" || event == "guarded" || event == "armed") &&
             (_configuration_pending || row.value("configuration").toString() != QString::number(_configuration)))
-            continue;  // Late events from replaced barriers cannot authorize a handoff.
+            continue;
         if (event == "heartbeat") {
             _watchdog.start();
         } else if (event == "status") {
@@ -286,7 +329,7 @@ void PortalEdgeDetector::consume(QProcess* process) {
             _has_armed = true;
             _resume_pending = false;
             if (_continuous)
-                _lifetime.stop();  // Startup remains bounded; idle capture is not active capture.
+                _lifetime.stop();
             emit statusMessage(_suspended ? tr("Capture arm superseded; waiting for suspension")
                                : _continuous && _guard_pending
                                    ? tr("Return guard armed; next boundary activation will not switch")
@@ -323,7 +366,7 @@ void PortalEdgeDetector::consume(QProcess* process) {
                 emit guardReleased();
             }
         } else if (event == "edge" && _multi_sides && _suspended && !_armed) {
-            continue;  // An already released activation may race Disable/configuration.
+            continue;
         } else if (event == "edge" && _armed && !_candidate && row.value("position").isDouble() &&
                    row.value("side").isDouble()) {
             const int side = row.value("side").toInt(-1);
@@ -348,8 +391,6 @@ void PortalEdgeDetector::consume(QProcess* process) {
             }
             if (_continuous) {
                 if (_suspended) {
-                    // This activation completed before PAUSE was acknowledged.
-                    // It can never escape to the host-switch receiver.
                     _armed = false;
                     _guard_pending = false;
                     emit statusMessage(tr("Late edge ignored while capture is suspending"));
@@ -361,13 +402,11 @@ void PortalEdgeDetector::consume(QProcess* process) {
                     fail(tr("Portal returned an edge instead of a return guard; disarmed"));
                     return;
                 }
-                // Continuous helper reports only AFTER Release + Disable complete.
-                // Its session/EIS connection stays alive, but no capture is enabled.
+
                 _armed = false;
                 qInfo() << "Portal edge confirmed: side=" << side << "position=" << value;
                 emit edgeTriggered(side, side == 0 || side == 2 ? 0 : 1, value);
             } else {
-                // One-shot helpers must also close their session before dispatch.
                 _candidate = value;
             }
         } else {
@@ -375,12 +414,12 @@ void PortalEdgeDetector::consume(QProcess* process) {
             return;
         }
         if (_process != process)
-            return;  // A synchronous edge receiver may cancel.
+            return;
     }
 }
 
 QProcess* PortalEdgeDetector::detachHelper() {
-    auto* process = std::exchange(_process, nullptr);  // Ignore late helper output/exits.
+    auto* process = std::exchange(_process, nullptr);
     _candidate.reset();
     _watchdog.stop();
     _lifetime.stop();
@@ -419,4 +458,4 @@ int runPortalEdgeHelper(int, bool, bool, bool, bool) {
 }
 #endif
 
-}  // namespace logi::flow::ui
+}

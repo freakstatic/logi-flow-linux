@@ -127,11 +127,9 @@ void pollDaemonDescriptors(int listenerFd, int controlFd, int discoveryFd, int d
     static_cast<void>(poll(events.data(), events.size(), daemon.waitMs(session::SessionTime::now())));
 }
 
-}  // namespace
+}
 
 int runPeerDaemon(ServeConfig cfg, std::ostream& out, std::ostream& err) {
-    // Production owns endpoints/hardware; the coordinator owns scheduling. Tests
-    // inject socketpairs and action sinks instead of binding these fixed ports.
     UniqueFd listener(createTcpServer(cfg.bindAddress, kFlowTunnelPort, err, "Flow TCP"));
     if (!listener)
         return 1;
@@ -146,14 +144,16 @@ int runPeerDaemon(ServeConfig cfg, std::ostream& out, std::ostream& err) {
     const auto localIps = localIpv4Addresses(false);
     const auto bootstrapId = lib::hexToBytes(cfg.bootstrapKeyIdHex);
     const auto bootstrapKey = lib::hexToBytes(cfg.bootstrapKeyHex);
+    const auto protocolIdentity = lib::makeProtocolIdentityForUniq(cfg.flowDeviceUniq);
     std::string udpError;
-    UdpSender udp{cfg.localChannel, bootstrapId, bootstrapKey, udpError, cfg.localHostName, cfg.broadcastAddress};
+    UdpSender udp{cfg.localChannel,  bootstrapId,          bootstrapKey,    udpError,
+                  cfg.localHostName, cfg.broadcastAddress, protocolIdentity};
     const auto started = Clock::now();
     AdvertisingState scanAdvertising;
-    ScanRunner scans{bootstrapId,      bootstrapKey,         udpError,       localIps, scanAdvertising, started,
-                     cfg.localChannel, cfg.broadcastAddress, cfg.peerAddress};
+    ScanRunner scans{bootstrapId,      bootstrapKey,         udpError,        localIps,        scanAdvertising, started,
+                     cfg.localChannel, cfg.broadcastAddress, cfg.peerAddress, protocolIdentity};
 
-    DeviceSettingsState settings(cfg.stateFile, selectSettingsDevice(cfg), lib::legacyIdentitySnapshot(), err);
+    DeviceSettingsState settings(cfg.stateFile, selectSettingsDevice(cfg), protocolIdentity, err);
     settings.load();
     RuntimeDeviceSettings devices(
         cfg.daemonSettings,
@@ -237,8 +237,7 @@ int runPeerDaemon(ServeConfig cfg, std::ostream& out, std::ostream& err) {
                     return Bytes("error another device operation is in progress\n");
                 }
             }
-            // HID classification and config probes do not run on either tunnel's
-            // reader. Serialize HID++ I/O with HIDHostSwitcher via hidIoMutex.
+
             deviceWork->emplace(std::async(std::launch::async, [tokens, hidIoMutex] {
                 std::lock_guard<std::mutex> ioLock(*hidIoMutex);
                 std::ostringstream output, errors;
@@ -265,18 +264,19 @@ int runPeerDaemon(ServeConfig cfg, std::ostream& out, std::ostream& err) {
                 static_cast<void>(devices.reload());
                 hid.refreshDeviceSettings();
                 if (daemon)
-                    daemon->updateKeyboard(devices.keyboardChannel(), lib::configuredKeyboardIdentity(),
+                    daemon->updateKeyboard(devices.keyboardChannel(), devices.keyboardIdentity(),
                                            devices.keyboardSerialIdentity(), devices.keyboardLinkTail());
             },
     };
     try {
-        daemon = std::make_unique<PeerDaemon>(cfg, loadPeerStates(cfg.stateFile), std::move(services), out, err);
+        daemon = std::make_unique<PeerDaemon>(cfg, loadPeerStates(cfg.stateFile), std::move(services), out, err,
+                                              protocolIdentity);
     } catch (const std::exception& exception) {
         err << "daemon startup refused: " << exception.what() << '\n';
         return 1;
     }
-    daemon->updateKeyboard(devices.keyboardChannel(), lib::configuredKeyboardIdentity(),
-                           devices.keyboardSerialIdentity(), devices.keyboardLinkTail());
+    daemon->updateKeyboard(devices.keyboardChannel(), devices.keyboardIdentity(), devices.keyboardSerialIdentity(),
+                           devices.keyboardLinkTail());
     ScopedSignalHandlers signalHandlers;
     ControlInput controls;
     out << formatServeConfigBanner(cfg) << " peerCapacity=2\n";
@@ -295,13 +295,12 @@ int runPeerDaemon(ServeConfig cfg, std::ostream& out, std::ostream& err) {
                               answeredBeacons, now);
         hid.pollOwnership(physicalOwnership, static_cast<std::uint32_t>(cfg.localChannel), err);
         daemon->observeMouse(physicalOwnership.localMouse());
-        daemon->updateKeyboard(devices.keyboardChannel(), lib::configuredKeyboardIdentity(),
-                               devices.keyboardSerialIdentity(), devices.keyboardLinkTail());
+        daemon->updateKeyboard(devices.keyboardChannel(), devices.keyboardIdentity(), devices.keyboardSerialIdentity(),
+                               devices.keyboardLinkTail());
         daemon->advance(now);
         controls.process(control.get(),
                          [&](const std::string& command) { return daemon->control(splitWhitespace(command)); });
-        // Reap any completed deviceWork whose control client timed out so
-        // future `device` commands are never permanently wedged.
+
         if (!controls.hasPendingReplies()) {
             if (auto orphaned = drainCompletedDeviceWork()) {
                 out << orphaned->output;
@@ -324,4 +323,4 @@ int runPeerDaemon(ServeConfig cfg, std::ostream& out, std::ostream& err) {
     return gStopRequested ? 0 : (daemon->totalFrames() > 0 ? 0 : 1);
 }
 
-}  // namespace logi::flow::cli
+}

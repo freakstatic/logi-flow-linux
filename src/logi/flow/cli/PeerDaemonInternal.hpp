@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #pragma once
 
 #include "logi/flow/cli/AdvertisingState.hpp"
@@ -28,7 +26,7 @@ namespace w = lib;
 [[nodiscard]] std::optional<std::uint64_t> parseUnsignedToken(const std::string& text);
 [[nodiscard]] std::string makeRandomHexId();
 [[nodiscard]] bool sameDecodedSettings(const w::DecodedSettings& a, const w::DecodedSettings& b);
-}  // namespace peer_daemon_detail
+}
 
 struct PeerDaemon::Impl {
     struct Connection;
@@ -87,7 +85,7 @@ struct PeerDaemon::Impl {
     std::ostream& out;
     std::ostream& err;
     std::map<std::string, std::unique_ptr<Entry>> entries;
-    lib::ProtocolIdentity identity = lib::legacyIdentitySnapshot();
+    lib::ProtocolIdentity identity;
     Bytes bootstrapId, bootstrapKey, settingsBody;
     std::uint32_t keyboardChannel = lib::unsetSettingsKeyboardChannel();
     Bytes keyboardSerial, keyboardTail;
@@ -117,9 +115,9 @@ struct PeerDaemon::Impl {
     Clock::time_point nextPresence{};
     AdvertisingState advertising;
 
-    Impl(ServeConfig cfg, PersistedPeersState peers, Services effects, std::ostream& output, std::ostream& errors);
+    Impl(ServeConfig cfg, PersistedPeersState peers, Services effects, std::ostream& output, std::ostream& errors,
+         lib::ProtocolIdentity protocolIdentity);
 
-    // Core registry, session effects, and connection lifecycle (PeerDaemon.cpp)
     [[nodiscard]] Entry* selected();
     [[nodiscard]] bool blocked(const std::string& address, const std::string& host = {}) const;
     [[nodiscard]] Entry* byAddress(const std::string& address);
@@ -140,7 +138,6 @@ struct PeerDaemon::Impl {
     void eraseCandidate(Entry& entry);
     void retire(Entry& entry);
 
-    // Control dispatch, status formatting, pairing/advertising, and topology removal (PeerDaemonControl.cpp)
     [[nodiscard]] Bytes status();
     Entry* target(const Args& tokens, bool requireConnection, std::string* message);
     ControlReply advertise(const Args& tokens);
@@ -158,4 +155,4 @@ struct PeerDaemon::Impl {
     ControlReply controlClipboard(Entry& entry, const Args& tokens);
 };
 
-}  // namespace logi::flow::cli
+}

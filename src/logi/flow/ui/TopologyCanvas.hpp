@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #pragma once
 
 #include <QBoxLayout>
@@ -16,8 +14,6 @@ namespace logi::flow::ui {
 
 class DraggableHostCard;
 
-// Owns the "Your computers" topology frame: local/peer host cards, legacy
-// bridge layout, multi-peer grid layout, and drag-preview ghost/placeholder.
 class TopologyCanvas final : public QFrame {
     Q_OBJECT
 
@@ -85,4 +81,4 @@ private:
     QPoint _drag_grab_offset;
 };
 
-}  // namespace logi::flow::ui
+}

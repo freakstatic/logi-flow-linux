@@ -7,8 +7,6 @@ function(run_checked)
     endif()
 endfunction()
 
-# Each test invocation owns a new staging area; never install into system paths
-# or delete an existing user prefix. Retain artifacts for diagnosing failures.
 string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef suffix)
 set(stage "${LOGIFLOW_BUILD_DIR}/package-consumer-${suffix}")
 set(original "${stage}/original")
@@ -28,9 +26,7 @@ foreach(export IN LISTS exports)
 endforeach()
 
 configure_file("${LOGIFLOW_SOURCE_DIR}/examples/SessionPeer.cpp" "${stage}/SessionPeer.cpp" COPYONLY)
-# A host can have multiple OpenSSL ABIs installed. Test consumption with the
-# dependency selection used to build these archives, not a fresh search that may
-# silently find another version. These paths are test inputs, never package exports.
+
 set(dependency_arguments)
 foreach(dependency OPENSSL_INCLUDE_DIR OPENSSL_CRYPTO_LIBRARY)
     if(DEFINED LOGIFLOW_${dependency})

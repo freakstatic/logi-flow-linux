@@ -15,8 +15,6 @@ void require(bool condition, const char* message) {
         throw std::runtime_error(message);
 }
 
-// Independent native-model encoder, not the production GlobalData builder or
-// SizeT helper. Nine-byte SizeT's u64 follows the network serializer endianness.
 Bytes size(std::uint64_t value) {
     unsigned width = 1;
     while (width < 9 && value >= (std::uint64_t{1} << (7 * width)))
@@ -103,8 +101,7 @@ void testSingleAndNativeBuffer() {
             "empty FARS class accepted");
     complete(parser, single);
     complete(parser, fragment(1, 1, fars(Bytes(40000, 'z'))), Bytes(40000, 'z'));
-    // The upstream decoder accepts wider, non-minimal SizeT encodings too. In
-    // particular, a nine-byte encoding stores its final u64 in network order.
+
     const auto wideFars =
         Bytes("FARS") + nineByteSize(16) + "FormatDataPacket" + Bytes("\0\1", 2) + nineByteSize(5) + "hello";
     const auto wide = string("windows") + nineByteSize(1) + nineByteSize(1) + '\2' + nineByteSize(wideFars.size()) +
@@ -115,7 +112,7 @@ void testSingleAndNativeBuffer() {
 void testSequentialAndReset() {
     Reassembler parser;
     const auto body = fars();
-    // Fragment boundaries can split the magic, SizeT, class or payload.
+
     for (std::size_t split = 0; split <= body.size(); ++split) {
         incomplete(parser, fragment(1, 2, body.substr(0, split), "windows", "junk", "tail"));
         complete(parser, fragment(2, 2, body.substr(split), "windows", "junk", "tail"));
@@ -177,10 +174,10 @@ void testBounds() {
         require(!parser.accept(bad), "malformed/bounded input accepted");
         complete(parser, fragment(1, 1, body));
     }
-    // The count limit itself is accepted, but does not preallocate that count.
+
     incomplete(parser, fragment(1, flow::kMaxGlobalDataFragments, "F"));
     parser.reset();
-    // Actual aggregate enforcement, independently of each fragment's capacity.
+
     const Bytes half(flow::kMaxGlobalDataBytes / 2, 'x');
     incomplete(parser, fragment(1, 3, half));
     incomplete(parser, fragment(2, 3, half));
@@ -202,12 +199,12 @@ void testTimeout() {
             "deadline was extended or expired continuation accepted");
     complete(parser, fragment(1, 1, body), "hello", start + 11s);
     incomplete(parser, fragment(1, 2, body.substr(0, 3)), start);
-    // Expiry may start a fresh transfer, including a new fragmented packet.
+
     incomplete(parser, fragment(1, 2, body.substr(0, 1)), start + 10s);
     complete(parser, fragment(2, 2, body.substr(1)), "hello", start + 11s);
 }
 
-}  // namespace
+}
 
 int main() {
     try {

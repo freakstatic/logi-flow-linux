@@ -6,9 +6,6 @@
 
 namespace logi::flow::session {
 
-// Logical ownership is distinct from connection/pairing readiness. Native
-// GlobalInfo accepts SetOwner without replying. Only positive local mouse
-// observations may originate a local claim; an ACK or keyboard is not evidence.
 class FlowOwnership {
 public:
     void beginSession() {
@@ -56,4 +53,4 @@ private:
     std::uint64_t _revision = 0;
 };
 
-}  // namespace logi::flow::session
+}

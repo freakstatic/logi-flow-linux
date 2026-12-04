@@ -256,11 +256,11 @@ std::optional<bool> trySendDeviceCommandToDaemon(const Args& args, const std::st
     if (!reply.ends_with('\n'))
         out << '\n';
     out.flush();
-    // A deferred runtime refresh still acknowledges a successful settings update.
+
     return startsWith(reply, "ok") || startsWith(reply, "defer:");
 }
 
-}  // namespace
+}
 
 DeviceCommandResult handleDeviceSettingsCommand(const Args& rawArgs,
                                                 const std::function<Bytes()>& reloadRuntimeDeviceSettings,
@@ -438,4 +438,4 @@ int commandDevice(const Args& args, std::ostream& out, std::ostream& err) {
     return 2;
 }
 
-}  // namespace logi::flow::cli
+}

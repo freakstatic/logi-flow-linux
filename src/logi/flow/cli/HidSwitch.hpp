@@ -53,10 +53,6 @@ struct HidppSwitchTarget {
     HidppHostInfo hostInfo;
 };
 
-// A hint for one stable, device-specific endpoint, never a cached host state.
-// Discovery revalidates identity, feature routing and currentHost on every use.
-// Caller owns synchronization; only kernel logitech-hidpp-device endpoints are
-// eligible. Receiver-wide, unknown-driver and ambiguous discovery is not cached.
 struct HidppDiscoveryCache {
     std::optional<HidppSwitchTarget> target;
 };
@@ -81,4 +77,4 @@ std::optional<int> inferFlowChannelFromHidDevice(const std::string& path, int ti
 std::optional<int> inferHidSwitchChannelFromDaemon(const Args& args, std::ostream& err);
 int commandHidSwitch(const Args& args, std::ostream& out, std::ostream& err);
 
-}  // namespace logi::flow::cli
+}

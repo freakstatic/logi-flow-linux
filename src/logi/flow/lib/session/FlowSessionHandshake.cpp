@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #include "logi/flow/lib/session/FlowSessionInternal.hpp"
 
 #include <algorithm>
@@ -100,7 +98,7 @@ void FlowSession::Impl::bootstrap(const wire::PlaintextFarsPacket& packet) {
     handshake.clientHello.reset();
     handshake.clientObject.clear();
     state.active = true;
-    // Preserve the native initiator sequence; there is no ClientKeyExchange.
+
     if (send(wire::makePromoteConnectionFrame(config.localHostName, config.bootstrapId, config.bootstrapKey, &error),
              SendFrame::Kind::Bootstrap, SendFailurePolicy::KeepSession))
         log("sent PromoteConnection outbound");
@@ -141,17 +139,13 @@ void FlowSession::Impl::connectedDevice(const Bytes& payload, bool serverConnect
                 event(SessionEvent::Kind::PeerUpdated);
         } else {
             negotiation.pendingPeer = updated;
-            state.peer = updated;  // Provisional endpoint exists even if its save fails.
+            state.peer = updated;
             static_cast<void>(persist(updated));
             event(SessionEvent::Kind::PeerUpdated);
         }
         emit(DeviceConnected{.hostName = state.peerHostName, .channel = state.peerChannel});
     }
     if (info && serverConnect && config.mode == SessionMode::FreshPairing && !negotiation.initialSettingsSent) {
-        // Native OnDevicePeerHandshakeCompleted submits current Settings
-        // (0x1413fe480 -> SetSettings(true, local-source sentinel)). The
-        // default local state has only our own row, revision zero. Announce
-        // the current value; do not invent a peer row or increment for send.
         state.readiness.requireConfirmedHandoff();
         const auto body = initialSettingsBody();
         if (!body) {
@@ -165,8 +159,6 @@ void FlowSession::Impl::connectedDevice(const Bytes& payload, bool serverConnect
         negotiation.initialSettingsSent = true;
         if (const auto announced = decodedSettingsBody(body.value()))
             log("sent initial local Settings after ServerDeviceConnect counter=" + std::to_string(announced->counter));
-        // Not a reply, remote acknowledgement, successful pairing or host
-        // handoff. Leave reply budgets and no-Settings recovery untouched.
     }
     if (inbound() && !handshake.serverConnectSent) {
         auto body = codec->deviceConnectBody(true, config.localHostName, slot());
@@ -276,7 +268,7 @@ void FlowSession::Impl::switchPacket(const wire::FarsPacket& packet) {
     } else {
         if (config.coordinatedPeers && (!state.localSwitchPending || packet.payload.size() < 4 ||
                                         wire::readU32BeAt(packet.payload, 0) != state.peerChannel))
-            return;  // An unsolicited/misdirected ACK cannot choose another physical slot.
+            return;
         const bool toPeer = state.localSwitchPending;
         const auto requestTag = toPeer ? switching.tag : std::uint64_t{0};
         cancelSwitch();
@@ -295,4 +287,4 @@ void FlowSession::Impl::switchPacket(const wire::FarsPacket& packet) {
     }
 }
 
-}  // namespace logi::flow::session
+}

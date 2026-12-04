@@ -72,4 +72,4 @@ std::optional<ParsedCliOptions> parseCliOptions(const Args& args, const std::vec
     return parsed;
 }
 
-}  // namespace logi::flow::cli
+}

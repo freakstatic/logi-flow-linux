@@ -61,9 +61,7 @@ struct ClipboardState {
         remoteClipboardId = std::move(clipboardId);
         remoteRequestId = std::move(requestId);
         remoteFormat = std::move(format);
-        // parseFormatDataPayloadResult() validates and inflates text before
-        // it reaches this state. Do not guess based on a byte prefix here:
-        // valid clipboard text can coincidentally begin with zlib magic.
+
         remoteData = std::move(data);
     }
 
@@ -76,4 +74,4 @@ struct ClipboardState {
     }
 };
 
-}  // namespace logi::flow::session
+}

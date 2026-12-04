@@ -68,7 +68,7 @@ void testConcurrentRecords() {
             for (int record = 0; record < 64; ++record)
                 logi::log::info("worker=", worker, " record=", record);
         });
-    workers.clear();  // jthread joins before reading/restoring the captured stream.
+    workers.clear();
     std::set<std::string> expected;
     for (int worker = 0; worker < 4; ++worker)
         for (int record = 0; record < 64; ++record)
@@ -79,7 +79,7 @@ void testConcurrentRecords() {
         require(expected.erase(line) == 1, "concurrent records interleaved or duplicated");
     require(expected.empty(), "concurrent records were lost");
 }
-}  // namespace
+}
 
 int main() {
     try {

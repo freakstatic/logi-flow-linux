@@ -12,7 +12,6 @@ struct ControlSwitchRequest {
     HidSwitchPolicy hid;
 };
 
-// The same grammar and defaults apply to inbound and outbound control paths.
 inline std::optional<ControlSwitchRequest> parseControlSwitchRequest(const Args& tokens, std::string* error) {
     ControlSwitchRequest request;
     const auto direction = tokenValue(tokens, "direction");
@@ -41,4 +40,4 @@ inline std::optional<ControlSwitchRequest> parseControlSwitchRequest(const Args&
     return request;
 }
 
-}  // namespace logi::flow::cli
+}

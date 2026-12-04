@@ -145,7 +145,7 @@ bool confirmStart(std::istream& in, std::ostream& out) {
     return answer == "y" || answer == "yes";
 }
 
-}  // namespace
+}
 
 int runSetup(const SetupOptions& options, SetupRuntime& runtime, std::istream& in, std::ostream& out, std::ostream& err,
              bool* startDaemon) {
@@ -353,4 +353,4 @@ int commandSetup(const Args& args, std::ostream& out, std::ostream& err, bool* s
     return runSetup(options, runtime, std::cin, out, err, startDaemon);
 }
 
-}  // namespace logi::flow::cli
+}

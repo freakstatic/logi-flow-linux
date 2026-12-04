@@ -13,8 +13,6 @@
 
 namespace logi::flow::ui {
 
-// Channels are zero-based control metadata. Only presentation adds one for
-// Easy-Switch labels; no wire/channel conversion takes place in this model.
 using StatusChannel = std::optional<quint32>;
 
 struct ClipboardStatus {
@@ -48,7 +46,6 @@ struct PeerStatus {
 };
 
 struct DaemonStatus {
-    // UI snapshot validity, not a wire field or remote discovery/power status.
     bool daemonAvailable = true;
     bool connected = false;
     bool ready = false;
@@ -61,7 +58,7 @@ struct DaemonStatus {
     StatusChannel localChannel;
     quint64 sessionFrames = 0;
     QString sessionKeyId;
-    PeerStatus peer;  // Legacy top-level fields remain the fallback for old daemons.
+    PeerStatus peer;
     std::vector<PeerStatus> peers;
     ClipboardStatus clipboard;
     control::FlowStatus flow;
@@ -92,7 +89,7 @@ enum class HorizontalPeerSide {
 
 [[nodiscard]] std::optional<DaemonStatus> parseDaemonStatus(const QString& response);
 [[nodiscard]] PeerTopology peerTopology(const DaemonStatus& status);
-// Pure targeted command policy; never falls back to selected/first peer.
+
 [[nodiscard]] std::optional<QString> targetedPeerCommand(const DaemonStatus& status, const QString& action,
                                                          const QString& peerId);
 [[nodiscard]] QString channelText(StatusChannel channel, const QString& unknown = QStringLiteral("unknown"));
@@ -111,13 +108,11 @@ struct StatusEvents {
     std::vector<PeerEvent> peers;
 };
 
-// Own the accepted snapshot and notification cursors. Widget re-rendering must
-// not re-parse text, replay a cursor movement, or consume an acknowledgement.
 class DaemonStatusModel {
 public:
     DaemonStatusModel() { _status.daemonAvailable = false; }
     StatusEvents accept(DaemonStatus status);
-    // Retain saved identity/settings, but discard all live session facts.
+
     void connectionLost();
     [[nodiscard]] bool hasStatus() const { return _has_status; }
     [[nodiscard]] const DaemonStatus& status() const { return _status; }
@@ -139,7 +134,7 @@ private:
     QMap<QString, EventCursor> _peer_cursors;
 };
 
-}  // namespace logi::flow::ui
+}
 
 Q_DECLARE_METATYPE(logi::flow::ui::DaemonStatus)
 Q_DECLARE_METATYPE(logi::flow::ui::PeerTopology)

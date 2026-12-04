@@ -1,5 +1,3 @@
-// Linker interposition ONLY in logi-flow-session-test-peer. Production binaries
-// have neither these hooks nor the environment variable/file control surface.
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -18,8 +16,7 @@ extern "C" ssize_t __real_send(int, const void*, size_t, int);
 extern "C" int __real_poll(pollfd*, nfds_t, int);
 
 namespace {
-// Only the test peer's single socket/control event loop uses these hooks. HID
-// workers are stubbed and never send network data. No crypto or clock is mocked.
+
 std::deque<std::string> instructions;
 int timeoutFd = -1;
 int gateFd = -1;
@@ -38,8 +35,7 @@ bool isLoopbackFlowSocket(int fd) {
     length = sizeof(remote);
     if (getpeername(fd, reinterpret_cast<sockaddr*>(&remote), &length) != 0 || remote.sin_family != AF_INET)
         return false;
-    // A control client can coincidentally receive ephemeral source port 59869.
-    // Never interpret the daemon's accepted control socket as a Flow socket.
+
     if (ntohs(local.sin_port) == 59900)
         return false;
     return (ntohl(local.sin_addr.s_addr) >> 24) == 127 && (ntohl(remote.sin_addr.s_addr) >> 24) == 127 &&
@@ -95,12 +91,12 @@ void readGate() {
     unlink(release.c_str());
     trace("gate-released");
 }
-}  // namespace
+}
 
 extern "C" ssize_t __wrap_send(int fd, const void* data, size_t length, int flags) {
     const int entryErrno = errno;
     const auto sendReal = [&](size_t size) {
-        errno = entryErrno;  // File/socket inspection must not alter unarmed behavior.
+        errno = entryErrno;
         return __real_send(fd, data, size, flags);
     };
     if (path("fault.plan").empty() || !isLoopbackFlowSocket(fd))
@@ -154,7 +150,7 @@ extern "C" int __wrap_poll(pollfd* fds, nfds_t count, int timeout) {
     }
     if (count == 1 && fds[0].fd == gateFd && (fds[0].events & POLLIN)) {
         gateFd = -1;
-        readGate();  // Parent queues data before releasing the real poll.
+        readGate();
     }
     errno = entryErrno;
     return __real_poll(fds, count, timeout);

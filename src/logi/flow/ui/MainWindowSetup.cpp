@@ -40,7 +40,7 @@ std::optional<int> placementSideFromDropPoint(const QPoint& dropPos, const QWidg
     return placementSideFromPoint(dropPos, center);
 }
 
-}  // namespace
+}
 
 void MainWindow::setupUi() {
     setWindowTitle(tr("Logi Flow"));
@@ -209,7 +209,7 @@ void MainWindow::setupSettingsDialog() {
             [this] { configureEdgeBackend(); });
     connect(_portal_arm_button, &QPushButton::clicked, this, [this] {
         if (!_edge_test_only)
-            return;  // Normal mode has only the main Flow toggle.
+            return;
         if (_edge_test_only && _continuous_edge_test->isChecked()) {
             if (_portal_detector->isActive())
                 _portal_detector->cancel();
@@ -403,4 +403,4 @@ QFrame* MainWindow::buildActivityLogPanel() {
     return logPanel;
 }
 
-}  // namespace logi::flow::ui
+}

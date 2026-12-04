@@ -16,9 +16,6 @@
 
 namespace logi::flow::cli {
 
-// One newline-terminated command per connection. Keep partial requests and
-// replies between event-loop iterations: a stalled local client must not stop
-// Flow heartbeats. The bound includes the terminating newline.
 class ControlInput {
 public:
     static constexpr std::size_t kMaxRequestBytes = std::size_t{2} * 1024 * 1024;
@@ -59,7 +56,7 @@ public:
                 addClient(std::move(fd), now);
             }
         }
-        // Also bound work for a continuously writing client within one poll.
+
         std::size_t budget = kMaxRequestBytes;
         for (auto& client : _clients) {
             if (!client.pending && now - client.started >= std::chrono::seconds(10)) {
@@ -115,13 +112,13 @@ public:
                 } else if (auto response = client.pending->poll(now)) {
                     client.reply = std::move(*response);
                     client.pending.reset();
-                    // Long scans get the same bounded send window as immediate replies.
+
                     client.started = now;
                 } else {
                     continue;
                 }
             }
-            // Never use the blocking Flow write helper for local responses.
+
             if (client.sent < client.reply.size()) {
                 const ssize_t n = send(client.fd.get(), client.reply.data() + client.sent,
                                        client.reply.size() - client.sent, MSG_DONTWAIT | MSG_NOSIGNAL);
@@ -151,4 +148,4 @@ private:
     std::vector<Client> _clients;
 };
 
-}  // namespace logi::flow::cli
+}

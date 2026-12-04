@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include "logi/flow/cli/CliTypes.hpp"
@@ -21,8 +20,6 @@
 
 namespace logi::flow::cli {
 
-// Value snapshot for one peer connection. The worker never consults the
-// selected/legacy peer after a job has been queued.
 struct HidPeerTarget {
     std::string peerId;
     std::uint64_t connection = 0;
@@ -32,12 +29,7 @@ struct HidPeerTarget {
     std::uint32_t peerKeyboardChannel = lib::unsetSettingsKeyboardChannel();
 };
 
-// Bridges inbound "SetCurrentHost" frames from the peer to the
-// local HID++ ChangeHost call. One worker and one replaceable pending job bound
-// resource use; generations cancel superseded work between device operations.
 struct HIDHostSwitcher {
-    // Startup resolves current paths. Runtime reload replaces the cached
-    // selections; stable-identity re-resolution happens off the tunnel loop.
     HIDHostSwitcher(const logi::flow::cli::PersistedPeerState& peerState,
                     const logi::flow::cli::DaemonSettings& daemonSettings, std::ostream& out, int perDeviceTimeoutMs,
                     int dedupeMs);
@@ -59,18 +51,12 @@ struct HIDHostSwitcher {
     void cancelPendingSwitches();
     void setEnabled(bool enabled);
 
-    // An ACK ends the optimistic dispatch's duplicate-suppression window.
     void resetDedupState();
 
-    // Nonblocking on the Flow loop. Poll only the configured mouse's ChangeHost
-    // currentHost on the persistent worker, then let FlowSession publish native
-    // SetOwner after a positive local observation.
     void pollOwnership(FlowOwnership& ownership, std::uint32_t localSlot, std::ostream& err);
     [[nodiscard]] int ownershipPollMs() const;
     [[nodiscard]] std::shared_ptr<std::mutex> ioMutex() const noexcept { return _hid_io_mutex; }
 
-    // Cancel pending jobs, stop/join the worker and finish the bounded probe.
-    // Idempotent; also called by the destructor.
     void joinPendingThreads();
 
     ~HIDHostSwitcher();
@@ -97,8 +83,7 @@ private:
         std::uint64_t connection = 0;
         friend bool operator==(const SwitchOrigin&, const SwitchOrigin&) = default;
     };
-    // Only the latest physical dispatch can be a duplicate. Keeping one entry
-    // also bounds state independently of reconnect count.
+
     std::optional<SwitchOrigin> _last_hid_switch_origin;
     std::uint32_t _last_keyboard_switch_target = lib::unsetSettingsKeyboardChannel();
     struct SwitchJob {
@@ -136,7 +121,7 @@ private:
     std::optional<OwnerProbe> _completed_owner_probe;
     bool _owner_probe_in_flight = false;
     Clock::time_point _next_owner_probe{};
-    // Declared last so the worker thread stops and joins before shared state tears down.
+
     std::jthread _worker;
 
     [[nodiscard]] bool workerStopped() const noexcept {
@@ -152,4 +137,4 @@ private:
     void drainLogs();
 };
 
-}  // namespace logi::flow::cli
+}

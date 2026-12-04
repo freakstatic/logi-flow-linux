@@ -8,8 +8,6 @@
 
 namespace logi::flow::cli {
 
-// Implemented by the hidraw access layer in HidSwitch.cpp; isolated discovery
-// tests replace enumeration/open/exchange without opening any host HID devices.
 UniqueFd openHidraw(const std::string& path, std::ostream* err);
 
 namespace {
@@ -88,11 +86,10 @@ void logHostInfo(std::ostream* err, const HidppSwitchTarget& target) {
              << " result=" << target.hostInfo.diagnostic << " response=" << bytesToHex(target.hostInfo.response)
              << '\n';
 }
-}  // namespace
+}
 
 std::vector<HidppSwitchTarget> discoverHidppSwitchTargets(int timeoutMs, std::ostream* err, const std::string& onlyPath,
                                                           HidppDiscoveryCache* cache) {
-    // Drop the old hint even when the device has disappeared or an open fails.
     const auto cached = cache ? std::exchange(cache->target, std::nullopt) : std::nullopt;
     std::vector<HidppSwitchTarget> targets;
     std::set<std::string> seen;
@@ -158,4 +155,4 @@ std::vector<HidppSwitchTarget> discoverHidppSwitchTargets(int timeoutMs, std::os
     return targets;
 }
 
-}  // namespace logi::flow::cli
+}

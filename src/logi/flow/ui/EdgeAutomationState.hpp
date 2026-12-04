@@ -1,13 +1,9 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #pragma once
 
 #include <optional>
 
 namespace logi::flow::ui {
 
-// Widget-free state machine governing automatic portal edge arming,
-// return-edge guards, mouse-ownership recovery, and host-switch lockouts.
 struct EdgeAutomationState {
     enum class RecoveryDisposition {
         NoPortalAction,
@@ -22,8 +18,8 @@ struct EdgeAutomationState {
 
     bool blocked = false;
     bool away = false;
-    bool returning = false;      // Until the no-switch guard completes AND local mouse ownership is confirmed.
-    bool ownershipWait = false;  // Consent retained, but capture/switching blocked until recovery + guard.
+    bool returning = false;
+    bool ownershipWait = false;
     bool returnGuard = false;
     bool waitingForSwitchAck = false;
     bool flowEnableInFlight = false;
@@ -78,9 +74,6 @@ struct EdgeAutomationState {
         return RecoveryDisposition::SuspendAndWait;
     }
 
-    // Repeated peer return notifications can precede the HID probe or guard
-    // completion. Preserve an active return after away was cleared; otherwise
-    // a transient unknown probe incorrectly becomes a permanent manual pause.
     bool onPeerReturn(bool portalActive, bool portalHasArmed) noexcept {
         returning = (returning || away || !portalHasArmed) && portalActive && !blocked;
         away = false;
@@ -95,7 +88,6 @@ struct EdgeAutomationState {
         waitingForSwitchAck = true;
     }
 
-    // Returns true on the first transition into ownershipWait.
     bool onOwnershipUnconfirmed() noexcept {
         const bool newlyWaiting = !ownershipWait;
         ownershipWait = true;
@@ -119,4 +111,4 @@ struct EdgeAutomationState {
     }
 };
 
-}  // namespace logi::flow::ui
+}

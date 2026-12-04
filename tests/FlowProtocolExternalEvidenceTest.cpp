@@ -1,6 +1,6 @@
-// Optional read-only checks against existing external decrypted fixtures.
 #include "logi/flow/lib/FlowProtocol.hpp"
 #include "logi/flow/lib/PlaintextPacket.hpp"
+#include "logi/flow/lib/ProtocolContext.hpp"
 
 #include "fixtures/SettingsCounterEvidence.hpp"
 
@@ -116,18 +116,18 @@ void checkSettingsCounterEvidence() {
                 "Settings counter evidence plaintext length mismatch");
         const auto outer = flow::parsePlaintextFarsPacket(plaintext);
         require(outer.parsed() && outer.klass() == "DeviceDataPacket", "counter evidence outer packet mismatch");
-        std::string innerClass;
-        flow::Bytes payload;
-        std::string error;
-        // Outer plaintext already exists. Only the canonical bootstrap key is
-        // needed for the nested Settings frame; no captured session keys used.
-        require(flow::decryptInnerDeviceData(outer.payload(), flow::hexToBytes(flow::kBootstrapKeyIdHex),
-                                             flow::hexToBytes(flow::kBootstrapKeyHex), &innerClass, &payload, &error),
-                "Settings counter evidence inner authentication failed: " + error);
+        const auto codec = flow::ProtocolContext::create({flow::defaultDeviceIdentity(), {}}).value();
+
+        const auto inner = codec.devicePacket(outer.payload(), flow::hexToBytes(flow::kBootstrapKeyIdHex),
+                                              flow::hexToBytes(flow::kBootstrapKeyHex));
+        require(bool(inner),
+                "Settings counter evidence inner authentication failed: " + (inner ? "" : inner.error().message()));
+        const auto& innerClass = inner.value().klass;
+        const auto& payload = inner.value().payload;
         require(innerClass == "SettingsPacket" && payload == flow::hexToBytes(expected.payloadHex),
                 "embedded Settings counter fixture differs from authenticated existing evidence");
-        require(flow::settingsCounterFromPayload(payload, 0) == expected.counter &&
-                    flow::readU32BeAt(payload, 8) == expected.channel,
+        const auto counter = codec.settingsCounter(payload);
+        require(counter && counter.value() == expected.counter && flow::readU32BeAt(payload, 8) == expected.channel,
                 "Settings counter evidence decoded header mismatch");
     };
     for (const auto& packet : settings_evidence::reconciliation)
@@ -197,7 +197,7 @@ void checkEvidence() {
     std::cout << "checked " << entries.size() << " external plaintext packets across " << classCounts.size()
               << " classes\n";
 }
-}  // namespace
+}
 
 int main() {
     try {

@@ -11,16 +11,18 @@
 
 namespace logi::flow::ui {
 
-// Portal pixel boundaries differ from QRect's inclusive right/bottom pixels.
 struct PortalBarrier {
     int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
 };
+struct ZoneBarrier {
+    QRect zone;
+    PortalBarrier barrier;
+};
 std::optional<PortalBarrier> portalBarrier(const QRect& zone, int side);
+[[nodiscard]] bool validPortalZones(const QVector<QRect>& zones);
+[[nodiscard]] QVector<ZoneBarrier> portalBarriers(const QVector<QRect>& zones, int side);
 std::optional<double> portalEdgePosition(const QRect& zone, int side, const QPointF& position);
 
-// A consented compositor edge (manual one-shot or paused continuous session).
-// The helper owns D-Bus/EIS; these
-// private QProcess pipes are not a daemon/control API. No Flow code runs there.
 class PortalEdgeDetector final : public QObject {
     Q_OBJECT
 public:
@@ -29,9 +31,8 @@ public:
     void start(int side, bool continuous = false, bool guardReturn = false, bool rememberPermission = false,
                bool prepareOnly = false);
     void resume(bool guardReturn = false);
-    void suspend();  // Disable capture, retaining the consented continuous session.
-    // Reconfigure at most two distinct sides in the SAME consented session.
-    // Disable is acknowledged before replacing barriers; no permission retry.
+    void suspend();
+
     void configureSides(QVector<int> sides, quint64 layoutGeneration);
     void cancel(const QString& reason = QStringLiteral("Portal edge cancelled"));
     bool isActive() const { return _process != nullptr; }
@@ -78,9 +79,7 @@ private:
     bool _configuration_sent = false;
 };
 
-// Main.cpp calls this BEFORE constructing QApplication/MainWindow. It needs
-// only QCoreApplication and cannot talk to the Flow daemon.
 int runPortalEdgeHelper(int side, bool continuous = false, bool guardReturn = false, bool rememberPermission = false,
                         bool prepareOnly = false);
 
-}  // namespace logi::flow::ui
+}

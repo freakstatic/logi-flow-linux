@@ -14,4 +14,4 @@ using logi::flow::lib::Frame;
 using Args = std::vector<std::string>;
 using Clock = std::chrono::steady_clock;
 
-}  // namespace logi::flow::cli
+}

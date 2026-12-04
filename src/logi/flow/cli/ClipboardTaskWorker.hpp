@@ -13,8 +13,6 @@
 
 namespace logi::flow::cli {
 
-// File I/O, compression and encryption run here, never on the tunnel reader.
-// Tasks own immutable snapshots, and never access a socket or ClipboardSyncState.
 class ClipboardTaskWorker {
 public:
     struct Result {
@@ -45,4 +43,4 @@ private:
     std::jthread _thread;
 };
 
-}  // namespace logi::flow::cli
+}

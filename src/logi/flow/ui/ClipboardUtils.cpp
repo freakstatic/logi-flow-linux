@@ -23,7 +23,6 @@ QString safeReceivedFileName(QString remoteName) {
             character = QLatin1Char('_');
     }
 
-    // Leave space for duplicate-name suffixes while staying under NAME_MAX.
     constexpr int kMaxReceivedNameBytes = 240;
     while (!name.isEmpty() && name.toUtf8().size() > kMaxReceivedNameBytes) {
         const int last = name.size() - 1;
@@ -51,9 +50,6 @@ QString clipboardFileSignature(const QList<QUrl>& urls) {
 }
 
 QByteArray gnomeCopiedFilesClipboardData(const QList<QUrl>& urls) {
-    // Nautilus 42 splits every newline and treats every line after "copy" as
-    // a source URI, including empty lines. Unlike text/uri-list, this target
-    // must not have a trailing line terminator (or a terminating NUL).
     QByteArray data("copy");
     for (const auto& url : urls) {
         data += '\n';
@@ -102,7 +98,6 @@ int maximumClipboardTextUploadBytes() {
 }
 
 std::optional<QString> clipboardTextUploadCommand(const QByteArray& text) {
-    // Empty text is not a supported clear command in the current daemon.
     if (text.isEmpty() || text.size() > maximumClipboardTextUploadBytes())
         return std::nullopt;
     return QStringLiteral("clipboard format=text/plain hex=%1\n").arg(QString::fromLatin1(text.toHex()));
@@ -269,4 +264,4 @@ bool clipboardUrlsReferenceDirectory(const QList<QUrl>& urls, const QString& dir
     return false;
 }
 
-}  // namespace logi::flow::ui
+}

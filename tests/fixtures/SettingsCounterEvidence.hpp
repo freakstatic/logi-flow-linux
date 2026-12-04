@@ -5,9 +5,6 @@
 
 namespace settings_evidence {
 
-// Settings payloads only: no captured session keys. Source summaries and outer
-// plaintext files are checked separately by the opt-in external evidence test.
-// These observations do not prescribe a universal Linux reply-counter policy.
 struct Packet {
     int frame;
     const char* summary;
@@ -67,9 +64,6 @@ inline constexpr std::array<Packet, 2> increment{{
      "00000002ffffffff0101"},
 }};
 
-// Historical experimental Linux client -> real Windows server. This is not a
-// native-Windows-client baseline, but the Windows response is neither echo nor
-// incoming+1; only counter and sender-channel bytes differ between the payloads.
 inline constexpr const char* nonAdjacentSummary =
     "decrypted/win172_linux241_pingqueue_20260522_1240_packets/summary.json";
 inline constexpr std::array<Packet, 2> nonAdjacent{{
@@ -89,4 +83,4 @@ inline constexpr std::array<Packet, 2> nonAdjacent{{
      "00000002ffffffff0101"},
 }};
 
-}  // namespace settings_evidence
+}

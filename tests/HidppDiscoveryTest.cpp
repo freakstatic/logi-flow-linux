@@ -58,11 +58,10 @@ std::vector<cli::HidppSwitchTarget> discover(cli::HidppDiscoveryCache& cache, st
     simulatedTimeoutMs = 0;
     return cli::discoverHidppSwitchTargets(150, log, "/fixture/keyboard", &cache);
 }
-}  // namespace
+}
 
 namespace logi::flow::cli {
-// No enumeration/open/ioctl/write on real host HID devices is linked into this
-// executable. Descriptors are anonymous pipes; exchanges are deterministic data.
+
 std::vector<HidRawDeviceInfo> enumerateHidrawDevices() {
     return devices;
 }
@@ -113,7 +112,7 @@ HidppIoResult exchangeHidpp(int fd, std::uint8_t device, std::uint8_t feature, s
     simulatedTimeoutMs += timeoutMs;
     return {};
 }
-}  // namespace logi::flow::cli
+}
 
 int main() {
     try {
@@ -133,7 +132,6 @@ int main() {
         require(log.str().find("stage=target-cache result=validated") != std::string::npos,
                 "validated fast path is not diagnosable");
 
-        // Firmware/routing changes force complete rediscovery, not stale-feature I/O.
         routes[2].feature = 11;
         targets = discover(cache, &log);
         require(targets.size() == 1 && targets[0].changeHostFeatureIndex == 11 && requests.size() == 6 && cache.target,
@@ -150,7 +148,6 @@ int main() {
         require(requests.size() == 2 && requests[0].device == 3 && requests[1].feature == 12,
                 "rediscovered route was not used on the next request");
 
-        // A reused /dev/hidrawN is not the cached physical endpoint.
         devices[0].uniq = "replacement-serial";
         targets = discover(cache);
         require(requests.size() == 5 && cache.target->device.uniq == "replacement-serial",

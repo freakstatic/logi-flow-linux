@@ -17,4 +17,4 @@ PlaintextFarsPacket parsePlaintextFarsPacket(const Bytes& plaintext) {
     return parsed;
 }
 
-}  // namespace logi::flow::lib
+}

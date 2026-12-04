@@ -1,19 +1,3 @@
-
-//
-// Lightweight structured logging for the LogiOptionsLinux CLI / daemon.
-//
-// This header is intentionally header-only, dependency-free, and side-effect
-// free.  It exposes:
-//   - `log::Level`             – a small enum of severity levels
-//   - `log::setLevel()`        – runtime threshold (default = Info)
-//   - `log::log(level, parts…)` – stream a single typed record to stderr
-//   - `log::info()`, etc.      – convenience wrappers around `log()`
-//
-// Rationale:
-//   Centralising stderr output makes it possible to
-//   filter by level and to silence the codebase in production without touching
-//   every call site.
-
 #pragma once
 
 #include <atomic>
@@ -35,14 +19,11 @@ enum class Level {
     Off = 5,
 };
 
-// Compile-time minimum level.  Override with -DLOGI_FLOW_LOG_LEVEL=3 etc.
-// Defaults to Info so release builds stay quiet while developers can turn on
-// Debug/Trace with a single -D flag.
 #ifndef LOGI_FLOW_LOG_LEVEL
 #if defined(NDEBUG)
-#define LOGI_FLOW_LOG_LEVEL 2  // Info
+#define LOGI_FLOW_LOG_LEVEL 2
 #else
-#define LOGI_FLOW_LOG_LEVEL 1  // Debug
+#define LOGI_FLOW_LOG_LEVEL 1
 #endif
 #endif
 
@@ -89,10 +70,8 @@ inline void emit(Level level, Parts&&... parts) {
     std::cerr << message.str();
 }
 
-}  // namespace detail
+}
 
-// Runtime threshold.  When the level argument is below this, the message is
-// dropped.  Thread-safe; safe to call once at program start.
 inline void setLevel(Level level) noexcept {
     detail::mutableLevel().store(level, std::memory_order_relaxed);
 }
@@ -131,4 +110,4 @@ inline void error(Parts&&... parts) {
     log(Level::Error, std::forward<Parts>(parts)...);
 }
 
-}  // namespace logi::log
+}

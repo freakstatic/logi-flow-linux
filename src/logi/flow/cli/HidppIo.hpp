@@ -27,4 +27,4 @@ HidppIoResult exchangeHidpp(int fd, std::uint8_t deviceIndex, std::uint8_t featu
 bool setHidppCurrentHost(int fd, std::uint8_t deviceIndex, std::uint8_t featureIndex, std::uint8_t hostIndex,
                          int timeoutMs, lib::Bytes* response, std::string* diagnostic = nullptr);
 
-}  // namespace logi::flow::cli
+}

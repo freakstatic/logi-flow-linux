@@ -29,7 +29,7 @@ void traceClipboardUi(const char* stage) {
 bool sameClipboard(const ClipboardSnapshot& a, const ClipboardSnapshot& b) {
     return a.urls == b.urls && a.text == b.text;
 }
-}  // namespace
+}
 
 ClipboardStorage defaultClipboardStorage() {
     return {
@@ -51,8 +51,7 @@ ClipboardController::ClipboardController(Dependencies dependencies, QObject* par
 
 ClipboardController::~ClipboardController() {
     pruneDirectories();
-    // Preserve sources still referenced by the desktop or a daemon advertisement.
-    // Exiting the application must not turn an existing clipboard into dead URLs.
+
     for (auto& directory : _directories)
         directory->setAutoRemove(false);
 }
@@ -60,7 +59,7 @@ ClipboardController::~ClipboardController() {
 void ClipboardController::observeStatus(const ClipboardPeerStatus& status) {
     if (_multi_peer && (status.peerId != _target_peer_id || status.connection != _target_connection ||
                         status.peerIdentity != _peer_identity || _target_peer_id.isEmpty()))
-        return;  // Selected-peer/status reorder must never retarget the broker.
+        return;
     static const QRegularExpression token("^[A-Za-z0-9_.:-]{1,256}$");
     if (_multi_peer && !status.pendingId.isEmpty() && !token.match(status.pendingId).hasMatch())
         return;
@@ -80,7 +79,7 @@ void ClipboardController::observeStatus(const ClipboardPeerStatus& status) {
         return;
     if (_multi_peer && !_remote.id.isEmpty() && _remote.id != _pending_id) {
         _state.remoteApplicationRejected();
-        resetRemote();  // Clip generation changed while metadata/chunks/desktop acceptance were in flight.
+        resetRemote();
     }
     if (_confirming_remote && _remote.id != _pending_id) {
         _state.remoteApplicationRejected();
@@ -112,7 +111,6 @@ void ClipboardController::observeStatus(const ClipboardPeerStatus& status) {
             _waiting_baseline.reset();
             _waiting_prepared.reset();
             if (locallyChanged) {
-                // A newer local copy wins, not a delayed remote write on focus.
                 localChanged();
                 return;
             }
@@ -174,11 +172,10 @@ void ClipboardController::publishForHandoff(const ClipboardPeerStatus& target, s
             complete();
         return;
     }
-    // Do not pull an old remote offer while preparing our authoritative local
-    // read. The remote selection signature survives target/session changes.
+
     auto localTarget = target;
     localTarget.pendingId.clear();
-    clearTarget();  // Advertise once for EACH accepted handoff, even to the same host.
+    clearTarget();
     setTarget(localTarget);
     if (_target_peer_id.isEmpty()) {
         if (complete)
@@ -188,8 +185,7 @@ void ClipboardController::publishForHandoff(const ClipboardPeerStatus& target, s
     _publishing_handoff = true;
     _handoff_complete = std::move(complete);
     localChanged();
-    // A missing/unsupported/currently remote selection must not advertise a
-    // stale fallback. Switching may proceed without clipboard data.
+
     if (!_upload_in_flight) {
         _publishing_handoff = false;
         auto done = std::exchange(_handoff_complete, {});
@@ -226,7 +222,7 @@ void ClipboardController::send(const QString& command, quint64 uploadToken, cons
     auto request = std::make_shared<ClipboardControlRequest>(remote, _state.generation(), uploadToken);
     if (uploadToken != 0)
         _upload_in_flight = true;
-    // A lost/failed reply may still have advertised these paths to the daemon.
+
     _advertised_urls.append(uploadUrls);
     const QPointer<ClipboardController> self(this);
     if (routed.toUtf8().size() > kClipboardControlCommandBytes) {
@@ -286,7 +282,7 @@ void ClipboardController::completeRequest(const QString& command, const QString&
     } else if (result == Result::Failure) {
         resetRemote();
     }
-    // Stale failures must not reset a newer transfer. Diagnostics stay content-free.
+
     if (!valid)
         emit logMessage(tr("Clipboard control request failed"));
 }
@@ -323,8 +319,7 @@ void ClipboardController::confirmRemoteApplication(std::optional<ClipboardSnapsh
             self->_waiting_for_desktop = true;
             self->_waiting_baseline = before;
             self->_waiting_prepared = prepared;
-            // Do not mistake asynchronous selection rejection/focus notifications
-            // for a new local copy and upload the stale clipboard to Windows.
+
             emit self->statusMessage(tr("Desktop clipboard not accepted — incoming update remains pending"));
             if (changed && self->desktopReady()) {
                 const auto current = self->_dependencies.clipboard.read();
@@ -342,7 +337,7 @@ void ClipboardController::confirmRemoteApplication(std::optional<ClipboardSnapsh
         self->_ignored_file_selection.clear();
         commit();
         if (changed)
-            self->localChanged();  // The committed signature suppresses our own selection event.
+            self->localChanged();
     };
     if (_dependencies.clipboard.confirmApplication)
         _dependencies.clipboard.confirmApplication(std::move(finish));
@@ -392,7 +387,6 @@ void ClipboardController::handleRemoteResponse(const QString& command, const QSt
     }
     if (type == "file") {
         if (clipboardFilePullNeedsRetry(fields)) {
-            // File data is not complete yet; retry metadata on the next status poll.
             resetRemote();
             return;
         }
@@ -499,7 +493,8 @@ void ClipboardController::requestNextChunk() {
         return;
     }
     const auto& file = _remote.files[_remote.fileIndex];
-    const int length = std::min(static_cast<int>(kClipboardChunkBytes), file.data.size() - _remote.fileOffset);
+    const auto length =
+        std::min<qsizetype>(static_cast<qsizetype>(kClipboardChunkBytes), file.data.size() - _remote.fileOffset);
     _state.nextPull();
     send(QString("clipboard pull file-index=%1 offset=%2 length=%3\n")
              .arg(_remote.fileIndex)
@@ -614,7 +609,7 @@ void ClipboardController::localChanged() {
     }
     if (_waiting_for_desktop) {
         if (!_dependencies.clipboard.authoritativeLocalChanges)
-            return;  // Qt focus-refresh offers are not proof of a newer local copy.
+            return;
         _waiting_for_desktop = false;
         _waiting_baseline.reset();
         _waiting_prepared.reset();
@@ -635,9 +630,6 @@ void ClipboardController::localChanged() {
     _current_urls = localUrls;
     const bool ignoredFiles = !localUrls.isEmpty() && supportedUrls.isEmpty();
     if (ignoredFiles) {
-        // Deduplicate ignored objects, not failed uploads. Still classify the
-        // paths above on every selection event so a missing path that becomes a
-        // regular file is eligible immediately. Never send their text/path fallback.
         QString selection;
         for (const auto& url : localUrls)
             selection += QString::fromLatin1(url.toEncoded().toHex()) + QLatin1Char(';');
@@ -654,11 +646,10 @@ void ClipboardController::localChanged() {
                               : !supportedUrls.isEmpty() ? clipboardFileSignature(supportedUrls)
                                                          : QStringLiteral("text:") + QString::fromLatin1(text.toHex());
     if (_multi_peer && signature == _remote_selection_signature)
-        return;  // No A -> B relay when the desktop still owns A's selection.
+        return;
     if (!ignoredFiles && _state.isKnownSignature(signature))
         return;
-    // Local changes win, even offline or for unsupported/empty data. No late
-    // pull may overwrite the new clipboard, and no remote ACK is invented.
+
     _state.localChanged(_pending_id);
     resetRemote();
     pruneDirectories();
@@ -667,7 +658,7 @@ void ClipboardController::localChanged() {
         return;
     }
     if (_multi_peer && !_publishing_handoff)
-        return;  // Local changes still supersede stale pulls, but never continuously upload/broadcast.
+        return;
     if (!_daemon_connected || !_flow_connected)
         return;
     if (_upload_in_flight) {
@@ -701,4 +692,4 @@ void ClipboardController::localChanged() {
         send(*command, token);
 }
 
-}  // namespace logi::flow::ui
+}

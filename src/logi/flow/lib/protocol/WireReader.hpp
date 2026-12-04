@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #pragma once
 
 #include "core/Result.hpp"
@@ -25,7 +23,6 @@ inline constexpr std::uint8_t kPlaintextFlagSessionHeader = 1;
 inline constexpr std::size_t kSessionGuidSize = 16;
 inline constexpr std::size_t kSessionHeaderSize = kSessionGuidSize + 8;
 
-// Prefix-varint width matching thekogans::util::SizeT wire encoding (1..9 bytes).
 [[nodiscard]] constexpr std::size_t encodedSizeTWidth(std::uint64_t value) noexcept {
     return static_cast<std::size_t>((63 - std::countl_zero(value | std::uint64_t{1})) / 7 + 1);
 }
@@ -34,8 +31,6 @@ inline constexpr std::size_t kSessionHeaderSize = kSessionGuidSize + 8;
     return static_cast<std::size_t>(std::countr_zero(static_cast<unsigned>(firstByte) | 0x100u) + 1);
 }
 
-// Exception-free big-endian wire writer matching the Logitech Flow / Marconi
-// binary format (network byte order + prefix-varint SizeT).
 class WireWriter {
 public:
     explicit WireWriter(std::size_t reserveBytes = 0) {
@@ -80,7 +75,6 @@ public:
             _buffer.append(count, '\0');
     }
 
-    // Encodes a prefix-varint matching thekogans::util::SizeT wire format.
     void sizeT(std::uint64_t value) {
         const std::size_t width = encodedSizeTWidth(value);
         if (width < 9) {
@@ -107,9 +101,6 @@ private:
     std::string _buffer;
 };
 
-// Exception-free, bounds-checked wire cursor over a non-owning byte span.
-// Records the first protocol error and turns subsequent reads into safe no-ops
-// so packet parsers stay linear without exception-driven control flow.
 class WireCursor {
 public:
     explicit WireCursor(std::span<const std::byte> bytes) noexcept : _bytes(bytes) {}
@@ -157,7 +148,6 @@ public:
         return value;
     }
 
-    // Decodes the prefix-varint SizeT unsigned integer without allocating or throwing.
     [[nodiscard]] std::uint64_t sizeT(std::string_view errorMessage = "wire SizeT truncated") {
         const auto first = byte(errorMessage);
         if (!ok())
@@ -207,4 +197,4 @@ private:
     std::optional<core::Error> _error;
 };
 
-}  // namespace logi::flow::lib
+}

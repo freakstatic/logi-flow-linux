@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #include "logi/flow/cli/CliServeConfig.hpp"
 #include "logi/flow/cli/HidSwitch.hpp"
 
@@ -8,7 +6,7 @@
 #include <sstream>
 
 namespace logi::flow::cli {
-// Never touch real /dev/hidraw nodes during config parsing tests.
+
 std::vector<HidRawDeviceInfo> enumerateHidrawDevices() {
     return {};
 }
@@ -16,7 +14,7 @@ std::optional<int> inferFlowChannelFromHidDevice(const std::string&, int, std::o
                                                  HidppDiscoveryCache*) {
     return std::nullopt;
 }
-}  // namespace logi::flow::cli
+}
 
 namespace {
 
@@ -92,7 +90,7 @@ void testInvalidFlagsRejected() {
     expectRejected({"serve-peer", "--flow-channel", "auto"}, "unresolvable auto channel without HID device");
 }
 
-}  // namespace
+}
 
 int main() {
     return logi::test::runTestSuite("CliServeConfigTest", [] {

@@ -46,4 +46,4 @@ std::optional<std::size_t> setupDeviceIndex(int roleIndex, const std::vector<Hid
     return deviceIndex;
 }
 
-}  // namespace logi::flow::cli
+}

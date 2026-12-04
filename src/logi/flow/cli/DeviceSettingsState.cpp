@@ -29,7 +29,7 @@ bool privateOwned(int fd, bool directory) {
     return fstat(fd, &status) == 0 && status.st_uid == geteuid() && (status.st_mode & 0077) == 0 &&
            (directory ? S_ISDIR(status.st_mode) : S_ISREG(status.st_mode));
 }
-}  // namespace
+}
 
 std::optional<std::string> DeviceSettingsState::physicalKey(const ConfiguredFlowDevice& device) {
     if (device.vendorId == 0 || device.productId == 0 || device.uniq.size() > 192)
@@ -184,9 +184,6 @@ bool DeviceSettingsState::clearPeerTopology(const std::string& localHost, std::u
     if (!hasPeer)
         return true;
 
-    // Native reset starts from default preferences, advances the current
-    // revision once, then SetSettings restores only the local hostname. Both
-    // keyboard channels/identity remain unknown; no packet is sent here.
     const lib::SettingsPacket local{
         .localHostName = localHost,
         .localChannel = localChannel,
@@ -248,7 +245,7 @@ bool DeviceSettingsState::save() const {
         diagnose("atomic save failed; previous disk snapshot unchanged, latest body retained in memory");
         return false;
     }
-    // Rename is the commit. A directory-sync failure cannot roll it back.
+
     do {
         synced = fsync(directory.get());
     } while (synced < 0 && errno == EINTR);
@@ -257,4 +254,4 @@ bool DeviceSettingsState::save() const {
     return true;
 }
 
-}  // namespace logi::flow::cli
+}

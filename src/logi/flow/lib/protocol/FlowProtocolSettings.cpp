@@ -34,14 +34,9 @@ Bytes makeSettingsPayloadPrefix(const ProtocolIdentity& identity, std::uint32_t 
 
 Bytes makeSettingsFields(const ProtocolIdentity& context, std::uint32_t localKeyboardChannel,
                          std::uint32_t peerKeyboardChannel, const std::optional<SettingsPreferences>& preferences) {
-    // Native version 1: six bools, keyboardId and keyboardSerialNumber.
-    // The former 22-byte blob incorrectly included the first row's channels.
-    // Ordinary builders keep their existing flag/identity selection. A native
-    // reconciliation can supply the received preferences instead.
     const auto& identity = context.keyboard;
     const bool keyboardChannelsUnknown = localKeyboardChannel == kUnsetChannel && peerKeyboardChannel == kUnsetChannel;
-    // This is a HID host index, not a boolean/one-based Flow row selector.
-    // The native keyboard path passes it directly to ChangeHost; zero is valid.
+
     const bool keyboardLinkEnabled = localKeyboardChannel != kUnsetChannel && !identity.empty();
     WireWriter fields(kSettingsFieldsLength);
     auto flags = kSettingsFlagsPrefix;
@@ -211,7 +206,6 @@ bool parseRowsAtOffset(const Bytes& payload, int startOffset, std::vector<Settin
 }
 
 std::vector<SettingsRow> emptySettingsRows(std::uint32_t localChannel, std::uint32_t peerChannel) {
-    // Retain both existing channel namespaces; never serialize a fourth row.
     const std::uint32_t first = std::max(localChannel, peerChannel) == 3 ? 1 : 0;
     if (localChannel < first || localChannel > first + 2 || peerChannel < first || peerChannel > first + 2)
         return {};
@@ -237,7 +231,6 @@ bool validSettingsRows(const std::vector<SettingsRow>& rows) {
 
 bool updateSettingsRow(std::vector<SettingsRow>* rows, const std::string& hostName, std::uint32_t channel,
                        std::uint32_t keyboardChannel, bool enabled) {
-    // Prefer the existing host row, falling back to its requested channel.
     auto it =
         std::ranges::find_if(*rows, [&](const auto& row) { return !hostName.empty() && row.hostName == hostName; });
     if (it == rows->end())
@@ -253,42 +246,12 @@ void appendSettingsRows(Bytes* payload, const std::vector<SettingsRow>& rows) {
         appendFullSettingsRow(payload, row.hostName, row.enabled != 0, row.channel, row.keyboardChannel);
 }
 
-}  // namespace
-
-Bytes makeSettingsBody(const std::string& localHostName, std::uint32_t localChannel, const std::string& peerHostName,
-                       std::uint32_t peerChannel, std::uint32_t settingsCounter, bool peerEnabled, bool localEnabled,
-                       std::uint32_t localKeyboardChannel, std::uint32_t peerKeyboardChannel) {
-    return settingsBodyWithIdentity(legacyProtocolIdentity(), {localHostName,
-                                                               localChannel,
-                                                               localKeyboardChannel,
-                                                               peerHostName,
-                                                               peerChannel,
-                                                               peerKeyboardChannel,
-                                                               settingsCounter,
-                                                               peerEnabled,
-                                                               localEnabled,
-                                                               {}});
-}
-
-Bytes makeSettingsBody(const std::string& localHostName, std::uint32_t localChannel, const std::string& peerHostName,
-                       std::uint32_t peerChannel, std::uint32_t settingsCounter, bool peerEnabled, bool localEnabled,
-                       std::uint32_t peerKeyboardChannel) {
-    return makeSettingsBody(localHostName, localChannel, peerHostName, peerChannel, settingsCounter, peerEnabled,
-                            localEnabled, defaultSettingsKeyboardChannel(localChannel), peerKeyboardChannel);
-}
-
-Bytes makeRemoveFromFlowSettingsBody(std::uint32_t localChannel, std::uint32_t peerChannel,
-                                     std::uint32_t settingsCounter) {
-    return removalBodyWithIdentity(legacyProtocolIdentity(), localChannel, peerChannel, settingsCounter);
 }
 
 Bytes removalBodyWithIdentity(const ProtocolIdentity& identity, std::uint32_t localChannel, std::uint32_t peerChannel,
                               std::uint32_t settingsCounter) {
     constexpr const char* kRemoveFromFlow = "--remove-from-flow";
 
-    // Match the Windows Options+ removal SettingsPacket: keyboard linking is
-    // disabled, both peer rows carry the removal marker, and unused slots are
-    // retained as enabled empty rows. Every row includes both channel fields.
     auto rows = emptySettingsRows(localChannel, peerChannel);
     if (rows.empty() || localChannel == peerChannel)
         return {};
@@ -298,16 +261,6 @@ Bytes removalBodyWithIdentity(const ProtocolIdentity& identity, std::uint32_t lo
             row.hostName = kRemoveFromFlow;
     appendSettingsRows(&payload, rows);
     return makeFarsPacket("SettingsPacket", 1, payload);
-}
-
-Bytes makeSettingsBodyFromTemplateRows(const std::vector<SettingsRow>& templateRows, const std::string& localHostName,
-                                       std::uint32_t localChannel, std::uint32_t localKeyboardChannel,
-                                       const std::string& peerHostName, std::uint32_t peerChannel,
-                                       std::uint32_t peerKeyboardChannel, std::uint32_t settingsCounter,
-                                       bool peerEnabled, bool localEnabled) {
-    return settingsBodyWithIdentity(legacyProtocolIdentity(),
-                                    {localHostName, localChannel, localKeyboardChannel, peerHostName, peerChannel,
-                                     peerKeyboardChannel, settingsCounter, peerEnabled, localEnabled, templateRows});
 }
 
 Bytes settingsBodyWithIdentity(const ProtocolIdentity& identity, const SettingsPacket& settings) {
@@ -350,10 +303,6 @@ Bytes settingsTableBodyWithIdentity(const ProtocolIdentity& identity, const Deco
 core::Result<HostRemovalSettings> hostRemovalBodiesWithIdentity(
     const ProtocolIdentity& identity, const DecodedSettings& current, const std::string& localHost,
     std::uint32_t localChannel, const std::string& targetHost, std::uint32_t targetChannel) {
-    // Native Device::SetSettings 2.9.994631, 0x141400457..0x141400785:
-    // temporarily mark only changed-to-empty rows, broadcast the whole table,
-    // then persist empty names. The separate reset-shaped encoder is not this
-    // operation. REA ev_cd92af09056bb1844744ed364aabd9c15957ad57fd4ff1de97b6716140a3d675.
     const auto invalid = [] {
         return core::Error(core::ErrorCode::Protocol, "invalid/ambiguous selective host removal");
     };
@@ -387,27 +336,11 @@ core::Result<HostRemovalSettings> hostRemovalBodiesWithIdentity(
     return HostRemovalSettings{std::move(broadcast), std::move(localBody)};
 }
 
-std::uint32_t settingsCounterFromPayload(const Bytes& payload, std::uint32_t fallback) {
-    return settingsCounterWithIdentity(legacyProtocolIdentity(), payload).valueOr(fallback);
-}
-
 core::Result<std::uint32_t> settingsCounterWithIdentity(const ProtocolIdentity& identity, const Bytes& payload) {
     SettingsPayloadHeader header;
     if (!parseSettingsPayloadHeader(identity, payload, &header))
         return core::Error(core::ErrorCode::Protocol, "invalid Settings header");
     return header.settingsCounter;
-}
-
-std::optional<Bytes> parseSettingsKeyboardIdentity(const Bytes& payload) {
-    auto parsed = settingsWithIdentity(legacyProtocolIdentity(), payload);
-    if (!parsed)
-        return std::nullopt;
-    return parsed.value().keyboardIdentity;
-}
-
-std::vector<SettingsRow> parseSettingsRows(const Bytes& payload) {
-    auto parsed = settingsWithIdentity(legacyProtocolIdentity(), payload);
-    return parsed ? std::move(parsed.value().rows) : std::vector<SettingsRow>{};
 }
 
 core::Result<DecodedSettings> settingsWithIdentity(const ProtocolIdentity& identity, const Bytes& payload) {
@@ -461,10 +394,7 @@ SettingsReplyPlan analyzeSettingsReplyPlan(const std::vector<SettingsRow>& rows,
             sawRemoveFromFlowRow = true;
             continue;
         }
-        // Windows removal SettingsPackets can retain a blank, unset slot at a
-        // different channel than the normal local-link placeholder. It has no
-        // host semantics and must not make an otherwise all-removal packet look
-        // like an incomplete pairing update.
+
         if (isChannelZeroLocalSettingsRow(row, localHostName) || isPlaceholderLocalLinkRow(row, localChannel) ||
             isEmptySettingsSlot(row))
             continue;
@@ -505,17 +435,10 @@ SettingsReplyPlan analyzeSettingsReplyPlan(const std::vector<SettingsRow>& rows,
                 peerKeyboardChannelFromRows = row.keyboardChannel;
         }
     }
-    // Windows can leave either of the other Flow slots vacant. In particular,
-    // channels 0/1 may be occupied with an empty channel 2, not a placeholder at
-    // the local keyboard-link channel (1). Require exactly the two expected host
-    // rows plus a separate vacant slot before accepting this additional shape.
+
     const bool hasVacantThirdFlowSlot =
         rows.size() == 3 && localChannel == 0 && peerChannel > 0 && peerChannel < 3 && sawVacantFlowSlot;
-    // Observed .172 Settings also retains a third, already-paired Windows host.
-    // The Linux row's unknown keyboard channel is what our reply supplies; it
-    // must not deadlock negotiation solely because the spare slot is occupied.
-    // Require three distinct native slots/hosts and a settled third row. Do not
-    // accept missing, overlapping, removal or unknown-keyboard third rows here.
+
     const bool hasOccupiedThirdFlowSlot = rows.size() == 3 && localChannel == 0 && peerChannel > 0 && peerChannel < 3 &&
                                           sawOccupiedThirdFlowSlot &&
                                           std::ranges::none_of(rows, &SettingsRow::isCompact);
@@ -529,9 +452,6 @@ SettingsReplyPlan analyzeSettingsReplyPlan(const std::vector<SettingsRow>& rows,
 
     int localRowCount = 0;
     for (const auto& row : rows) {
-        // The old heuristic dropped an empty first/channel-zero row entirely.
-        // Preserve the occupied-channel 1/2 confirmation path now that decoding
-        // correctly retains that vacant slot (see reconciliation fixtures).
         if (isEmptySettingsSlot(row) && row.channel == 0 && localChannel != 0 && peerChannel != 0)
             continue;
         if (rowRequiresDefer(row, peerHostName)) {
@@ -560,4 +480,4 @@ SettingsReplyPlan analyzeSettingsReplyPlan(const std::vector<SettingsRow>& rows,
     return plan;
 }
 
-}  // namespace logi::flow::lib
+}

@@ -6,9 +6,6 @@
 
 namespace logi::flow::session {
 
-// Connection-scoped readiness, not persisted pairing or packet-send policy.
-// Keep refresh at the existing protocol transition points: in particular a
-// saved outbound Settings reply does not itself refresh control readiness.
 class SessionReadiness {
 public:
     enum class Mode {
@@ -38,13 +35,11 @@ public:
     }
     bool settingsFinalized() const { return _settings_finalized; }
 
-    // Inbound: our owner frame was sent. Outbound: peer owner was received.
     void noteOwnerHandshake() {
         if (!_removed)
             _owner_handshake = true;
     }
     void noteHeartbeatEchoed() {
-        // Inbound heartbeat echo is not an ownership confirmation.
         if (!_removed && _mode != Mode::Inbound)
             _owner_handshake = true;
     }
@@ -67,10 +62,6 @@ public:
     bool ready() const { return _ready; }
     static bool paired(const PeerState& peer) { return peer.valid && peer.confirmed; }
 
-    // Preserve the outbound runner's historical return-to-main-loop result.
-    // Fresh pairing can finish its owner handshake before confirmed persistence;
-    // this result must not be confused with control ready=1. A vacant-local-row
-    // reconciliation explicitly requires confirmed persistence even here.
     bool outboundHandoffCompleted(const PeerState& peer, bool unpairRequested) const {
         return _mode != Mode::Inbound && _owner_handshake && peer.valid &&
                (!_confirmed_handoff_required || peer.confirmed) && (_mode != Mode::OutboundSaved || peer.confirmed) &&
@@ -90,4 +81,4 @@ private:
     bool _removed = false;
 };
 
-}  // namespace logi::flow::session
+}

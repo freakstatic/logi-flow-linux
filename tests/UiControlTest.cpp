@@ -56,7 +56,6 @@ void statusContract() {
 }
 
 void controlClient() {
-    // Ephemeral loopback port: never connect to the live daemon.
     QTcpServer server;
     require(server.listen(QHostAddress::LocalHost, 0), "fake control server failed");
     ui::DaemonControlClient client;
@@ -92,7 +91,7 @@ void controlClient() {
     QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
         auto* socket = server.nextPendingConnection();
         QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket] {
-            socket->readAll();  // Closing with unread request bytes can reset/truncate TCP.
+            socket->readAll();
             socket->write(QByteArray(ui::DaemonControlClient::kMaxResponseBytes + 1, 'x'));
             socket->disconnectFromHost();
         });
@@ -118,13 +117,15 @@ int fakeDaemon() {
     const bool redirected = QFileInfo("/proc/self/fd/1").symLinkTarget() == QProcess::nullDevice() &&
                             QFileInfo("/proc/self/fd/2").symLinkTarget() == QProcess::nullDevice();
     QFile output;
-    output.open(1, QIODevice::WriteOnly);
-    output.write(QByteArray(3 * 1024 * 1024, 'x'));
-    output.close();
+    if (output.open(1, QIODevice::WriteOnly)) {
+        output.write(QByteArray(3 * 1024 * 1024, 'x'));
+        output.close();
+    }
     QFile errors;
-    errors.open(2, QIODevice::WriteOnly);
-    errors.write(QByteArray(3 * 1024 * 1024, 'y'));
-    errors.close();
+    if (errors.open(2, QIODevice::WriteOnly)) {
+        errors.write(QByteArray(3 * 1024 * 1024, 'y'));
+        errors.close();
+    }
     QFile marker(qEnvironmentVariable("LOGI_FLOW_FAKE_CHILD_RESULT"));
     if (!marker.open(QIODevice::WriteOnly))
         return 2;
@@ -154,7 +155,7 @@ void managedOutput() {
     require(!manager.ownsDaemon(), "completed child remains owned");
     qunsetenv("LOGI_FLOW_FAKE_CHILD_RESULT");
 }
-}  // namespace
+}
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);

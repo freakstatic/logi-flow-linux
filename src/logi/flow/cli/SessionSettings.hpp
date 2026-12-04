@@ -10,4 +10,4 @@ using session::planInboundSettings;
 using session::planOutboundSettings;
 using session::SettingsPeerContext;
 using session::SettingsReplyParameters;
-}  // namespace logi::flow::cli
+}

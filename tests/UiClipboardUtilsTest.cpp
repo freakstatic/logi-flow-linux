@@ -66,8 +66,7 @@ void testGnomeCopiedFilesClipboardData() {
     const QList<QUrl> urls{first, QUrl::fromLocalFile(QString::fromUtf8("/tmp/received/space # % café.png")),
                            QUrl::fromLocalFile(QStringLiteral("/tmp/received/line\nbreak.txt"))};
     const auto data = ui::gnomeCopiedFilesClipboardData(urls);
-    // Mirror Nautilus 42's g_strsplit(data, "\n", 0): empty trailing lines
-    // are not discarded and would become a failing extra GFile source.
+
     const auto lines = data.split('\n');
     require(lines.size() == urls.size() + 1 && lines[0] == "copy",
             "GNOME file clipboard contains an extra empty source URI");
@@ -94,8 +93,6 @@ void testTransferFailureAndCancellation() {
             "superseded current/pending update could overwrite local clipboard on next status poll");
     require(state.beginRemote("three"), "a newer remote update was incorrectly blocked");
 
-    // Refusal, timeout, empty response, overflow and ordinary transport errors
-    // all pass a failed response through the production completion controller.
     for (int failure = 0; failure < 5; ++failure) {
         const auto generation = state.generation();
         ui::ClipboardControlRequest request(true, generation);
@@ -188,8 +185,6 @@ void testFileWriteFailures() {
 }
 
 void testMaterializationAndApplication() {
-    // Only private synthetic files are written. The apply callback records URLs;
-    // no QGuiApplication, QClipboard, daemon, network, or desktop is involved.
     QTemporaryDir sandbox(QStringLiteral("/tmp/opencode/ui-clipboard-test-XXXXXX"));
     require(sandbox.isValid(), "private synthetic test directory could not be created");
     const QVector<ui::ReceivedClipboardFile> files{{"../same", "first"}, {"same", "second"}, {"empty", {}}};
@@ -247,8 +242,7 @@ void testMaterializationAndApplication() {
         require(!ui::clipboardUrlsReferenceDirectory({QUrl::fromLocalFile(directory->path() + "-other/file")},
                                                      directory->path()),
                 "directory sibling incorrectly pinned");
-        // Advertising a mixed selection must keep the old source alive while
-        // the clipboard itself moves to another file set.
+
         QList<QUrl> mixed{QUrl::fromLocalFile(sandbox.path() + "/other"), appliedUrls[0]};
         require(ui::clipboardUrlsReferenceDirectory(mixed, directory->path()),
                 "mixed upload invalidated received source");
@@ -260,7 +254,7 @@ void testMaterializationAndApplication() {
             "empty unsupported file list was acknowledged");
 }
 
-}  // namespace
+}
 
 int main() {
     try {

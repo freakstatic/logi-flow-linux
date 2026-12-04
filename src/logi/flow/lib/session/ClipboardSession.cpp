@@ -12,7 +12,7 @@ namespace logi::flow::session {
 namespace {
 
 namespace protocol = logi::flow::lib;
-constexpr auto kRequestTimeout = std::chrono::seconds(300);  // Native SyncOp timeout.
+constexpr auto kRequestTimeout = std::chrono::seconds(300);
 constexpr unsigned kMaxAttempts = 3;
 
 void trace(const ClipboardServices& services, const std::string& message) {
@@ -129,7 +129,7 @@ bool requestRemote(const ClipboardServices& services, const Bytes& keyId, const 
     return true;
 }
 
-}  // namespace
+}
 
 Bytes clipboardErrorFrame(const std::string& host, const std::string& clipboard, const std::string& request,
                           std::uint32_t code, const Bytes& keyId, const Bytes& key) {
@@ -306,8 +306,7 @@ bool handleClipboardPacket(const Bytes& keyId, const Bytes& key, const std::stri
                 std::ranges::find(state.remoteFiles, value.requestId, &ClipboardState::RemoteFileTransfer::requestId);
             if (file == state.remoteFiles.end())
                 break;
-            // Strict range policy: no overlapping, short, unsolicited or EOF chunks.
-            // We request min(remaining, 8 MiB), so the peer must return exactly that range.
+
             if (file->complete || value.filePath != file->descriptor.filePath ||
                 !sameDescriptor(value.descriptor, file->descriptor) || value.offset != file->requestedOffset ||
                 value.requestedCount != file->requestedCount || value.data.size() != file->requestedCount) {
@@ -412,4 +411,4 @@ std::optional<std::string> preferredClipboardFormat(const std::vector<std::strin
     return std::nullopt;
 }
 
-}  // namespace logi::flow::session
+}

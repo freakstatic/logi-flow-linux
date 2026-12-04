@@ -90,7 +90,7 @@ bool setHidppCurrentHost(int fd, std::uint8_t deviceIndex, std::uint8_t featureI
         *response = reply;
     if (diagnostic)
         *diagnostic = io.diagnostic();
-    // A successful departure can remove the HID endpoint before it replies.
+
     if (io.status == HidppIoStatus::NoReply)
         return true;
     if (io.status != HidppIoStatus::Reply)
@@ -100,4 +100,4 @@ bool setHidppCurrentHost(int fd, std::uint8_t deviceIndex, std::uint8_t featureI
     return reply.size() >= 4 && u8(reply[0]) == 0x11 && u8(reply[2]) == featureIndex && (u8(reply[3]) & 0xf0) == 0x10;
 }
 
-}  // namespace logi::flow::cli
+}

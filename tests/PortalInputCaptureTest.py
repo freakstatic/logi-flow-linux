@@ -1,9 +1,4 @@
 #!/usr/bin/python3
-"""Native UI helper against a PRIVATE portal and synthetic libeis server.
-
-No desktop portal, input devices, Flow daemon, clipboard or host switching.
-Optional runtime test dependencies: Python Gio, dbus-daemon, libei/libeis.
-"""
 import ctypes as C
 import ctypes.util
 import json
@@ -47,7 +42,7 @@ XML = """<node>
 
 
 class Eis:
-    # Stable libeis ABI reference: libinput.pages.freedesktop.org/libei/api/libeis_8h_source.html
+
     def __init__(self, missing=False):
         self.lib = C.CDLL(ctypes.util.find_library("eis"))
         pointer = C.c_void_p
@@ -176,7 +171,11 @@ class NativePortalTests(unittest.TestCase):
         self.pending_invocations = []
         self.configuration = 0
         self.barriers = {}
+        self.installed_barriers = []
         self.activation_side = 0
+        self.custom_zones = None
+        self.custom_activation = None
+        self.get_zones_delay_ms = 1
 
     def tearDown(self):
         for source in self.sources:
@@ -238,7 +237,7 @@ class NativePortalTests(unittest.TestCase):
                 if options["persist_mode"] == 2:
                     assert not os.path.exists(self.permission_path), "Consume one-use token before Start"
                 if self.mode == "v2-start-error":
-                    # Error details must never echo a real restore credential.
+
                     invocation.return_dbus_error("org.example.OfflineTest", options.get("restore_token", "none"))
                     return
                 results = {"capabilities": GLib.Variant("u", 3 if self.mode == "v2-keyboard" else 2),
@@ -251,32 +250,46 @@ class NativePortalTests(unittest.TestCase):
                 assert values[1]["capabilities"] == 2
                 results = {"session_handle": GLib.Variant("o", self.session), "capabilities": GLib.Variant("u", 2)}
             elif name == "GetZones":
-                zones = [(1200, 1920, 0, 0)] * (2 if self.mode == "multi-zone" else 1)
+                if self.custom_zones is not None:
+                    zones = self.custom_zones
+                else:
+                    zones = [(1200, 1920, 0, 0)] * (2 if self.mode == "multi-zone" else 1)
                 results = {"zones": GLib.Variant("a(uuii)", zones), "zone_set": GLib.Variant("u", 7)}
             else:
-                assert values[3] == 7 and len(values[2]) <= 2
-                expected = [(0, 0, 0, 1919), (1200, 0, 1200, 1919),
-                            (0, 0, 1199, 0), (0, 1920, 1199, 1920)]
-                if len(values[2]) == 1 and values[2][0]["barrier_id"] == 1:
-                    self.barrier = values[2][0]
-                    assert tuple(self.barrier["position"]) == expected[self.side]
-                    self.barriers = {self.side: 1}
-                else:
-                    assert self.mode.startswith("multi-")
-                    assert self.disabled or self.enable_count == 0, "Replace barriers only after Disable"
-                    barriers = {}
-                    configurations = set()
+                assert values[3] == 7
+                self.installed_barriers = list(values[2])
+                if self.custom_zones is not None:
+                    assert len(values[2]) >= 1
+                    seen_ids = set()
                     for barrier in values[2]:
                         identifier = barrier["barrier_id"]
-                        configuration, side = divmod(identifier - 1, 4)
-                        assert configuration > 0 and side not in barriers
-                        assert tuple(barrier["position"]) == expected[side]
-                        configurations.add(configuration)
-                        barriers[side] = identifier
-                    assert len(configurations) <= 1
-                    self.barriers = barriers
-                    self.configuration = next(iter(configurations), self.configuration + 1)
-                results = {"failed_barriers": GLib.Variant("au", [1] if self.mode == "reject" else [])}
+                        assert identifier > 0 and identifier not in seen_ids
+                        seen_ids.add(identifier)
+                    results = {"failed_barriers": GLib.Variant("au", [1] if self.mode == "reject" else [])}
+                else:
+                    assert len(values[2]) <= 2
+                    expected = [(0, 0, 0, 1919), (1200, 0, 1200, 1919),
+                                (0, 0, 1199, 0), (0, 1920, 1199, 1920)]
+                    if len(values[2]) == 1 and values[2][0]["barrier_id"] == 1:
+                        self.barrier = values[2][0]
+                        assert tuple(self.barrier["position"]) == expected[self.side]
+                        self.barriers = {self.side: 1}
+                    else:
+                        assert self.mode.startswith("multi-")
+                        assert self.disabled or self.enable_count == 0, "Replace barriers only after Disable"
+                        barriers = {}
+                        configurations = set()
+                        for barrier in values[2]:
+                            identifier = barrier["barrier_id"]
+                            configuration, side = divmod(identifier - 1, 4)
+                            assert configuration > 0 and side not in barriers
+                            assert tuple(barrier["position"]) == expected[side]
+                            configurations.add(configuration)
+                            barriers[side] = identifier
+                        assert len(configurations) <= 1
+                        self.barriers = barriers
+                        self.configuration = next(iter(configurations), self.configuration + 1)
+                    results = {"failed_barriers": GLib.Variant("au", [1] if self.mode == "reject" else [])}
                 if self.mode == "invalid-barrier-result": results["failed_barriers"] = GLib.Variant("s", "bad")
             invocation.return_value(GLib.Variant("(o)", (request,)))
             if name == "Start" and self.mode == "v2-cancel-start":
@@ -286,12 +299,14 @@ class NativePortalTests(unittest.TestCase):
                 if self.mode.startswith("multi-pause-configuration"):
                     self.schedule(lambda: (self.command("PAUSE"), False)[1], 5)
                 if self.mode in ("multi-barrier-hung", "multi-pause-configuration-hung"):
-                    return  # Replacement response never arrives; helper's cleanup deadline must win.
+                    return
             def respond():
                 bus.emit_signal(sender, request, REQUEST, "Response", GLib.Variant("(ua{sv})",
                     (1 if self.mode == "denied" or (self.mode == "v2-denied" and name == "Start") else 0, results)))
                 return False
             delay = 600 if name == "Start" and self.mode == "v2-delay-start" else 1
+            if name == "GetZones":
+                delay = self.get_zones_delay_ms
             if name == "SetPointerBarriers" and self.configuration and self.mode == "multi-pause-configuration":
                 delay = 80
             self.schedule(respond, delay)
@@ -320,7 +335,7 @@ class NativePortalTests(unittest.TestCase):
             self.schedule(lambda: (invocation.return_value(None), False)[1], 80)
         elif name == "Disable" and self.mode == "pause-enable" and not self.pause_disable_done:
             self.pause_disable_done = True
-            # A compositor activation races PAUSE's Disable and a late Enable reply.
+
             self.signal(sender, "Activated", {"activation_id": GLib.Variant("u", 17),
                 "barrier_id": GLib.Variant("u", 1),
                 "cursor_position": GLib.Variant("(dd)", (1200., 959.5))})
@@ -369,11 +384,15 @@ class NativePortalTests(unittest.TestCase):
                     else:
                         points = [(0., 959.5), (1200., 959.5), (599.5, 0.), (599.5, 1920.)]
                         activation = 16 + self.enable_count
-                        side = self.activation_side if self.mode.startswith("multi-") else self.side
-                        barrier = self.barriers.get(side, 1)
-                        if self.mode == "multi-stale": barrier = 1
+                        if self.custom_activation is not None:
+                            barrier, point = self.custom_activation(self.installed_barriers, self.enable_count)
+                        else:
+                            side = self.activation_side if self.mode.startswith("multi-") else self.side
+                            barrier = self.barriers.get(side, 1)
+                            if self.mode == "multi-stale": barrier = 1
+                            point = points[side]
                         options = {"activation_id": GLib.Variant("u", activation), "barrier_id": GLib.Variant("u", barrier),
-                                   "cursor_position": GLib.Variant("(dd)", points[side])}
+                                   "cursor_position": GLib.Variant("(dd)", point)}
                         if self.mode == "invalid-position": options["cursor_position"] = GLib.Variant("s", "bad")
                         self.signal(sender, "Activated", options)
                         self.eis.lib.eis_device_start_emulating(self.eis.device, activation)
@@ -405,7 +424,7 @@ class NativePortalTests(unittest.TestCase):
         return rows
 
     def test_success_each_side_and_complete_pointer_handshake(self):
-        # Each side uses a separate helper/session/server instance through subtests.
+
         for side in range(4):
             if side:
                 self.tearDown(); self.setUp()
@@ -581,7 +600,7 @@ class NativePortalTests(unittest.TestCase):
             if row["event"] not in ("edge", "guarded"): return
             events.append(row["event"])
             command = "RESUME_GUARD" if len(events) == 1 else "RESUME" if len(events) == 2 else "CANCEL"
-            # Let the receiver actually observe the empty paused-device set.
+
             self.schedule(lambda: (self.command(command), False)[1], 80)
         self.continuous_trial(handler, "device-recreated")
         self.assertEqual(events, ["edge", "guarded", "edge"])
@@ -646,7 +665,7 @@ class NativePortalTests(unittest.TestCase):
                     self.activation_side = 1
                     self.command("RESUME_GUARD")
                 elif len(events) == 2:
-                    self.command("CONFIG 8 2,3")  # Previous cycle already released/disabled.
+                    self.command("CONFIG 8 2,3")
                 else:
                     self.command("CANCEL")
             elif event == "guarded":
@@ -881,6 +900,66 @@ class NativePortalTests(unittest.TestCase):
         self.assertEqual(self.start_count, 0)
         self.assertTrue(os.path.islink(self.permission_path))
         with open(unrelated) as source: self.assertEqual(source.read(), "leave this alone")
+
+    def test_multi_monitor_four_zones_horizontal_and_top(self):
+
+        self.custom_zones = [
+            (1200, 1920, 0, 541),
+            (1440, 2560, 1200, 0),
+            (3440, 1440, 2640, 541),
+            (1440, 2560, 6080, 0),
+        ]
+
+        self.custom_activation = lambda barriers, _: (barriers[0]["barrier_id"], (7520., 1279.5))
+        rows = self.trial(side=1)
+        self.assertEqual([tuple(b["position"]) for b in self.installed_barriers], [(7520, 0, 7520, 2559)])
+        edges = [r for r in rows if r["event"] == "edge"]
+        self.assertEqual(edges, [{"event": "edge", "side": 1, "position": .5}], rows)
+        self.assertTrue(self.process.get_successful())
+
+
+        self.tearDown(); self.setUp()
+        self.custom_zones = [
+            (1200, 1920, 0, 541),
+            (1440, 2560, 1200, 0),
+            (3440, 1440, 2640, 541),
+            (1440, 2560, 6080, 0),
+        ]
+        self.custom_activation = lambda barriers, _: (barriers[2]["barrier_id"], (2640. + 3439. / 2., 541.))
+        events = []
+        def handler(row):
+            if row["event"] == "ready":
+                self.command("CONFIG 3 2")
+            elif row["event"] == "configured":
+                self.assertEqual(len(self.installed_barriers), 4)
+                self.assertEqual(
+                    [tuple(b["position"]) for b in self.installed_barriers],
+                    [(0, 541, 1199, 541), (1200, 0, 2639, 0), (2640, 541, 6079, 541), (6080, 0, 7519, 0)],
+                )
+                self.assertGreaterEqual(self.installed_barriers[2]["barrier_id"], 0x80000000)
+                self.command("RESUME_GUARD")
+            elif row["event"] == "guarded":
+                release = [args for name, args in self.calls if name == "Release"][-1]
+                self.assertEqual(tuple(release[1]["cursor_position"]), (2640. + 3439. / 2., 573.))
+                events.append(("guarded", row["configuration"], row["barrierId"]))
+                self.command("RESUME")
+            elif row["event"] == "edge":
+                events.append(("edge", row["side"], row["position"], row["configuration"], row["barrierId"]))
+                self.command("CANCEL")
+        rows = self.continuous_trial(handler, "multi-barriers", prepare=True)
+        self.assertEqual(events, [("guarded", "3", 15), ("edge", 2, .5, "3", 15)], rows)
+
+    def test_get_zones_after_eis_ready_still_installs_barriers(self):
+
+
+        self.get_zones_delay_ms = 150
+        ready = []
+        def handler(row):
+            if row["event"] == "ready":
+                ready.append(True)
+                self.command("CANCEL")
+        rows = self.continuous_trial(handler, prepare=True)
+        self.assertEqual(ready, [True], rows)
 
 
 if __name__ == "__main__": unittest.main(verbosity=2)

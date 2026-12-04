@@ -1,6 +1,3 @@
-# This target deliberately lives outside src/logi/flow/lib and uses only the
-# protocol target's public include/link interface. It is a build-tree consumer
-# smoke test; tests/package-consumer separately validates the installed package.
 add_executable(flow-protocol-consumer-smoke
     main.cpp
 )
@@ -17,8 +14,6 @@ target_compile_options(flow-session-peer-example PRIVATE -Wall -Wextra -Werror -
 logi_flow_configure_target(flow-session-peer-example NO_DEFAULT_WARNINGS)
 add_test(NAME flow-session-peer-example COMMAND flow-session-peer-example)
 
-# Compile each domain independently, without an earlier umbrella include hiding
-# missing declarations or accidental dependencies. The installed consumer repeats it.
 add_executable(flow-protocol-domain-tests domain/Main.cpp domain/Settings.cpp domain/Discovery.cpp
     domain/Device.cpp domain/Identity.cpp domain/LegacyContext.cpp)
 target_link_libraries(flow-protocol-domain-tests PRIVATE LogiFlow::Protocol)

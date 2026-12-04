@@ -22,11 +22,6 @@ void require(bool value, const char* message) {
         throw std::runtime_error(message);
 }
 
-// Independent bounded native-schema model, not the production serializers or
-// thekogans. Evidence: developer-notes/clipboard-protocol-audit.md: native clipboard codecs
-// 0x14142b520/8d0, 0x141422680/b70, 0x14142cc70/d060, 0x141429a30/dd0,
-// Directory::Entry 0x1421e8d40/ea3e0, Buffer 0x1421d1200/1750,
-// Exception 0x1421cc5e0. These generated fixtures contain no captured content.
 void integer(Bytes& out, std::uint64_t value, unsigned width) {
     for (unsigned i = width; i > 0; --i)
         out += char(value >> (8 * (i - 1)));
@@ -114,8 +109,8 @@ Bytes entry(std::uint64_t fullSize, unsigned fs = 0, unsigned type = 1) {
     out += char(type);
     string(out, "item.bin");
     integer(out, fs == 0 ? 0x20 : 0100644, 4);
-    integer(out, std::uint64_t(-100), 8);  // creation/status, signed Unix seconds
-    integer(out, 200, 8);                  // access BEFORE modification
+    integer(out, std::uint64_t(-100), 8);
+    integer(out, 200, 8);
     integer(out, 300, 8);
     size(out, fullSize);
     return fars("Directory::Entry", out);
@@ -139,8 +134,6 @@ Bytes range(std::uint64_t fullSize, std::uint64_t offset, std::uint32_t count) {
     return out;
 }
 
-// Literal zlib stored block + independently computed Adler32. No production
-// compressor is used to generate incoming fixtures, including binary/empty data.
 Bytes zlibStored(const Bytes& raw) {
     require(raw.size() <= 65535, "test zlib block too large");
     Bytes out("\x78\x01\x01", 3);
@@ -323,7 +316,7 @@ void testCompressionAndBuffer() {
     const auto compressed = zlibStored(binary);
     auto smallWindow = compressed;
     smallWindow[0] = '\x08';
-    smallWindow[1] = '\x1d';  // valid 256-byte-window zlib header
+    smallWindow[1] = '\x1d';
     require(flow::inflateClipboardPayloadChecked(smallWindow, binary.size()) == binary,
             "valid non-0x78 zlib header rejected");
     require(flow::inflateClipboardPayloadChecked(compressed, binary.size()) == binary, "literal zlib rejected");
@@ -583,7 +576,7 @@ void testOutboundGlobalDataFragmentation() {
                 .empty(),
             "excessive fragment count accepted");
 }
-}  // namespace
+}
 
 int main() {
     try {

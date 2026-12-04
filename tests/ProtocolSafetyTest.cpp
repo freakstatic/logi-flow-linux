@@ -1,5 +1,6 @@
 #include "logi/flow/lib/FlowProtocol.hpp"
 #include "logi/flow/lib/PlaintextPacket.hpp"
+#include "logi/flow/lib/ProtocolContext.hpp"
 
 #include <cstdlib>
 #include <iostream>
@@ -10,7 +11,7 @@
 namespace {
 bool guardAllocation = false;
 bool oversizedAllocation = false;
-}  // namespace
+}
 
 void* operator new(std::size_t size) {
     if (guardAllocation && size > 1024 * 1024) {
@@ -43,10 +44,10 @@ void testBoundedPeerStrings() {
     guardAllocation = false;
     require(!fars && !oversizedAllocation, "tiny FARS allocated the declared class length");
     const auto identity = flow::hexToBytes("0012345601020304");
-    flow::setConfiguredDeviceIdentity(identity);
+    const auto codec = flow::ProtocolContext::create({identity, {}}).value();
     const auto connect = identity + std::string(4, '\0') + hugeLength;
     guardAllocation = true;
-    const auto peer = flow::parseDeviceConnectPayload(connect);
+    const auto peer = codec.deviceConnect(connect);
     guardAllocation = false;
     require(!peer && !oversizedAllocation, "tiny DeviceConnect allocated the declared hostname length");
 }
@@ -113,21 +114,30 @@ void testHostnameSizeBoundaries() {
 
 void testConfiguredKeyboardIdentity() {
     const auto identity = flow::hexToBytes("0012345601020304");
-    flow::setConfiguredKeyboardIdentity(identity);
-    auto packet = flow::parseFarsPacketResult(flow::makeSettingsBody("linux", 0, "windows", 1, 1, true, true, 0, 2));
-    require(packet && flow::parseSettingsKeyboardIdentity(packet.value().payload) == identity,
+    const flow::SettingsPacket settings{.localHostName = "linux",
+                                        .localChannel = 0,
+                                        .localKeyboardChannel = 0,
+                                        .peerHostName = "windows",
+                                        .peerChannel = 1,
+                                        .peerKeyboardChannel = 2,
+                                        .counter = 1,
+                                        .peerEnabled = true,
+                                        .localEnabled = true};
+    auto codec = flow::ProtocolContext::create({flow::defaultDeviceIdentity(), identity}).value();
+    auto packet = flow::parseFarsPacketResult(codec.settingsBody(settings).value());
+    require(packet && codec.settings(packet.value().payload).value().keyboardIdentity == identity,
             "Settings retained a captured keyboard identity");
-    require(!flow::parseSettingsKeyboardIdentity(packet.value().payload.substr(0, 40)),
+    require(!codec.settings(packet.value().payload.substr(0, 40)),
             "truncated Settings supplied a trusted keyboard identity");
-    flow::setConfiguredKeyboardIdentity({});
-    packet = flow::parseFarsPacketResult(flow::makeSettingsBody("linux", 0, "windows", 1, 1, true, true, 0, 2));
-    require(packet && !flow::parseSettingsKeyboardIdentity(packet.value().payload),
+    require(codec.setKeyboardIdentity({}).value(), "clearing keyboard identity failed");
+    packet = flow::parseFarsPacketResult(codec.settingsBody(settings).value());
+    require(packet && !codec.settings(packet.value().payload).value().keyboardIdentity,
             "unknown keyboard identity guessed captured metadata");
     int width = 0;
     const auto layoutLength = flow::readEncodedSizeT(packet.value().payload, 16, &width);
     require(packet.value().payload[16 + width + layoutLength + 5] == 0, "unknown keyboard identity enabled linking");
 }
-}  // namespace
+}
 
 int main() {
     try {

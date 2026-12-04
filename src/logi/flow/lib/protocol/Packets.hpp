@@ -28,4 +28,4 @@ struct SetOwnerPayload {
 [[nodiscard]] bool parseFarsPacket(const Bytes& body, std::string* klass, Bytes* payload);
 [[nodiscard]] core::Result<FarsPacket> parseFarsPacketResult(const Bytes& body);
 
-}  // namespace logi::flow::lib
+}

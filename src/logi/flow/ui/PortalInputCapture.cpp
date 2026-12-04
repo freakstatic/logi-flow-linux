@@ -14,6 +14,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLibrary>
@@ -81,7 +82,7 @@ const QDBusArgument& operator>>(const QDBusArgument& a, CapturePoint& p) {
     a.endStructure();
     return a;
 }
-}  // namespace logi::flow::ui
+}
 
 Q_DECLARE_METATYPE(logi::flow::ui::CaptureZone)
 Q_DECLARE_METATYPE(logi::flow::ui::CaptureZones)
@@ -99,15 +100,11 @@ const QString sessionInterface = QStringLiteral("org.freedesktop.portal.Session"
 
 void output(QJsonObject row) {
     const QByteArray line = QJsonDocument(row).toJson(QJsonDocument::Compact) + '\n';
-    // A stalled parent must not block this helper's capture-release timers.
+
     if (line.size() > 4096 || ::write(STDOUT_FILENO, line.constData(), line.size()) != line.size())
-        ::_exit(1);  // OS teardown disconnects the dedicated portal sender.
+        ::_exit(1);
 }
 
-// Restore tokens are opaque, single-use permission credentials. Never send them
-// through helper stdout, arguments, environment or diagnostics. A dedicated lock
-// serializes consumption/rotation, and an atomic owner-only file scopes them to
-// this application's XDG config profile, independently of Flow pairing state.
 class PortalPermissionStore {
 public:
     bool take(QString* token) {
@@ -120,7 +117,7 @@ public:
             return false;
         _path = directory + QStringLiteral("/restore.json");
         _lock = std::make_unique<QLockFile>(directory + QStringLiteral("/restore.lock"));
-        _lock->setStaleLockTime(0);  // A user may legitimately spend >30 seconds in the consent dialog.
+        _lock->setStaleLockTime(0);
         if (!_lock->tryLock(0))
             return false;
         QFile file(_path);
@@ -134,8 +131,7 @@ public:
         const auto value = row.value("restore_token");
         if (row.value("version").toInt() == 1 && value.isString() && valid(value.toString()))
             *token = value.toString();
-        // Remove BEFORE Start: a crash, denial or failed request must not replay
-        // a consumed token. Invalid stored data instead permits normal consent.
+
         return QFile::remove(_path);
     }
     bool replace(const QString& token) {
@@ -159,9 +155,6 @@ private:
     std::unique_ptr<QLockFile> _lock;
 };
 
-// Minimal stable receiver ABI, resolved from the optional runtime libei.so.1.
-// No sender/injection symbols or direct Wayland/X11 APIs are used. Signatures
-// and enum values: https://libinput.pages.freedesktop.org/libei/api/libei_8h_source.html
 class EiReceiver {
 public:
     static constexpr int kEventDisconnect = 2;
@@ -211,7 +204,7 @@ public:
             return false;
         }
         _name(_context, "Logi Flow pointer edge");
-        return _setup(_context, fd) == 0;  // libei now owns fd, even on failure.
+        return _setup(_context, fd) == 0;
     }
     [[nodiscard]] int fd() const { return (_context && _get_fd) ? _get_fd(_context) : -1; }
     bool pump(bool* captureStarted) {
@@ -226,7 +219,7 @@ public:
                 valid = false;
             } else if (kind == kEventSeatAdded) {
                 void* seat = _seat(event);
-                // Mutter requires all three pointer capabilities together.
+
                 valid = _seat_has(seat, kCapPointer) && _seat_has(seat, kCapScroll) && _seat_has(seat, kCapButton);
                 if (valid)
                     _bind(seat, kCapPointer, kCapScroll, kCapButton, static_cast<void*>(nullptr));
@@ -239,7 +232,7 @@ public:
             } else if (kind == kEventDeviceStartEmulating) {
                 *captureStarted = true;
             }
-            _release_event(event);  // Also acknowledges EI_EVENT_SYNC.
+            _release_event(event);
             if (!valid)
                 return false;
         }
@@ -267,7 +260,7 @@ private:
     void (*_bind)(void*, ...) = nullptr;
 };
 
-}  // namespace
+}
 
 class InputCaptureHelper final : public QObject {
     Q_OBJECT
@@ -337,7 +330,7 @@ public:
                     _configuration = configuration;
                     _sides = sides;
                     _reconfiguring = true;
-                    _capture_limit.start();  // Bound barrier replacement after Disable.
+                    _capture_limit.start();
                     installBarriers();
                 } else if (_continuous && _paused && !_cycle_cleanup && !_reconfiguring &&
                            (command == "RESUME" || command == "RESUME_GUARD")) {
@@ -384,7 +377,7 @@ public:
         auto* watcher = new QDBusServiceWatcher(service, *_bus, QDBusServiceWatcher::WatchForUnregistration, this);
         connect(watcher, &QDBusServiceWatcher::serviceUnregistered, this,
                 [this] { finish(false, tr("Desktop portal disappeared; disarmed")); });
-        _deadline.start(120000);  // Includes user consent. UI can cancel at any point.
+        _deadline.start(120000);
         call(QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("GetAll"), {capture},
              [this](const QDBusMessage& reply) {
                  const auto properties = qdbus_cast<QVariantMap>(reply.arguments().value(0));
@@ -430,7 +423,6 @@ private slots:
             return;
         const auto method = _requests.take(message.path());
         if (method.isEmpty()) {
-            // Handle a Response that precedes a nonstandard returned handle.
             if (_early.size() < 8)
                 _early.insert(message.path(), message);
             return;
@@ -485,25 +477,31 @@ private slots:
                  });
         } else if (method == "GetZones") {
             const auto zones = qdbus_cast<CaptureZones>(results.value("zones"));
-            if (zones.size() != 1 || zones[0].width > uint(std::numeric_limits<int>::max()) ||
-                zones[0].height > uint(std::numeric_limits<int>::max())) {
-                stop(tr("Portal edges currently require exactly one screen zone"));
+            QVector<QRect> parsedZones;
+            parsedZones.reserve(zones.size());
+            for (const auto& zone : zones) {
+                if (zone.width < 2 || zone.height < 2 || zone.width > uint(std::numeric_limits<int>::max()) ||
+                    zone.height > uint(std::numeric_limits<int>::max())) {
+                    stop(tr("Invalid portal screen geometry"));
+                    return;
+                }
+
+                if (qint64(zone.x) + zone.width > std::numeric_limits<int>::max() ||
+                    qint64(zone.y) + zone.height > std::numeric_limits<int>::max()) {
+                    stop(tr("Portal zone coordinates exceed supported bounds"));
+                    return;
+                }
+                parsedZones.append(QRect(zone.x, zone.y, int(zone.width), int(zone.height)));
+            }
+            if (!validPortalZones(parsedZones) || results.value("zone_set").userType() != QMetaType::UInt ||
+                portalBarriers(parsedZones, _side).isEmpty()) {
+                stop(tr("Invalid or overlapping portal screen geometry"));
                 return;
             }
-            const auto& zone = zones[0];
-            // Check inclusive QRect construction for overflow before constructing.
-            if (qint64(zone.x) + zone.width > std::numeric_limits<int>::max() ||
-                qint64(zone.y) + zone.height > std::numeric_limits<int>::max()) {
-                stop(tr("Portal zone coordinates exceed supported bounds"));
-                return;
-            }
-            _zone = QRect(zone.x, zone.y, int(zone.width), int(zone.height));
-            if (!portalBarrier(_zone, _side) || results.value("zone_set").userType() != QMetaType::UInt) {
-                stop(tr("Invalid portal screen geometry"));
-                return;
-            }
+            _zones = std::move(parsedZones);
             _zone_set = results.value("zone_set").toUInt();
             _have_zone = true;
+            maybeInstallInitialBarriers();
         } else if (method == "SetPointerBarriers") {
             const auto failed = results.value("failed_barriers");
             const bool arrayValid = failed.userType() == qMetaTypeId<QList<uint>>() ||
@@ -524,7 +522,7 @@ private slots:
             } else if (_prepare_only) {
                 _paused = true;
                 _deadline.stop();
-                output({{"event", "ready"}});  // Consent/EIS ready, but capture/barriers are NOT enabled.
+                output({{"event", "ready"}});
             } else
                 enable();
         }
@@ -534,14 +532,11 @@ private slots:
         if (session.path() != _session)
             return;
         if (_hold_requested && !_stopping) {
-            // Activation can race an in-flight Enable and our Disable. Disable
-            // implicitly releases capture; its bounded completion is the only
-            // acknowledgment sent to the UI. Never report an edge/guard here.
             if (options.value("activation_id").userType() == QMetaType::UInt)
                 _last_released = options.value("activation_id").toUInt();
             return;
         }
-        // A second activation during cleanup must never produce a host switch.
+
         if (_stopping || _cycle_cleanup || _paused) {
             finish(false, tr("Unexpected reactivation during cleanup/pause"));
             return;
@@ -560,27 +555,23 @@ private slots:
             return;
         }
         const auto barrierId = options.value("barrier_id").toUInt();
-        if (_configuration) {
-            const auto decodedSide = edgeSideFromPortalBarrier(_configuration, barrierId);
-            if (!decodedSide || !_sides.contains(toInt(*decodedSide))) {
-                stop(tr("Stale or unknown portal barrier; disarmed"));
-                return;
-            }
-            _side = toInt(*decodedSide);
-        } else if (barrierId != 1) {
-            stop(tr("Unknown portal barrier; disarmed"));
+        const auto installed = _installed_barriers.constFind(barrierId);
+        if (installed == _installed_barriers.cend() || !_sides.contains(installed->side)) {
+            stop(_configuration ? tr("Stale or unknown portal barrier; disarmed")
+                                : tr("Unknown portal barrier; disarmed"));
             return;
         }
+        _side = installed->side;
+        _active_zone = installed->zone;
         _activation = id;
-        // Activation can race the Enable reply; the compositor signal itself
-        // proves this session became armed. Do not lose that verified event.
+
         if (!_armed) {
             _armed = true;
             cycleOutput({{"event", "armed"}});
         }
         if (_continuous)
             _deadline.stop();
-        _candidate = portalEdgePosition(_zone, _side, QPointF(point.x, point.y));
+        _candidate = portalEdgePosition(_active_zone, _side, QPointF(point.x, point.y));
         if (!_candidate) {
             stop(tr("Non-finite portal edge position; disarmed"));
             return;
@@ -602,8 +593,7 @@ private slots:
     void deactivated(const QDBusObjectPath& session, const QVariantMap& options) {
         if (session.path() != _session || _stopping)
             return;
-        // Release may race its matching Deactivated notification. Only that
-        // exact activation is expected; unrelated deactivation stays fail-closed.
+
         if (_continuous && options.value("activation_id").userType() == QMetaType::UInt) {
             const auto id = options.value("activation_id").toUInt();
             if ((_cycle_cleanup && _activation && id == *_activation) || (_last_released && id == *_last_released))
@@ -628,9 +618,7 @@ private:
         const auto generation = ++_cycle_generation;
         _paused = false;
         _enable_requested = true;
-        // Some compositors withdraw and recreate receiver devices on Disable /
-        // Enable. Delivery can race the D-Bus replies. Allow a bounded churn
-        // window even if the old device is still cached when Enable is sent.
+
         if (_continuous)
             _pointer_resume_limit.start();
         call(capture, QStringLiteral("Enable"), sessionArgs(), [this, generation](const QDBusMessage&) {
@@ -661,8 +649,6 @@ private:
     }
     void pauseCapture() {
         if (_reconfiguring) {
-            // Keep the barrier replacement's cleanup deadline alive. A new
-            // ownership hold is acknowledged only after replacement completes.
             _hold_requested = _pause_after_configuration = true;
             ++_cycle_generation;
             return;
@@ -673,37 +659,35 @@ private:
             return;
         }
         _hold_requested = true;
-        ++_cycle_generation;  // Reject late Enable callbacks.
+        ++_cycle_generation;
         _candidate.reset();
         _pointer_resume_limit.stop();
         if (_cycle_cleanup)
-            return;  // Existing Release/Disable completes as PAUSE.
+            return;
         if (_paused) {
             completePause();
             return;
         }
         _cycle_cleanup = true;
-        _capture_limit.start();  // Even an idle Disable must finish within 350 ms.
+        _capture_limit.start();
         call(capture, QStringLiteral("Disable"), sessionArgs(), [this](const QDBusMessage&) { completePause(); });
     }
     void releaseCycle(const CapturePoint& point) {
         _cycle_cleanup = true;
         QVariantMap options{{"activation_id", *_activation}};
         if (_guard_return) {
-            // A compositor suggestion, never treated as proof of cursor motion.
-            // The next switch still requires a new compositor activation.
-            const double marginX = std::min(32, _zone.width() / 2);
-            const double marginY = std::min(32, _zone.height() / 2);
-            CapturePoint inside{std::clamp(point.x, double(_zone.left()), double(_zone.right())),
-                                std::clamp(point.y, double(_zone.top()), double(_zone.bottom()))};
+            const double marginX = std::min(32, _active_zone.width() / 2);
+            const double marginY = std::min(32, _active_zone.height() / 2);
+            CapturePoint inside{std::clamp(point.x, double(_active_zone.left()), double(_active_zone.right())),
+                                std::clamp(point.y, double(_active_zone.top()), double(_active_zone.bottom()))};
             if (_side == 0)
-                inside.x = _zone.left() + marginX;
+                inside.x = _active_zone.left() + marginX;
             if (_side == 1)
-                inside.x = _zone.right() - marginX;
+                inside.x = _active_zone.right() - marginX;
             if (_side == 2)
-                inside.y = _zone.top() + marginY;
+                inside.y = _active_zone.top() + marginY;
             if (_side == 3)
-                inside.y = _zone.bottom() - marginY;
+                inside.y = _active_zone.bottom() - marginY;
             options.insert("cursor_position", QVariant::fromValue(inside));
         }
         call(capture, QStringLiteral("Release"), {QVariant::fromValue(QDBusObjectPath(_session)), options},
@@ -744,16 +728,31 @@ private:
     }
     void installBarriers() {
         CaptureMaps barriers;
+        QHash<uint, InstalledBarrier> installed;
         for (const auto side : _sides) {
             const auto edgeSide = toEdgeSide(side);
-            const auto barrier = portalBarrier(_zone, side);
-            if (!edgeSide || !barrier) {
+            const auto zoneBarriers = portalBarriers(_zones, side);
+            if (!edgeSide || zoneBarriers.isEmpty()) {
                 stop(tr("Invalid portal barrier"));
                 return;
             }
-            const auto id = portalBarrierId(_configuration, *edgeSide);
-            barriers.append(QVariantMap{{"barrier_id", id}, {"position", QVariant::fromValue(*barrier)}});
+            for (qsizetype i = 0; i < zoneBarriers.size(); ++i) {
+                uint id = 0;
+                if (i == 0) {
+                    id = portalBarrierId(_configuration, *edgeSide);
+                } else {
+                    if (_next_extra_barrier_id == std::numeric_limits<uint>::max()) {
+                        stop(tr("Portal barrier IDs exhausted; disarmed"));
+                        return;
+                    }
+                    id = _next_extra_barrier_id++;
+                }
+                installed.insert(id, {side, zoneBarriers[i].zone});
+                barriers.append(
+                    QVariantMap{{"barrier_id", id}, {"position", QVariant::fromValue(zoneBarriers[i].barrier)}});
+            }
         }
+        _installed_barriers = std::move(installed);
         request(QStringLiteral("SetPointerBarriers"), {QVariant::fromValue(QDBusObjectPath(_session)), QVariantMap(),
                                                        QVariant::fromValue(barriers), _zone_set});
     }
@@ -776,8 +775,6 @@ private:
                         if (cleanup) {
                             _cleanup_ok = false;
                         } else {
-                            // Backend error strings can echo request options, including
-                            // restore credentials. Keep diagnostics payload-free.
                             stop(tr("Portal request failed; disarmed"));
                             return;
                         }
@@ -834,7 +831,10 @@ private:
             _pointer_missing = false;
             status(tr("EIS pointer available again after Enable"));
         }
-        if (!_setup && _have_zone && _receiver->ready()) {
+        maybeInstallInitialBarriers();
+    }
+    void maybeInstallInitialBarriers() {
+        if (!_setup && _have_zone && _receiver && _receiver->ready()) {
             _setup = true;
             status(_prepare_only ? tr("Pointer permission and EIS ready; capture remains disabled")
                                  : tr("Pointer permission and EIS ready; arming one compositor edge"));
@@ -850,7 +850,7 @@ private:
         _pointer_resume_limit.stop();
         _eis_timer.stop();
         status(reason);
-        // Bounded cleanup also handles consent cancellation racing CreateSession.
+
         _capture_limit.start();
         for (auto it = _requests.cbegin(); it != _requests.cend(); ++it)
             call(requestInterface, QStringLiteral("Close"), {}, [](const QDBusMessage&) {}, it.key(), true);
@@ -889,8 +889,7 @@ private:
         _heartbeat.stop();
         _pointer_resume_limit.stop();
         _eis_notifier.reset();
-        // Server-side Session.Close may already have closed EIS; no input data
-        // is forwarded or injected while disposing the receiver.
+
         _receiver.reset();
         _bus.reset();
         if (!_bus_name.isEmpty())
@@ -920,7 +919,14 @@ private:
     bool _pointer_missing = false;
     QMap<QString, QString> _requests;
     QMap<QString, QDBusMessage> _early;
-    QRect _zone;
+    struct InstalledBarrier {
+        int side = -1;
+        QRect zone;
+    };
+    QVector<QRect> _zones;
+    QRect _active_zone;
+    QHash<uint, InstalledBarrier> _installed_barriers;
+    uint _next_extra_barrier_id = kPortalExtraBarrierBase;
     uint _zone_set = 0;
     std::optional<uint> _activation;
     std::optional<uint> _last_released;
@@ -937,6 +943,6 @@ int runPortalEdgeHelper(int side, bool continuous, bool guardReturn, bool rememb
     return QCoreApplication::exec();
 }
 
-}  // namespace logi::flow::ui
+}
 
 #include "PortalInputCapture.moc"

@@ -25,7 +25,7 @@ const QString& localHostDisplayName() {
     return cached;
 }
 
-}  // namespace
+}
 
 std::optional<int> MainWindow::resolvedPeerPlacementSide() const {
     if (_status_model.status().multiPeer())
@@ -46,26 +46,33 @@ void MainWindow::syncPeerPlacements() {
         else
             ++it;
     QSettings settings;
-    // Free both old edges before applying a shared swap; assigning one at a
-    // time could otherwise reject both because their destinations are occupied.
+
     if (!_handoff) {
         for (const auto& peer : status.peers) {
-            if (peer.horizontalSide && _peer_placements.side(peer.id) != peer.horizontalSide)
+            if (peer.horizontalSide && _peer_placements.side(peer.id) != peer.horizontalSide) {
                 _peer_placements.assign(peer.id, {});
+                const auto occupant = _peer_placements.peerAt(*peer.horizontalSide);
+                if (!occupant.isEmpty() && occupant != peer.id) {
+                    const auto* other = status.findPeer(occupant);
+                    if (!other || !other->horizontalSide)
+                        _peer_placements.assign(occupant, {});
+                }
+            }
+        }
+        for (const auto& peer : status.peers) {
+            if (peer.horizontalSide) {
+                _loaded_peer_placements.insert(peer.id);
+                _peer_placements.assign(peer.id, peer.horizontalSide);
+            }
         }
     }
     for (const auto& peer : status.peers) {
-        if (peer.horizontalSide && !_handoff) {
-            _loaded_peer_placements.insert(peer.id);
-            _peer_placements.assign(peer.id, peer.horizontalSide);
-            continue;
-        }
-        if (_loaded_peer_placements.contains(peer.id))
+        if ((peer.horizontalSide && !_handoff) || _loaded_peer_placements.contains(peer.id))
             continue;
         _loaded_peer_placements.insert(peer.id);
         const auto key = "flow/peerPlacements/" + QString::fromLatin1(peer.id.toUtf8().toHex());
         auto side = parsePeerPlacement(settings.value(key, "auto").toString());
-        // Never apply the old global preference to two different identities.
+
         if (!settings.contains(key) && status.peers.size() == 1) {
             side = resolvePeerPlacement(_user_peer_placement_side, std::nullopt, _status_model.inferredPeerSide());
             if (!_edge_test_only && side)
@@ -93,10 +100,6 @@ bool MainWindow::applyPeerPlacementFor(const QString& peerId, std::optional<int>
         return false;
     }
     if (persist && !_edge_test_only && peer->horizontalSide) {
-        if (_status_model.status().peers.size() > 1) {
-            _placement_label->setText(tr("Change this shared two-peer layout in Logitech Options+."));
-            return false;
-        }
         if (!side || (*side != 0 && *side != 1)) {
             _placement_label->setText(tr("This shared horizontal layout supports Left and Right."));
             return false;
@@ -105,6 +108,10 @@ bool MainWindow::applyPeerPlacementFor(const QString& peerId, std::optional<int>
                                .arg(peerId, peer->connection, *side == 0 ? "left" : "right"));
         return true;
     }
+    const bool allReadyTwoPeerHorizontal =
+        persist && !_edge_test_only && !peer->horizontalSide && side && (*side == 0 || *side == 1) &&
+        _status_model.status().peers.size() == 2 &&
+        std::ranges::all_of(_status_model.status().peers, [](const auto& p) { return p.switchable(); });
     const auto generation = _peer_placements.generation();
     if (!_peer_placements.assign(peerId, side)) {
         _peer_placement_notice =
@@ -116,11 +123,13 @@ bool MainWindow::applyPeerPlacementFor(const QString& peerId, std::optional<int>
     if (persist && !_edge_test_only)
         QSettings().setValue("flow/peerPlacements/" + QString::fromLatin1(peerId.toUtf8().toHex()),
                              serializePeerPlacement(side));
+    if (allReadyTwoPeerHorizontal)
+        sendControlCommand(QString("peer-place peer-id=%1 connection=%2 side=%3\n")
+                               .arg(peerId, peer->connection, *side == 0 ? "left" : "right"));
     if (generation != _peer_placements.generation()) {
         _edge_auto.returnGuard = true;
         _auto_resume_timer.start();
-        // No new helper or consent. A bounded Disable + barrier replacement is
-        // completed in the existing pointer-only session before guarded resume.
+
         if (_portal_detector->isActive())
             _portal_detector->configureSides(_peer_placements.sides(), _peer_placements.generation());
     }
@@ -189,8 +198,7 @@ void MainWindow::updateMultiPeerCards() {
         int oldRow = -1, oldCol = -1, rowSpan = 0, colSpan = 0;
         if (index >= 0)
             _multi_peer_layout->getItemPosition(index, &oldRow, &oldCol, &rowSpan, &colSpan);
-        // Routine status polling must not hide, reparent, or move a card
-        // out from under Qt's implicit mouse grab during a drag.
+
         if (oldRow != row || oldCol != col)
             _multi_peer_layout->addWidget(frame, row, col, Qt::AlignCenter);
         if (frame->isHidden())
@@ -223,7 +231,7 @@ void MainWindow::updateMultiPeerCards() {
     _advertise_btn->setEnabled(!_edge_test_only && status.daemonAvailable && !status.advertising);
     _advertise_btn->setText(status.advertising ? tr("Searching…") : tr("Add computer"));
     _advertise_btn->setToolTip(tr("Add another Flow computer without replacing existing pairing"));
-    _unpair_btn->hide();  // Removal is explicitly per card, never a global forget.
+    _unpair_btn->hide();
     updateMultiPeerPlacementHint();
 }
 
@@ -497,4 +505,4 @@ void MainWindow::updateStatusDisplay() {
     renderSinglePeerCards(status, topology);
 }
 
-}  // namespace logi::flow::ui
+}

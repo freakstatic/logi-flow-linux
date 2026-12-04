@@ -42,7 +42,6 @@ TrayIcon::TrayIcon(MainWindow* window, QObject* parent)
     });
     connect(_quit_action, &QAction::triggered, qApp, &QApplication::quit);
 
-    // Listen for status updates
     if (_window) {
         connect(_window, &MainWindow::statusUpdated, this,
                 [this](const DaemonStatus& status, const PeerTopology& topology) {
@@ -118,4 +117,4 @@ void TrayIcon::onActivated(QSystemTrayIcon::ActivationReason reason) {
     }
 }
 
-}  // namespace logi::flow::ui
+}

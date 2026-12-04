@@ -14,12 +14,8 @@
 
 namespace logi::flow::cli {
 
-/// Guided device setup. Sets startDaemon when the user explicitly requests
-/// --start or confirms the interactive start prompt.
 int commandSetup(const Args& args, std::ostream& out, std::ostream& err, bool* startDaemon = nullptr);
 
-/// Runtime dependencies for the setup workflow. Keeping hardware, persistence,
-/// and terminal detection at the command boundary makes the workflow testable.
 struct SetupRuntime {
     std::string settingsPath;
     DaemonSettings settings;
@@ -33,4 +29,4 @@ struct SetupRuntime {
 int runSetup(const SetupOptions& options, SetupRuntime& runtime, std::istream& in, std::ostream& out, std::ostream& err,
              bool* startDaemon = nullptr);
 
-}  // namespace logi::flow::cli
+}

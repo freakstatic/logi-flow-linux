@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #include "logi/flow/ui/SettingsDialog.hpp"
 
 #include "logi/flow/ui/FlowWidgets.hpp"
@@ -259,4 +257,4 @@ void SettingsDialog::updateDaemonStatus(bool ownsDaemon, bool daemonConnected) {
     }
 }
 
-}  // namespace logi::flow::ui
+}

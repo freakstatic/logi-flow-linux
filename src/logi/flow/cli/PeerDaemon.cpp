@@ -1,7 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #include "logi/flow/cli/CliClipboardAdapter.hpp"
-#include "logi/flow/cli/PairingCompletionPolicy.hpp"
 #include "logi/flow/cli/PeerDaemonInternal.hpp"
 
 #include <sys/socket.h>
@@ -23,7 +20,7 @@ namespace {
 namespace s = session;
 namespace w = lib;
 using namespace std::chrono_literals;
-}  // namespace
+}
 
 namespace peer_daemon_detail {
 
@@ -56,7 +53,7 @@ bool sameDecodedSettings(const w::DecodedSettings& a, const w::DecodedSettings& 
     return true;
 }
 
-}  // namespace peer_daemon_detail
+}
 
 PeerDaemon::Impl::Connection::Connection(Impl& parent, Entry& peer, Dial dial, bool initiator, s::SessionTime now)
     : owner(parent),
@@ -74,7 +71,7 @@ PeerDaemon::Impl::Connection::Connection(Impl& parent, Entry& peer, Dial dial, b
 bool PeerDaemon::Impl::Connection::start(s::SessionTime now) {
     AsyncSessionWriter::Limits limits;
     limits.flushOnEnqueue = false;
-    // Two connections retain the old daemon's aggregate transport budget.
+
     limits.maxQueuedBytes = std::size_t{64} * 1024 * 1024;
     writer = std::make_unique<AsyncSessionWriter>(socket.get(), limits);
     s::SessionConfig cfg{
@@ -92,8 +89,7 @@ bool PeerDaemon::Impl::Connection::start(s::SessionTime now) {
         .remoteAddress = entry.peer.peerAddress,
         .localSettingsBody = owner.settingsBody,
         .coordinatedPeers = true,
-        // Allow several ordinary heartbeat intervals without changing
-        // the native direction or encoding of heartbeat traffic.
+
         .establishedIdleTimeout = 60s,
     };
     protocol = std::make_unique<s::FlowSession>(
@@ -103,18 +99,19 @@ bool PeerDaemon::Impl::Connection::start(s::SessionTime now) {
 }
 
 PeerDaemon::Impl::Impl(ServeConfig cfg, PersistedPeersState peers, Services effects, std::ostream& output,
-                       std::ostream& errors)
+                       std::ostream& errors, lib::ProtocolIdentity protocolIdentity)
     : config(std::move(cfg)),
       saved(std::move(peers)),
       services(std::move(effects)),
       out(output),
       err(errors),
+      identity(protocolIdentity.device.empty() ? w::makeProtocolIdentityForUniq(config.flowDeviceUniq)
+                                               : std::move(protocolIdentity)),
       bootstrapId(w::hexToBytes(config.bootstrapKeyIdHex)),
       bootstrapKey(w::hexToBytes(config.bootstrapKeyHex)) {
     if (instance.empty() || saved.peers.size() > 2)
         throw std::invalid_argument("invalid peer registry/capacity");
-    // Keep numeric generations distinct across daemon lifetimes, including
-    // for a client request issued just before the daemon restarted.
+
     std::from_chars(instance.data(), instance.data() + 12, nextConnection, 16);
     std::error_code ec;
     legacyGuard = !config.removeGuardFile.empty() && std::filesystem::exists(config.removeGuardFile, ec);
@@ -262,10 +259,7 @@ std::optional<w::DecodedSettings> PeerDaemon::Impl::decodeSettings(const Bytes& 
 bool PeerDaemon::Impl::acceptTopology(const Connection& connection, const w::DecodedSettings& incoming) {
     if ((removal && !removal->result) || !receivedRemovals.empty())
         return false;
-    // A remote may still know a removed Linux peer through its own tunnel.
-    // A third row is topology data, not authorization for that identity to
-    // reconnect to Linux. Reject only if it identifies this connection as a
-    // removed peer; otherwise rejecting the whole table strands survivors.
+
     const auto sourceChannel = connection.protocol->snapshot().peerChannel;
     for (const auto& row : incoming.rows) {
         if (row.channel != sourceChannel || row.hostName.empty())
@@ -280,8 +274,6 @@ bool PeerDaemon::Impl::acceptTopology(const Connection& connection, const w::Dec
 }
 
 void PeerDaemon::Impl::rememberSettings(Connection& connection, const Bytes& body) {
-    // Removal history needs the native multi-host transaction, not the
-    // session's legacy local-only normalization.
     if (!receivedRemovals.empty() || (removal && !removal->result) || connection.removal ||
         (entries.size() > 1 && connection.protocol && connection.protocol->snapshot().removed))
         return;
@@ -385,7 +377,7 @@ bool PeerDaemon::Impl::effect(Connection& connection, const s::SessionAction& ac
             } else if constexpr (std::is_same_v<T, s::ForgetPeer>) {
                 connection.removal = true;
                 connection.draining = true;
-                // Native removal is finalized outside the engine callback.
+
             } else if constexpr (std::is_same_v<T, s::Diagnostic>) {
                 (value.error ? err : out) << "peer[" << entry.peer.peerId << "] " << value.message << '\n';
             } else if constexpr (std::is_same_v<T, s::KeyboardIdentityLearned>) {
@@ -441,8 +433,6 @@ bool PeerDaemon::Impl::attach(Entry& entry, Dial dial, bool outbound) {
     if (!dial.socket || entry.discard || entry.suppressed)
         return false;
     if (entry.connection) {
-        // A duplicate candidate must never take over a healthy connection.
-        // Fresh/native completion retires its old transport before re-entry.
         return false;
     }
     entry.connection = std::make_unique<Connection>(*this, entry, std::move(dial), outbound, now);
@@ -510,10 +500,6 @@ void PeerDaemon::Impl::retire(Entry& entry) {
             entry.nextConnect = now.monotonic;
         } else if (candidateAuthorized && now.monotonic < pairingUntil && !entry.peer.valid && !entry.suppressed &&
                    !entry.discard && (!c.protocol || !c.protocol->snapshot().peerChannelKnown)) {
-            // A transport can disappear before DeviceConnect (for example
-            // while Options+ is still opening the pairing window). Keep
-            // only this candidate authorized until its original deadline,
-            // and allow an inbound connection during the dial backoff.
         } else {
             eraseCandidate(entry);
             candidateAuthorized = false;
@@ -525,8 +511,9 @@ void PeerDaemon::Impl::retire(Entry& entry) {
 }
 
 PeerDaemon::PeerDaemon(ServeConfig config, PersistedPeersState saved, Services services, std::ostream& out,
-                       std::ostream& err)
-    : _impl(std::make_unique<Impl>(std::move(config), std::move(saved), std::move(services), out, err)) {
+                       std::ostream& err, lib::ProtocolIdentity identity)
+    : _impl(std::make_unique<Impl>(std::move(config), std::move(saved), std::move(services), out, err,
+                                   std::move(identity))) {
 }
 PeerDaemon::~PeerDaemon() = default;
 
@@ -562,8 +549,8 @@ void PeerDaemon::advance(s::SessionTime now) {
         const auto peer = i.entries.find(i.handoffPeer);
         if (peer != i.entries.end() && peer->second->connection &&
             peer->second->connection->generation == i.handoffConnection && peer->second->connection->protocol)
-            peer->second->connection->protocol->setEnabled(false);  // Cancels this request before late ACKs.
-        // Keep the target identity as clipboard provenance, never claim an ACK.
+            peer->second->connection->protocol->setEnabled(false);
+
         i.err << "host switch acknowledgement timed out; destination unchanged\n";
     }
     for (auto& [id, entryPtr] : i.entries) {
@@ -606,8 +593,7 @@ void PeerDaemon::advance(s::SessionTime now) {
                 protocol.observeMouse(i.mouseLocal == true ? std::optional<int>(i.config.localChannel) : std::nullopt);
                 bool busy = false;
                 std::array<char, 8192> bytes;
-                // A bounded input turn keeps B's timers/control responsive when
-                // A streams clipboard or sends a burst of small frames.
+
                 for (unsigned budget = 0; budget < 4; ++budget) {
                     const auto count = recv(c.socket.get(), bytes.data(), bytes.size(), MSG_DONTWAIT);
                     if (count < 0 && errno == EINTR)
@@ -640,11 +626,10 @@ void PeerDaemon::advance(s::SessionTime now) {
                     if (i.services.ownerChanged)
                         i.services.ownerChanged(protocol.ownership());
                 }
-                // Receiving Settings is not confirmation. A rejected or
-                // incomplete table must not hold a selective pairing open.
+
+                constexpr auto kFreshPairingSettingsWait = 60s;
                 const bool pairingTimedOut =
-                    entry.candidate && !entry.peer.confirmed &&
-                    now.monotonic - c.began >= std::chrono::milliseconds(kFreshPairingSettingsWaitMs);
+                    entry.candidate && !entry.peer.confirmed && now.monotonic - c.began >= kFreshPairingSettingsWait;
                 if (pairingTimedOut)
                     i.err << "peer[" << entry.peer.peerId << "] pairing timed out waiting for confirmed Settings\n";
                 if ((c.outbound && protocol.snapshot().phaseComplete) || pairingTimedOut)
@@ -657,7 +642,7 @@ void PeerDaemon::advance(s::SessionTime now) {
             if (c.draining && !c.writer->pending() && (!c.closeAfter || now.monotonic >= *c.closeAfter))
                 c.retired = true;
             if (c.draining && c.closeAfter && now.monotonic >= *c.closeAfter + 2s)
-                c.retired = true;  // Bounded FIFO draining, never proof of receipt.
+                c.retired = true;
         }
         if (c.retired)
             i.retire(entry);
@@ -678,8 +663,7 @@ bool PeerDaemon::discovered(const std::string& address, const std::optional<std:
                             const std::string& hostName, bool initiate, bool discoveryRequest) {
     auto& i = *_impl;
     auto* entry = i.byAddress(address);
-    // Answer an explicit search when Flow is on and there is room for a peer.
-    // Visibility does not open a pairing window or lift a removal guard.
+
     const bool availableForDiscovery = discoveryRequest && i.enabled && !i.legacyGuard &&
                                        (!i.removal || i.removal->result) && !i.candidateAuthorized &&
                                        i.entries.size() < 2 &&
@@ -699,7 +683,7 @@ bool PeerDaemon::discovered(const std::string& address, const std::optional<std:
     if (entry) {
         if (entry->peer.peerAddress != address) {
             if (entry->connection)
-                return entry->reconnect.savedPeerPresenceEnabled;  // Do not migrate active transports.
+                return entry->reconnect.savedPeerPresenceEnabled;
             auto updated = entry->peer;
             updated.peerAddress = address;
             auto value = i.saved;
@@ -718,8 +702,6 @@ bool PeerDaemon::discovered(const std::string& address, const std::optional<std:
     if (!i.config.peerAddress.empty() && i.config.peerAddress != address)
         return false;
     if (availableForDiscovery) {
-        // Answer searches without dialing. The requester starts pairing by
-        // opening TCP from the same address during this short window.
         i.discoveryPairingAddress = address;
         i.discoveryPairingUntil = i.now.monotonic + 30s;
     }
@@ -798,4 +780,4 @@ const PersistedPeersState& PeerDaemon::peers() const {
     return _impl->saved;
 }
 
-}  // namespace logi::flow::cli
+}

@@ -17,7 +17,6 @@
 
 namespace logi::flow::ui {
 
-// Inject a private nonblocking pipe, never discover or open host input devices.
 struct EdgeDetectorTestAccess {
     static int attachPipe(EdgeDetector& detector) {
         int descriptors[2]{};
@@ -63,7 +62,7 @@ struct EdgeDetectorTestAccess {
         detector._running.store(true);
     }
 };
-}  // namespace logi::flow::ui
+}
 
 int main(int argc, char** argv) {
     QApplication application(argc, argv);
@@ -77,7 +76,7 @@ int main(int argc, char** argv) {
             detector.setCooldownMs(0);
             int edges = 0;
             QObject::connect(&detector, &EdgeDetector::edgeTriggered, [&] { ++edges; });
-            detector.setCursorPosition(1199, 800, false);  // Unverified estimate cannot fire.
+            detector.setCursorPosition(1199, 800, false);
             Access::confirm(detector, {600, 900});
             if (edges)
                 throw std::runtime_error("raw estimate authorized a switch");
@@ -85,9 +84,9 @@ int main(int argc, char** argv) {
             Access::confirm(detector, {1199, 900});
             if (edges != 1)
                 throw std::runtime_error("confirmed edge or rearm guard failed");
-            detector.setCursorPosition(600, 900, false);  // Synthetic placement alone is not an edge.
+            detector.setCursorPosition(600, 900, false);
             Access::confirm(detector, {600, 900});
-            Access::confirm(detector, {5000, 900});  // Must not snap outside points onto edges.
+            Access::confirm(detector, {5000, 900});
             if (edges != 1)
                 throw std::runtime_error("outside point became a synthetic edge");
             Access::confirm(detector, {1199, 900});
@@ -111,8 +110,7 @@ int main(int argc, char** argv) {
         auto processed = std::make_shared<std::promise<void>>();
         auto done = processed->get_future();
         Access::startWorker(detector, processed);
-        // Deliberately do not service the GUI event loop while the worker asks
-        // for QCursor::pos(). A blocking queued request deadlocks stop().
+
         if (done.wait_for(1s) != std::future_status::ready || !Access::syncPending(detector))
             throw std::runtime_error("worker blocked waiting for GUI cursor sampling");
         for (int i = 0; i < 500; ++i) {

@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #include "logi/flow/lib/session/FlowSessionInternal.hpp"
 
 #include <algorithm>
@@ -27,9 +25,6 @@ void FlowSession::Impl::rememberSettings(const Bytes& body, bool removal) {
         return;
     auto retained = body;
     if (removal) {
-        // Native removal clears the peer topology, then restores its own
-        // hostname before saving the per-device Settings (SetSettings's
-        // final local-host insertion). Keep revision/preferences, not peers.
         auto preferences = value->preferences;
         preferences.keyboardLink = false;
         wire::SettingsPacket local{
@@ -52,9 +47,6 @@ void FlowSession::Impl::rememberSettings(const Bytes& body, bool removal) {
 }
 
 void FlowSession::Impl::rememberAppliedSettings(const wire::DecodedSettings& value) {
-    // A confirmed table can be adopted without another wire reply. Retain
-    // that complete table in our sender role, rather than losing its newer
-    // revision/preferences or caching the remote sender's channel as ours.
     const auto own = std::ranges::find_if(value.rows, [&](const auto& row) {
         return row.channel == config.localChannel && row.hostName == config.localHostName;
     });
@@ -91,8 +83,7 @@ Result<Bytes> FlowSession::Impl::initialSettingsBody() {
     const auto retained = decodedSettingsBody(localSettingsBody);
     if (!retained)
         return codec->settingsBody(settings);
-    // A retained snapshot is Settings history, never a saved peer. Do not
-    // silently transplant a topology between different local host/slot roles.
+
     if (retained->senderChannel != config.localChannel || retained->rows.size() != 3)
         return Error(ErrorCode::Protocol, "retained device Settings require explicit channel migration");
     auto rows = retained->rows;
@@ -107,8 +98,6 @@ Result<Bytes> FlowSession::Impl::initialSettingsBody() {
                   own->keyboardChannel != config.localKeyboardChannel;
         own->keyboardChannel = config.localKeyboardChannel;
     } else {
-        // Lack of current HID knowledge does not erase a previously valid
-        // Settings identity or authorize switching that keyboard.
         identity.keyboard = retained->keyboardIdentity.value_or(Bytes{});
     }
     settings.localKeyboardChannel = own->keyboardChannel;
@@ -181,8 +170,6 @@ std::pair<std::ptrdiff_t, std::ptrdiff_t> FlowSession::Impl::horizontalHosts(
 
 Result<Bytes> FlowSession::Impl::explicitSettingsFrame(std::optional<bool> enabled,
                                                        std::optional<std::uint32_t> counter) {
-    // Ordinary replies have their own wire policy. For explicit edits, keep
-    // the latest complete peer table even when no further reply was due.
     auto snapshot = receivedSettingsSnapshot ? receivedSettingsSnapshot : decodedSettingsBody(localSettingsBody);
     if (!snapshot || !completeUpdateTopology(*snapshot))
         return Error(ErrorCode::Protocol, "complete peer Settings snapshot unavailable");
@@ -254,8 +241,7 @@ bool FlowSession::Impl::receivedRemoval(const wire::DecodedSettings& incoming) {
     const auto marker = [](const auto& row) { return row.hostName == "--remove-from-flow"; };
     if (!std::ranges::any_of(incoming.rows, marker))
         return false;
-    // Full authenticated tables only; do not let a malformed marker fall
-    // through to a vacant-local-row reply which could resurrect old peers.
+
     if (!state.peerChannelKnown || (config.coordinatedPeers && (!state.peer.valid || !state.peer.confirmed)) ||
         incoming.senderChannel != state.peerChannel || !codec->settingsTableBody(incoming)) {
         log("invalid selective removal table ignored", true);
@@ -283,8 +269,7 @@ bool FlowSession::Impl::receivedRemoval(const wire::DecodedSettings& incoming) {
         current = receivedSettingsSnapshot;
     const auto revision =
         std::max({state.lastSettingsCounter, state.peer.settingsCounter, current ? current->counter : 0u});
-    // Native classifies own-removal BEFORE its unsigned revision gate.
-    // Stale remote markers do not replace the current named remote rows.
+
     if (incoming.counter < revision && !ownRemoval)
         return true;
     if (incoming.counter < revision && !current) {
@@ -326,8 +311,7 @@ bool FlowSession::Impl::receivedRemoval(const wire::DecodedSettings& incoming) {
         " incomingCounter=" + std::to_string(incoming.counter) + " appliedCounter=" + std::to_string(applied.counter) +
         " localGroup=" + std::to_string(ownRemoval) + " removesSender=" + std::to_string(removesSender) +
         " removedRows=" + std::to_string(notification.removedRows.size()));
-    // Scope accompanies the normalized table. Never translate a third-row
-    // removal into ForgetPeer(sender). No canonical marker echo/counter.
+
     emit(notification);
     emit(LocalSettingsUpdated{body.value()});
     if (ownRemoval || removesSender) {
@@ -453,8 +437,7 @@ void FlowSession::Impl::receivedSettings(const Bytes& payload, const Bytes& devi
             }
             log("sent vacant-local-row Settings reconciliation counter=" + std::to_string(state.lastSettingsCounter) +
                 "; waiting for peer confirmation");
-            // Sending our own row is not remote confirmation, pairing completion,
-            // ownership, or permission to switch a device.
+
             return;
         case OutboundSettingsPlan::Action::SavedReconnect:
             if (plan.sendReply && send(settingsFrame(rows, plan.reply, tail), SendFrame::Kind::Settings,
@@ -477,8 +460,7 @@ void FlowSession::Impl::receivedSettings(const Bytes& payload, const Bytes& devi
                 confirmed.confirmed = true;
                 static_cast<void>(persist(confirmed));
             }
-            // Preserve the existing readiness transition: the next owner or
-            // heartbeat refreshes it, not this saved Settings reply itself.
+
             return;
         case OutboundSettingsPlan::Action::FinalizeWithoutReply:
             if (!confirmPending(state.lastSettingsCounter))
@@ -537,4 +519,4 @@ Result<bool> FlowSession::Impl::sendSettingsSnapshotImpl(const Bytes& body) {
     return true;
 }
 
-}  // namespace logi::flow::session
+}

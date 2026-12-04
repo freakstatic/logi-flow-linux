@@ -18,4 +18,4 @@ DeviceCommandResult handleDeviceSettingsCommand(const Args& args,
 
 int commandDevice(const Args& args, std::ostream& out, std::ostream& err);
 
-}  // namespace logi::flow::cli
+}

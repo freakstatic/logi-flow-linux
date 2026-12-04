@@ -1,11 +1,8 @@
-# GUI binary: TCP control client, evdev/X11 confirmation or optional portal edges.
-# No direct X11/Wayland APIs. evdev requires membership in the 'input' group.
-
-find_package(Qt5 5.15 REQUIRED COMPONENTS Widgets Network)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
 find_package(Threads REQUIRED)
 option(LOGI_FLOW_UI_PORTAL "Build optional consent-based desktop InputCapture support" ON)
 if(LOGI_FLOW_UI_PORTAL)
-    find_package(Qt5DBus 5.15 QUIET)
+    find_package(Qt6 QUIET COMPONENTS DBus)
 endif()
 
 add_library(logi-flow-ui-core STATIC
@@ -53,10 +50,10 @@ add_library(logi-flow-ui-core STATIC
 )
 set_target_properties(logi-flow-ui-core PROPERTIES AUTOMOC ON)
 target_include_directories(logi-flow-ui-core PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(logi-flow-ui-core PUBLIC Qt5::Widgets Qt5::Network Threads::Threads)
-if(LOGI_FLOW_UI_PORTAL AND TARGET Qt5::DBus)
+target_link_libraries(logi-flow-ui-core PUBLIC Qt6::Widgets Qt6::Network Threads::Threads)
+if(LOGI_FLOW_UI_PORTAL AND TARGET Qt6::DBus)
     target_sources(logi-flow-ui-core PRIVATE PortalInputCapture.cpp)
-    target_link_libraries(logi-flow-ui-core PUBLIC Qt5::DBus)
+    target_link_libraries(logi-flow-ui-core PUBLIC Qt6::DBus)
     target_compile_definitions(logi-flow-ui-core PUBLIC
         LOGI_FLOW_HAVE_PORTAL=1
         LOGI_FLOW_HAVE_CLIPBOARD_PORTAL=1
@@ -98,7 +95,7 @@ logi_flow_add_test(logi-flow-ui-edge-mode-tests
     TIMEOUT 20
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;XDG_SESSION_TYPE=wayland")
 
-if(LOGI_FLOW_UI_PORTAL AND TARGET Qt5::DBus)
+if(LOGI_FLOW_UI_PORTAL AND TARGET Qt6::DBus)
     find_program(LOGI_FLOW_DBUS_RUN_SESSION dbus-run-session)
     if(LOGI_FLOW_DBUS_RUN_SESSION)
         add_executable(logi-flow-ui-clipboard-portal-tests ${PROJECT_SOURCE_DIR}/tests/PortalClipboardTest.cpp)

@@ -109,7 +109,6 @@ void topologySelection() {
 }
 
 void sparseAndCorruptTables() {
-    // This would require billions of iterations in the old widget parser.
     const auto sparse = parse(
         "ok peerCount=2147483647 peer0.host=first peer2000000000.host=last "
         "peer2000000000.connected=1 peer-1.host=negative peer2147483647.host=outside peer0.unknown=ignored");
@@ -199,7 +198,7 @@ void lostStatusAndRecovery() {
         "peerFlow.seq=7 peerFlow.direction=0 peerFlow.position=0.25 peerFlow.ackSeq=8 peerFlow.ackTarget=2");
     model.accept(status);
     model.connectionLost();
-    model.connectionLost();  // Repeated failures must not lose identity/order or change the baseline policy.
+    model.connectionLost();
     const auto& lost = model.status();
     require(model.hasStatus() && !lost.daemonAvailable && !lost.connected && !lost.ready && lost.paired &&
                 !lost.advertising && !lost.pairing && lost.advertiseRemaining.count() == 0 && !lost.localMouse &&
@@ -308,7 +307,7 @@ void nativeTargetedRemovalCommands() {
                 !ui::targetedPeerCommand(parse("ok paired=1 peer=legacy"), "unpair", "A"),
             "ambiguous/unsupported/stale removal fell back to local forget or another peer");
 }
-}  // namespace
+}
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);

@@ -37,4 +37,4 @@ inline std::optional<HidSwitchPolicy> parseHidSwitchPolicy(const Args& tokens, s
     return policy;
 }
 
-}  // namespace logi::flow::cli
+}

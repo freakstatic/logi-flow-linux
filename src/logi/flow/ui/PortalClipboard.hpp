@@ -9,8 +9,6 @@
 namespace logi::flow::ui {
 class PortalClipboardPrivate;
 
-// A separate, explicitly consented clipboard-only RemoteDesktop session.
-// Never shares the InputCapture session or requests input/screen capabilities.
 class PortalClipboard final : public QObject {
     Q_OBJECT
 public:
@@ -31,4 +29,4 @@ signals:
 private:
     std::unique_ptr<PortalClipboardPrivate> _private;
 };
-}  // namespace logi::flow::ui
+}

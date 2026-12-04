@@ -30,4 +30,4 @@ struct StatusOptions {
 [[nodiscard]] bool parseStatusOptions(const Args& args, StatusOptions* options, std::string* error);
 [[nodiscard]] std::optional<bool> parseLinkDeviceChoice(const std::string& response, bool defaultEnabled);
 
-}  // namespace logi::flow::cli
+}

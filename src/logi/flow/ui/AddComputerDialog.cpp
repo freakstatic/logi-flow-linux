@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #include "logi/flow/ui/AddComputerDialog.hpp"
 
 #include "logi/flow/ui/DaemonControlClient.hpp"
@@ -34,7 +32,7 @@ bool isUnicastIpv4(const QString& text, QHostAddress* out) {
     return true;
 }
 
-}  // namespace
+}
 
 std::optional<QString> runAddComputerDialog(QWidget* parent, DaemonControlClient* controlClient, quint16 controlPort,
                                             const QString& daemonInstance,
@@ -123,4 +121,4 @@ std::optional<QString> runAddComputerDialog(QWidget* parent, DaemonControlClient
     return address.toString();
 }
 
-}  // namespace logi::flow::ui
+}

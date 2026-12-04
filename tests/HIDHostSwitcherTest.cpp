@@ -114,8 +114,6 @@ void testPeerSwitches() {
     require(calls[before + 8].target == 2 && calls[before + 9].target == 0,
             "peer A return read the legacy or peer B local mapping");
 
-    // B replaces A globally while A's keyboard is in flight. Closing A,
-    // A's late ACK and A's no-HID/dry-run commands must leave B pending.
     before = callCount();
     gateNextCall();
     switcher.switchForPeer(a, 1, "A-blocked", true);
@@ -138,9 +136,6 @@ void testPeerSwitches() {
             "closing A canceled B, leaked A's mouse operation or changed B's snapshot");
     expectNoCalls(before + 3);
 
-    // Scope both ACK reset and cancellation by connection as well as peer ID.
-    // A B dispatch to the same mouse host with a different keyboard is not a
-    // duplicate; neither is a reconnect with a new connection token.
     switcher.resetPeerDedupState("B", 6);
     switcher.switchForPeer(b, 2, "B-old-ACK", true);
     expectNoCalls(before + 3);
@@ -173,8 +168,6 @@ void testPeerSwitches() {
     expectNoCalls(before + 2);
     require(calls[before + 1].target == 2, "closing A or old B canceled active B's mouse half");
 
-    // Matching cancellation stops the not-yet-issued mouse half. Its already
-    // started keyboard operation remains bounded by the existing device timeout.
     before = callCount();
     switcher.resetPeerDedupState("B", 8);
     gateNextCall();
@@ -187,7 +180,6 @@ void testPeerSwitches() {
     require(calls[before + 1].target == 0 && calls[before + 2].target == 1,
             "matching peer cancellation retained B's mouse operation");
 
-    // A burst retains only the newest physical job, not a per-peer backlog.
     before = callCount();
     switcher.resetPeerDedupState("A", 1);
     gateNextCall();
@@ -202,7 +194,6 @@ void testPeerSwitches() {
     require(calls[before + 1].target == 3 && calls[before + 2].target == 2,
             "physical worker retained a peer backlog instead of the latest B job");
 
-    // Service-off still cancels all peers, including pending and active work.
     before = callCount();
     switcher.resetPeerDedupState("B", 7);
     gateNextCall();
@@ -217,7 +208,6 @@ void testPeerSwitches() {
     switcher.switchForPeer(a, 1, "A-after-on", true);
     awaitCalls(before + 3);
 
-    // Peer ID matters even with equal connection tokens and destinations.
     auto sameDestinationB = b;
     sameDestinationB.connection = a.connection;
     sameDestinationB.peerChannel = a.peerChannel;
@@ -237,7 +227,7 @@ void testPeerSwitches() {
                            "easySwitchChannel=2 skipped duplicate") != std::string::npos,
             "A's ACK reset B's duplicate suppression");
     std::set<std::thread::id> workers;
-    // This switcher has one worker for both origins, even during replacements.
+
     for (std::size_t i = first; i < calls.size(); ++i)
         workers.insert(calls[i].thread);
     require(workers.size() == 1, "two-peer switching spawned more than one physical worker");
@@ -293,10 +283,10 @@ void testOwnershipProbe(bool staleConfiguration, bool staleRevision, std::option
     }
     switcher.joinPendingThreads();
 }
-}  // namespace
+}
 
 namespace logi::flow::cli {
-// These stubs cannot enumerate, open, probe or switch any host device.
+
 std::vector<HidRawDeviceInfo> enumerateHidrawDevices() {
     return {};
 }
@@ -330,7 +320,7 @@ HidSwitchResult switchDiscoveredHidToHostIndex(std::uint32_t target, std::option
         *diagnostics << "stage=current-host observedCurrentHost=unknown\n";
     return {true, "stage=change-host result=no-reply-unconfirmed destinationConfirmed=0"};
 }
-}  // namespace logi::flow::cli
+}
 
 int main() {
     namespace cli = logi::flow::cli;
@@ -348,7 +338,7 @@ int main() {
         std::ostringstream log;
         cli::HIDHostSwitcher switcher(peer, settings, log, 1, 0);
         ReleaseOnFailure releaseOnFailure;
-        switcher.setPeerKeyboardChannel(0);  // Explicit raw keyboard zero, mouse peer slot one.
+        switcher.setPeerKeyboardChannel(0);
         switcher.switchLocalHidToFlowChannel(1, "peer", true);
         awaitCalls(2);
         require(calls[0].path == "/test/keyboard" && calls[0].target == 0 && calls[1].target == 1,
@@ -368,8 +358,6 @@ int main() {
                     "no-hid/dry-run performed a hardware operation");
         }
 
-        // One worker for arbitrarily many completed switches; no per-crossing
-        // joinable thread or backlog is retained.
         for (std::size_t i = 0; i < 200; ++i) {
             switcher.switchLocalHidToFlowChannel(1, "repeat", false);
             awaitCalls(4 + (i + 1) * 2);
@@ -390,8 +378,7 @@ int main() {
             require(ready.wait_for(lock, 3s, [] { return entered; }), "worker did not enter gate");
         }
         switcher.switchLocalHidToFlowChannel(1, "queued-departure", true);
-        // A replacement/removal invalidates queued work and the not-yet-issued
-        // mouse half of the in-flight job. Only its already-started call survives.
+
         settings.keyboardDevice.reset();
         settings.flowDevice->path = "/test/replacement-mouse";
         switcher.refreshDeviceSettings();

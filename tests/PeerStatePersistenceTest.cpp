@@ -42,7 +42,7 @@ struct TempDirectory {
     }
     ~TempDirectory() {
         std::error_code ignored;
-        fs::remove_all(path, ignored);  // Only this test's unique directory.
+        fs::remove_all(path, ignored);
     }
 };
 
@@ -74,8 +74,7 @@ void testAtomicPeerSnapshots() {
             _exit(2);
         state.confirmed = true;
         state.settingsCounter = 101;
-        // Force a partial write followed by EFBIG, without disk exhaustion or
-        // production-only fault hooks. Limits apply only to this child.
+
         _exit(cli::savePeerState(path.string(), state) ? 1 : 0);
     }
     int status = 0;
@@ -151,7 +150,7 @@ void testFullWidthCountersAndSparseIndexes() {
         require(cli::savePeerState(path, state), "large counter save failed");
         require(cli::loadPeerState(path).settingsCounter == counter, "unsigned Settings counter was lost");
     }
-    // Only visit entries actually present, even when a damaged count is huge.
+
     std::ofstream(path) << "peerCount=2147483647\n"
                            "peer20.peerAddress=127.0.0.2\npeer20.peerChannel=1\n"
                            "peer20.settingsCounter=4294967295\n";
@@ -213,7 +212,6 @@ void testLegacyIdentityMigration() {
     require(readFile(path) == legacy, "read-only legacy migration rewrote the snapshot");
     require(cli::loadPeerState(path).peerId == id, "repeated legacy load changed its ID");
 
-    // A named legacy peer's ID must not depend on transient state or its IP.
     auto transient = original;
     transient.peerAddress = "127.0.0.9";
     transient.settingsCounter = 999;
@@ -252,7 +250,7 @@ void testPreferredIdentityAndExactUpdates() {
     cli::PersistedPeersState state;
     state.peers = {b, a};
     state.preferredPeerId = b.peerId;
-    state.preferredPeerChannel = a.peerChannel;  // Deliberately disagrees with ID.
+    state.preferredPeerChannel = a.peerChannel;
     require(cli::savePeerStates(path, state) && cli::loadPeerState(path).peerId == b.peerId,
             "preferred ID did not override channel/order");
     std::swap(a.peerChannel, b.peerChannel);
@@ -261,7 +259,6 @@ void testPreferredIdentityAndExactUpdates() {
     require(cli::savePeerStates(path, state) && cli::loadPeerState(path).peerId == b.peerId,
             "channel changes/reorder reassigned preferred peer");
 
-    // Update only B by ID, even when its old channel and IP no longer match.
     b.peerChannel = 3;
     b.peerAddress = "127.0.0.4";
     b.peerHostName = "renamed-B";
@@ -299,8 +296,7 @@ void testRegistryRejectsConflictsWithoutMutation() {
         require(!cli::savePeerRecord(path, candidate, true), reason + " was accepted");
         require(readFile(path) == before && samePeer(candidate, input), reason + " changed persisted/input state");
     };
-    // Test conflicts before reaching capacity so a capacity rejection cannot
-    // accidentally conceal an unsafe channel/IP/hostname replacement.
+
     auto conflict = b;
     conflict.peerChannel = a.peerChannel;
     reject(conflict, "different-ID channel collision");
@@ -328,7 +324,7 @@ void testRegistryRejectsConflictsWithoutMutation() {
     reject(invalid, "invalid peer channel");
     require(cli::savePeerRecord(path, b), "second exact-ID peer was rejected");
     reject(c, "third peer beyond capacity");
-    // A matching ID must not allow an update to steal the other peer's key.
+
     conflict = a;
     conflict.peerAddress = b.peerAddress;
     reject(conflict, "existing-ID update colliding with another IP");
@@ -400,9 +396,6 @@ void testScopedRemovalAndEmptyRegistryRestart() {
         samePeer(exactPeer(saved.removedPeers, a.peerId), a) && samePeer(exactPeer(saved.removedPeers, b.peerId), b),
         "last removal lost exact tombstone contents");
 
-    // An explicit empty registry is authoritative even if stale legacy fields
-    // remain in a migrated/previously written file. Do not adapt to legacy
-    // fallback accidentally resurrecting the last removed peer.
     std::ofstream(currentPath, std::ios::app) << fixturePeer(a, "", false);
     const auto restarted = cli::loadPeerStates(currentPath);
     require(restarted.peers.empty() && restarted.removedPeers.size() == 2 && !cli::loadPeerState(currentPath).valid,
@@ -454,7 +447,7 @@ void testRegistryWriteFailurePreservesState() {
                 samePeer(exactPeer(loaded.peers, a.peerId), a) && samePeer(exactPeer(loaded.peers, b.peerId), b),
             "failed exact-ID update/removal changed restart state");
 }
-}  // namespace
+}
 
 int main() {
     try {

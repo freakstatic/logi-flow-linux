@@ -1,7 +1,7 @@
 #include "logi/flow/cli/HIDHostSwitcher.hpp"
 
 #include "logi/flow/cli/CliCommon.hpp"
-#include "logi/flow/cli/HidSwitch.hpp"  // enumerateHidrawDevices, switchDiscoveredHidToHostIndex, HidSwitchResult
+#include "logi/flow/cli/HidSwitch.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
 
 #include <algorithm>
@@ -25,10 +25,6 @@ HIDHostSwitcher::HIDHostSwitcher(const logi::flow::cli::PersistedPeerState& peer
       _per_device_timeout_ms(perDeviceTimeoutMs),
       _dedupe_ms(dedupeMs),
       _last_hid_switch_at(logi::flow::cli::Clock::now() - std::chrono::milliseconds(dedupeMs)) {
-    // Resolve configured devices by uniq at startup so the async
-    // switch path doesn't have to enumerate /dev/hidraw* on every
-    // host-switch event.  The /dev/hidrawN numbers shift across
-    // reboots but the uniq string is stable per physical device.
     resolveDevicePaths();
     _had_configured_mouse = _daemon_settings.flowDevice.has_value();
     _allow_fallback = !_daemon_settings.flowDevice && !_daemon_settings.keyboardDevice;
@@ -37,9 +33,6 @@ HIDHostSwitcher::HIDHostSwitcher(const logi::flow::cli::PersistedPeerState& peer
 
 std::uint32_t HIDHostSwitcher::hidHostIndexForSetCurrentHost(std::uint32_t remoteFlowChannel,
                                                              bool switchToPeerSlot) const {
-    // Flow protocol channel values are already the HID++ ChangeHost values
-    // observed for the daemon path: this Linux host may be channel 0, while
-    // captured Windows peers commonly use channel 1 or 2.
     if (_peer_state.valid && remoteFlowChannel == _peer_state.peerChannel) {
         if (!switchToPeerSlot)
             return std::clamp(flowSlotFromLocalChannel(_peer_state.localChannel), 0u, 3u);
@@ -83,8 +76,7 @@ void HIDHostSwitcher::resetPeerDedupState(const std::string& peerId, std::uint64
 void HIDHostSwitcher::cancelPeerSwitches(const std::string& peerId, std::uint64_t connection) {
     std::lock_guard lock(_work_mutex);
     const SwitchOrigin origin{peerId, connection};
-    // A superseded active job already has an obsolete generation. Invalidate
-    // only the latest origin, not a newer pending/active job for another peer.
+
     if (_current_generation_origin == origin) {
         ++_switch_generation;
         _pending_job.reset();
@@ -96,9 +88,6 @@ void HIDHostSwitcher::cancelPeerSwitches(const std::string& peerId, std::uint64_
 
 void HIDHostSwitcher::switchForPeer(const HidPeerTarget& target, std::uint32_t remoteFlowChannel, const char* prefix,
                                     bool toPeer, HidSwitchPolicy policy) {
-    // Match the legacy mapping exactly: only the peer's own channel is
-    // translated to the local Flow slot on return; unrelated raw values pass
-    // through with the same clamp. Keyboard indices are raw, including zero.
     const auto mouseTarget = remoteFlowChannel == target.peerChannel
                                  ? (toPeer ? std::clamp(target.peerChannel, 0u, 3u)
                                            : std::clamp(flowSlotFromLocalChannel(target.localChannel), 0u, 3u))
@@ -123,7 +112,6 @@ void HIDHostSwitcher::pollOwnership(FlowOwnership& ownership, std::uint32_t loca
         }
     }
     if (finished) {
-        // A peer owner update/session change wins over an older in-flight probe.
         if (finished->revision == ownership.revision() && finished->configuration == _switch_generation.load())
             ownership.observeMouse(finished->host, localSlot);
     }
@@ -146,8 +134,6 @@ void HIDHostSwitcher::pollOwnership(FlowOwnership& ownership, std::uint32_t loca
 }
 
 void HIDHostSwitcher::resolveDevicePaths() {
-    // Resolve at startup; runtime reload uses saved selections immediately
-    // and the worker rechecks stable identities before issuing a command.
     _cached_flow_device_path.clear();
     _cached_keyboard_device_path.clear();
     if (const auto resolved = resolveConfiguredFlowDevice(_daemon_settings); resolved.has_value())
@@ -171,8 +157,7 @@ void HIDHostSwitcher::cancelPendingSwitches() {
 
 void HIDHostSwitcher::refreshDeviceSettings() {
     cancelPendingSwitches();
-    // Paths are already resolved by device add/set or startup. Re-resolution is
-    // performed by the worker, never by the active tunnel read loop.
+
     _cached_flow_device_path = _daemon_settings.flowDevice ? _daemon_settings.flowDevice->path : std::string{};
     if (_daemon_settings.flowDevice)
         _had_configured_mouse = true;
@@ -181,7 +166,7 @@ void HIDHostSwitcher::refreshDeviceSettings() {
             _cached_flow_device_path = path;
     _cached_keyboard_device_path =
         _daemon_settings.keyboardDevice ? _daemon_settings.keyboardDevice->path : std::string{};
-    _allow_fallback = false;  // Removing a device must not start switching all devices.
+    _allow_fallback = false;
     _next_owner_probe = {};
 }
 
@@ -288,8 +273,6 @@ void HIDHostSwitcher::queueSwitch(std::optional<SwitchOrigin> origin, std::uint3
 }
 
 void HIDHostSwitcher::runWorker(const std::stop_token& stopToken) {
-    // Owned exclusively by this worker. Identity/feature validation in discovery
-    // invalidates hints when paths, devices or firmware routing change.
     HidppDiscoveryCache keyboardCache;
     HidppDiscoveryCache mouseCache;
     for (;;) {
@@ -326,7 +309,6 @@ void HIDHostSwitcher::runWorker(const std::stop_token& stopToken) {
                                                                 _owner_discovery_cache.get());
                 }
             } catch (...) {
-                // Missing/asleep/disconnected mouse is unknown, never peer ownership.
             }
             std::lock_guard lock(_work_mutex);
             _completed_owner_probe = result;
@@ -421,4 +403,4 @@ HIDHostSwitcher::~HIDHostSwitcher() {
     joinPendingThreads();
 }
 
-}  // namespace logi::flow::cli
+}

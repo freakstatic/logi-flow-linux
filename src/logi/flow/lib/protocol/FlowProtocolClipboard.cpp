@@ -10,9 +10,6 @@
 namespace logi::flow::lib {
 namespace {
 
-// Native schemas and addresses: developer-notes/clipboard-protocol-audit.md sections 2–5.
-// Do not deserialize upstream strings, SerializableHeader or allocator objects
-// directly: their peer-declared lengths can allocate before bounds validation.
 constexpr std::size_t kMaxString = 4096;
 constexpr std::size_t kMaxMessage = std::size_t{64} * 1024;
 constexpr std::size_t kMaxTraceback = 64;
@@ -153,7 +150,7 @@ Bytes readBuffer(WireCursor& reader, std::size_t maxOutput, std::uint8_t& endian
     reader.check(length <= kMaxBuffer && readOffset <= writeOffset && writeOffset <= length,
                  "clipboard Buffer bounds invalid");
     const auto allocator = readBoundedStr(reader, 128);
-    // Metadata only. Never invoke a peer-selected allocator constructor.
+
     reader.check(allocator == "DefaultAllocator" || allocator == "thekogans::util::DefaultAllocator",
                  "clipboard Buffer allocator unsupported");
     const auto backing = reader.take(length, "clipboard field truncated");
@@ -161,7 +158,7 @@ Bytes readBuffer(WireCursor& reader, std::size_t maxOutput, std::uint8_t& endian
         return {};
     const auto used =
         backing.substr(static_cast<std::size_t>(readOffset), static_cast<std::size_t>(writeOffset - readOffset));
-    // Native Buffer::Inflate has an explicit empty-used-region no-data path.
+
     if (used.empty())
         return {};
     auto inflated = inflateClipboardPayloadChecked(Bytes(used), maxOutput);
@@ -236,7 +233,7 @@ Bytes clipboardFrame(const std::string& host, const Bytes& body, const Bytes& ke
     return bundle;
 }
 
-}  // namespace
+}
 
 ClipboardPacketKind classifyClipboardPacket(const std::string& name) {
     if (name == "ClipboardUpdatePacket")
@@ -606,4 +603,4 @@ Bytes makeFileDataFrame(const std::string& host, const std::string& clipboard, c
                           keyId, key, error);
 }
 
-}  // namespace logi::flow::lib
+}

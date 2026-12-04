@@ -31,7 +31,6 @@ add_executable(embedded-consumer ../main.cpp)
 target_link_libraries(embedded-consumer PRIVATE LogiFlow::Protocol)
 target_compile_options(embedded-consumer PRIVATE -Wall -Wextra -Werror -pedantic-errors)
 
-# A target not linked to LogiFlow must keep the parent's language/definitions.
 add_executable(unrelated-sibling Sibling.cpp)
 target_compile_options(unrelated-sibling PRIVATE -Wall -Wextra -Werror -pedantic-errors)
 add_test(NAME embedded-protocol-roundtrip COMMAND embedded-consumer)

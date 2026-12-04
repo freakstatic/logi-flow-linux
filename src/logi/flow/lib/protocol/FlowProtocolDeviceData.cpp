@@ -4,14 +4,6 @@
 
 namespace logi::flow::lib {
 
-Bytes makeDeviceDataBody(const Bytes& innerFrame, std::uint32_t channel) {
-    return deviceDataBodyWithIdentity(legacyProtocolIdentity(), innerFrame, channel, {});
-}
-
-Bytes makeDeviceDataBody(const Bytes& innerFrame, std::uint32_t channel, const Bytes& kbdLinkTail) {
-    return deviceDataBodyWithIdentity(legacyProtocolIdentity(), innerFrame, channel, kbdLinkTail);
-}
-
 Bytes deviceDataBodyWithIdentity(const ProtocolIdentity& identity, const Bytes& innerFrame, std::uint32_t channel,
                                  const Bytes& kbdLinkTail) {
     const Bytes marker = hexToBytes("030302");
@@ -55,237 +47,6 @@ Bytes makeKeyboardLinkTail(const std::string& deviceUuid, const std::string& dev
     return tail;
 }
 
-Bytes makeDeviceDataPlaintextForInnerBody(const Bytes& innerBody, std::uint32_t outerChannel, int innerRandomLength,
-                                          int outerRandomLength, const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
-                                          std::string* error) {
-    return makeDeviceDataPlaintextForInnerBody(innerBody, outerChannel, innerRandomLength, outerRandomLength,
-                                               bootstrapKeyId, bootstrapKey, {}, error);
-}
-
-Bytes makeDeviceDataPlaintextForInnerBody(const Bytes& innerBody, std::uint32_t outerChannel, int innerRandomLength,
-                                          int outerRandomLength, const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
-                                          const Bytes& kbdLinkTail, std::string* error) {
-    if (innerBody.empty()) {
-        setFlowProtocolError(error, "cannot wrap an empty inner packet");
-        return {};
-    }
-    const Bytes innerPlaintext = wrapPacketBody(innerBody, innerRandomLength, error);
-    if (innerPlaintext.empty())
-        return {};
-
-    const Bytes innerFrame = buildMarconiFrame(bootstrapKeyId, bootstrapKey, innerPlaintext, error);
-    if (innerFrame.empty())
-        return {};
-
-    return wrapPacketBody(makeDeviceDataBody(innerFrame, outerChannel, kbdLinkTail), outerRandomLength, error);
-}
-
-Bytes makeServerConnectDeviceDataPlaintext(const std::string& hostName, std::uint32_t channel,
-                                           const Bytes& bootstrapKeyId, const Bytes& bootstrapKey, std::string* error) {
-    return makeDeviceDataPlaintextForInnerBody(makeServerDeviceConnectBody(hostName, channel), channel,
-                                               kServerConnectInnerPad, kServerConnectOuterPad, bootstrapKeyId,
-                                               bootstrapKey, error);
-}
-
-Bytes makeServerConnectDeviceDataFrame(const std::string& hostName, std::uint32_t channel, const Bytes& bootstrapKeyId,
-                                       const Bytes& bootstrapKey, const Bytes& sessionKeyId, const Bytes& sessionKey,
-                                       std::string* error) {
-    const Bytes plaintext =
-        makeServerConnectDeviceDataPlaintext(hostName, channel, bootstrapKeyId, bootstrapKey, error);
-    if (plaintext.empty())
-        return {};
-    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
-}
-
-Bytes makeClientConnectDeviceDataFrame(const std::string& hostName, std::uint32_t channel, const Bytes& bootstrapKeyId,
-                                       const Bytes& bootstrapKey, const Bytes& sessionKeyId, const Bytes& sessionKey,
-                                       std::string* error) {
-    const Bytes plaintext = makeDeviceDataPlaintextForInnerBody(makeClientDeviceConnectBody(hostName, channel), channel,
-                                                                kServerConnectInnerPad, kServerConnectOuterPad,
-                                                                bootstrapKeyId, bootstrapKey, error);
-    if (plaintext.empty())
-        return {};
-    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
-}
-
-Bytes makeSettingsDeviceDataPlaintext(const std::string& localHostName, std::uint32_t localChannel,
-                                      const std::string& peerHostName, std::uint32_t peerChannel,
-                                      std::uint32_t settingsCounter, bool peerEnabled, bool localEnabled,
-                                      const Bytes& bootstrapKeyId, const Bytes& bootstrapKey, std::string* error) {
-    return makeDeviceDataPlaintextForInnerBody(makeSettingsBody(localHostName, localChannel, peerHostName, peerChannel,
-                                                                settingsCounter, peerEnabled, localEnabled),
-                                               flowSlotFromLocalChannel(localChannel), kSettingsInnerPad,
-                                               kSettingsOuterPad, bootstrapKeyId, bootstrapKey, error);
-}
-
-Bytes makeSettingsDeviceDataFrame(const std::string& localHostName, std::uint32_t localChannel,
-                                  const std::string& peerHostName, std::uint32_t peerChannel,
-                                  std::uint32_t settingsCounter, bool peerEnabled, bool localEnabled,
-                                  const Bytes& bootstrapKeyId, const Bytes& bootstrapKey, const Bytes& sessionKeyId,
-                                  const Bytes& sessionKey, std::string* error) {
-    const Bytes plaintext =
-        makeSettingsDeviceDataPlaintext(localHostName, localChannel, peerHostName, peerChannel, settingsCounter,
-                                        peerEnabled, localEnabled, bootstrapKeyId, bootstrapKey, error);
-    if (plaintext.empty())
-        return {};
-    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
-}
-
-Bytes makeSettingsDeviceDataPlaintext(const std::string& localHostName, std::uint32_t localChannel,
-                                      const std::string& peerHostName, std::uint32_t peerChannel,
-                                      std::uint32_t settingsCounter, bool peerEnabled, bool localEnabled,
-                                      const Bytes& bootstrapKeyId, const Bytes& bootstrapKey, const Bytes& kbdLinkTail,
-                                      std::string* error) {
-    return makeDeviceDataPlaintextForInnerBody(makeSettingsBody(localHostName, localChannel, peerHostName, peerChannel,
-                                                                settingsCounter, peerEnabled, localEnabled),
-                                               flowSlotFromLocalChannel(localChannel), kSettingsInnerPad,
-                                               kSettingsOuterPad, bootstrapKeyId, bootstrapKey, kbdLinkTail, error);
-}
-
-Bytes makeSettingsDeviceDataPlaintext(const std::string& localHostName, std::uint32_t localChannel,
-                                      std::uint32_t localKeyboardChannel, const std::string& peerHostName,
-                                      std::uint32_t peerChannel, std::uint32_t peerKeyboardChannel,
-                                      std::uint32_t settingsCounter, bool peerEnabled, bool localEnabled,
-                                      const Bytes& bootstrapKeyId, const Bytes& bootstrapKey, const Bytes& kbdLinkTail,
-                                      std::string* error) {
-    return makeDeviceDataPlaintextForInnerBody(
-        makeSettingsBody(localHostName, localChannel, peerHostName, peerChannel, settingsCounter, peerEnabled,
-                         localEnabled, localKeyboardChannel, peerKeyboardChannel),
-        flowSlotFromLocalChannel(localChannel), kSettingsInnerPad, kSettingsOuterPad, bootstrapKeyId, bootstrapKey,
-        kbdLinkTail, error);
-}
-
-Bytes makeSettingsDeviceDataPlaintext(const std::string& localHostName, std::uint32_t localChannel,
-                                      const std::string& peerHostName, std::uint32_t peerChannel,
-                                      std::uint32_t peerKeyboardChannel, std::uint32_t settingsCounter,
-                                      bool peerEnabled, bool localEnabled, const Bytes& bootstrapKeyId,
-                                      const Bytes& bootstrapKey, const Bytes& kbdLinkTail, std::string* error) {
-    return makeDeviceDataPlaintextForInnerBody(
-        makeSettingsBody(localHostName, localChannel, peerHostName, peerChannel, settingsCounter, peerEnabled,
-                         localEnabled, defaultSettingsKeyboardChannel(localChannel), peerKeyboardChannel),
-        flowSlotFromLocalChannel(localChannel), kSettingsInnerPad, kSettingsOuterPad, bootstrapKeyId, bootstrapKey,
-        kbdLinkTail, error);
-}
-
-Bytes makeSettingsDeviceDataFrame(const std::string& localHostName, std::uint32_t localChannel,
-                                  std::uint32_t localKeyboardChannel, const std::string& peerHostName,
-                                  std::uint32_t peerChannel, std::uint32_t peerKeyboardChannel,
-                                  std::uint32_t settingsCounter, bool peerEnabled, bool localEnabled,
-                                  const Bytes& bootstrapKeyId, const Bytes& bootstrapKey, const Bytes& kbdLinkTail,
-                                  const Bytes& sessionKeyId, const Bytes& sessionKey, std::string* error) {
-    const Bytes plaintext = makeSettingsDeviceDataPlaintext(
-        localHostName, localChannel, localKeyboardChannel, peerHostName, peerChannel, peerKeyboardChannel,
-        settingsCounter, peerEnabled, localEnabled, bootstrapKeyId, bootstrapKey, kbdLinkTail, error);
-    if (plaintext.empty())
-        return {};
-    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
-}
-
-Bytes makeRemoveFromFlowSettingsDeviceDataFrame(std::uint32_t localChannel, std::uint32_t peerChannel,
-                                                std::uint32_t settingsCounter, const Bytes& bootstrapKeyId,
-                                                const Bytes& bootstrapKey, const Bytes& kbdLinkTail,
-                                                const Bytes& sessionKeyId, const Bytes& sessionKey,
-                                                std::string* error) {
-    const Bytes plaintext =
-        makeDeviceDataPlaintextForInnerBody(makeRemoveFromFlowSettingsBody(localChannel, peerChannel, settingsCounter),
-                                            flowSlotFromLocalChannel(localChannel), kSettingsInnerPad,
-                                            kSettingsOuterPad, bootstrapKeyId, bootstrapKey, kbdLinkTail, error);
-    if (plaintext.empty())
-        return {};
-    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
-}
-
-Bytes makeSettingsDeviceDataFrameFromTemplateRows(const std::vector<SettingsRow>& templateRows,
-                                                  const std::string& localHostName, std::uint32_t localChannel,
-                                                  std::uint32_t localKeyboardChannel, const std::string& peerHostName,
-                                                  std::uint32_t peerChannel, std::uint32_t peerKeyboardChannel,
-                                                  std::uint32_t settingsCounter, bool peerEnabled, bool localEnabled,
-                                                  const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
-                                                  const Bytes& kbdLinkTail, const Bytes& sessionKeyId,
-                                                  const Bytes& sessionKey, std::string* error) {
-    const Bytes plaintext = makeDeviceDataPlaintextForInnerBody(
-        makeSettingsBodyFromTemplateRows(templateRows, localHostName, localChannel, localKeyboardChannel, peerHostName,
-                                         peerChannel, peerKeyboardChannel, settingsCounter, peerEnabled, localEnabled),
-        flowSlotFromLocalChannel(localChannel), kSettingsInnerPad, kSettingsOuterPad, bootstrapKeyId, bootstrapKey,
-        kbdLinkTail, error);
-    if (plaintext.empty())
-        return {};
-    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
-}
-
-Bytes makeInitiateFlowDeviceDataPlaintext(std::uint32_t channel, std::uint32_t direction, float normalizedPosition,
-                                          int innerRandomLength, int outerRandomLength, const Bytes& bootstrapKeyId,
-                                          const Bytes& bootstrapKey, std::string* error) {
-    return makeDeviceDataPlaintextForInnerBody(makeInitiateFlowBody(direction, normalizedPosition), channel,
-                                               innerRandomLength, outerRandomLength, bootstrapKeyId, bootstrapKey,
-                                               error);
-}
-
-Bytes makeInitiateFlowDeviceDataFrame(std::uint32_t channel, std::uint32_t direction, float normalizedPosition,
-                                      int innerRandomLength, int outerRandomLength, const Bytes& bootstrapKeyId,
-                                      const Bytes& bootstrapKey, const Bytes& sessionKeyId, const Bytes& sessionKey,
-                                      std::string* error) {
-    const Bytes plaintext =
-        makeInitiateFlowDeviceDataPlaintext(channel, direction, normalizedPosition, innerRandomLength,
-                                            outerRandomLength, bootstrapKeyId, bootstrapKey, error);
-    if (plaintext.empty())
-        return {};
-    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
-}
-
-Bytes makeInitiateFlowDeviceDataPlaintext(std::uint32_t channel, std::uint32_t direction, float normalizedPosition,
-                                          const Bytes& bootstrapKeyId, const Bytes& bootstrapKey, std::string* error) {
-    const bool reverseDirection = direction == 0;
-    return makeInitiateFlowDeviceDataPlaintext(
-        channel, direction, normalizedPosition,
-        reverseDirection ? kInitiateFlowReverseInnerPad : kInitiateFlowForwardInnerPad,
-        reverseDirection ? kInitiateFlowReverseOuterPad : kInitiateFlowForwardOuterPad, bootstrapKeyId, bootstrapKey,
-        error);
-}
-
-Bytes makeInitiateFlowDeviceDataFrame(std::uint32_t channel, std::uint32_t direction, float normalizedPosition,
-                                      const Bytes& bootstrapKeyId, const Bytes& bootstrapKey, const Bytes& sessionKeyId,
-                                      const Bytes& sessionKey, std::string* error) {
-    const Bytes plaintext = makeInitiateFlowDeviceDataPlaintext(channel, direction, normalizedPosition, bootstrapKeyId,
-                                                                bootstrapKey, error);
-    if (plaintext.empty())
-        return {};
-    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
-}
-
-Bytes makeInitiateFlowDeviceDataPlaintext(std::uint32_t channel, bool reverseDirection, const Bytes& bootstrapKeyId,
-                                          const Bytes& bootstrapKey, std::string* error) {
-    return makeInitiateFlowDeviceDataPlaintext(
-        channel, reverseDirection ? 0u : 1u, reverseDirection ? kFlowEdgePositionReverse : kFlowEdgePositionForward,
-        reverseDirection ? kInitiateFlowReverseInnerPad : kInitiateFlowForwardInnerPad,
-        reverseDirection ? kInitiateFlowReverseOuterPad : kInitiateFlowForwardOuterPad, bootstrapKeyId, bootstrapKey,
-        error);
-}
-
-Bytes makeInitiateFlowDeviceDataFrame(std::uint32_t channel, bool reverseDirection, const Bytes& bootstrapKeyId,
-                                      const Bytes& bootstrapKey, const Bytes& sessionKeyId, const Bytes& sessionKey,
-                                      std::string* error) {
-    return makeInitiateFlowDeviceDataFrame(
-        channel, reverseDirection ? 0u : 1u, reverseDirection ? kFlowEdgePositionReverse : kFlowEdgePositionForward,
-        reverseDirection ? kInitiateFlowReverseInnerPad : kInitiateFlowForwardInnerPad,
-        reverseDirection ? kInitiateFlowReverseOuterPad : kInitiateFlowForwardOuterPad, bootstrapKeyId, bootstrapKey,
-        sessionKeyId, sessionKey, error);
-}
-
-Bytes makeSetCurrentHostDeviceDataPlaintext(std::uint32_t channel, const Bytes& bootstrapKeyId,
-                                            const Bytes& bootstrapKey, std::string* error) {
-    return makeDeviceDataPlaintextForInnerBody(makeSetCurrentHostBody(channel), channel, kSetCurrentHostInnerPad,
-                                               kSetCurrentHostOuterPad, bootstrapKeyId, bootstrapKey, error);
-}
-
-Bytes makeSetCurrentHostDeviceDataFrame(std::uint32_t channel, const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
-                                        const Bytes& sessionKeyId, const Bytes& sessionKey, std::string* error) {
-    const Bytes plaintext = makeSetCurrentHostDeviceDataPlaintext(channel, bootstrapKeyId, bootstrapKey, error);
-    if (plaintext.empty())
-        return {};
-    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
-}
-
 Bytes makeGlobalSetOwnerFrame(const std::string& localHostName, const Bytes& sessionKeyId, const Bytes& sessionKey,
                               std::string* error) {
     return makeGlobalSetOwnerFrame(localHostName, SetOwnerPayload{"", 0, localHostName, 2}, sessionKeyId, sessionKey,
@@ -314,21 +75,6 @@ Bytes makeHeartbeatEchoFrame(const Bytes& heartbeatBody, const Bytes& sessionKey
     return makeWrappedMarconiFrame(heartbeatBody, kHeartbeatPad, sessionKeyId, sessionKey, error);
 }
 
-bool extractDeviceDataInnerFrame(const Bytes& devicePayload, Bytes* innerFrame, std::string* error) {
-    auto result = extractDeviceDataInnerFrameResult(devicePayload);
-    if (!result) {
-        setFlowProtocolError(error, result.error().message());
-        return false;
-    }
-    if (innerFrame)
-        *innerFrame = std::move(result.value());
-    return true;
-}
-
-core::Result<Bytes> extractDeviceDataInnerFrameResult(const Bytes& devicePayload) {
-    return deviceInnerFrameWithIdentity(legacyProtocolIdentity(), devicePayload);
-}
-
 core::Result<Bytes> deviceInnerFrameWithIdentity(const ProtocolIdentity& context, const Bytes& devicePayload) {
     const auto& identity = context.device;
     if (devicePayload.size() < identity.size() || devicePayload.substr(0, identity.size()) != identity)
@@ -351,31 +97,6 @@ core::Result<Bytes> deviceInnerFrameWithIdentity(const ProtocolIdentity& context
     static_cast<void>(cursor.take(allocatorLength, "DeviceData allocator truncated"));
     const auto innerFrame = cursor.take(innerLength, "DeviceData inner frame truncated");
     return cursor.finish(Bytes(innerFrame));
-}
-
-bool decryptInnerDeviceData(const Bytes& devicePayload, const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
-                            std::string* innerClass, Bytes* innerPayload, std::string* error) {
-    Bytes innerFrameBytes;
-    if (!extractDeviceDataInnerFrame(devicePayload, &innerFrameBytes, error))
-        return false;
-
-    Frame innerFrame;
-    if (!parseMarconiFrame(innerFrameBytes, &innerFrame, error))
-        return false;
-
-    if (innerFrame.keyId != bootstrapKeyId) {
-        setFlowProtocolError(error, "DeviceData inner keyId is not bootstrap");
-        return false;
-    }
-
-    Bytes innerPlaintext;
-    if (!decryptAesGcm(innerFrame, bootstrapKey, &innerPlaintext, error))
-        return false;
-
-    const auto offset = plaintextPacketOffset(innerPlaintext);
-    const Bytes innerBody =
-        offset.has_value() ? innerPlaintext.substr(static_cast<std::size_t>(offset.value())) : innerPlaintext;
-    return parseFarsPacket(innerBody, innerClass, innerPayload);
 }
 
 Bytes extractDeviceDataSettingsTail(const Bytes& devicePayload, const Bytes& bootstrapKeyId) {
@@ -403,4 +124,4 @@ Bytes extractDeviceDataSettingsTail(const Bytes& devicePayload, const Bytes& boo
     return devicePayload.substr(headerEnd + innerFrameLen, kSettingsTailBytes);
 }
 
-}  // namespace logi::flow::lib
+}

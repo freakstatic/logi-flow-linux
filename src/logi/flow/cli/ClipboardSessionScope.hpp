@@ -4,8 +4,6 @@
 
 namespace logi::flow::cli {
 
-// Pairing/advertised local data survives reconnect, outstanding remote requests
-// and prepared frames encrypted with a previous session's keys do not.
 class ClipboardSessionScope {
 public:
     explicit ClipboardSessionScope(ClipboardSyncState& state) : _state(state) { resetClipboardSession(_state); }
@@ -17,4 +15,4 @@ private:
     ClipboardSyncState& _state;
 };
 
-}  // namespace logi::flow::cli
+}

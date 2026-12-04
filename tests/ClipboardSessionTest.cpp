@@ -394,7 +394,6 @@ void testBackgroundServingAndAdvertisementValidation() {
     response = session.receive();
     require(response.klass == "ErrorPacket", "oversized requested range was not rejected");
 
-    // A stale advertised identity must not read a replacement file, even with the same path/size.
     session.state.localFileDescriptors[0].sourceInode ^= 1;
     session.inject(flow::makeGetFileDataBody("remote", "files", "changed", source.path, source.descriptor, 0, 4));
     response = awaitWorkerResponse(session);
@@ -435,7 +434,7 @@ void testSameSizeEditRejectsRemainingRanges() {
     require(awaitWorkerResponse(session).klass == "FileDataPacket", "initial source range failed");
     cli::UniqueFd fd(open(source.path.c_str(), O_WRONLY | O_CLOEXEC));
     require(fd && pwrite(fd.get(), "ABCDEFGHIJ", 10, 0) == 10, "synthetic same-size edit failed");
-    // Force a distinct nanosecond mtime even on coarse/fast test filesystems.
+
     const timespec dates[2]{
         {0, UTIME_OMIT}, {source.descriptor.sourceMtimeSeconds, source.descriptor.sourceMtimeNanoseconds == 1 ? 2 : 1}};
     require(futimens(fd.get(), dates) == 0, "synthetic modification timestamp failed");
@@ -581,7 +580,7 @@ void testExplicitPacketAndCompletionFailuresCloseSession() {
     }
 }
 
-}  // namespace
+}
 
 int main() {
     try {

@@ -7,7 +7,6 @@
 #include <iostream>
 
 int main(int argc, char** argv) {
-    // This adapter test must never connect to the user's real desktop clipboard.
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
     const auto clipboard = logi::flow::ui::qtClipboardAccess();

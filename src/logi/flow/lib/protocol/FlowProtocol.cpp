@@ -8,35 +8,10 @@
 #include <cmath>
 #include <exception>
 #include <limits>
-#include <mutex>
 #include <span>
 #include <string_view>
 
 namespace logi::flow::lib {
-
-namespace {
-
-Bytes fallbackDeviceIdentity() {
-    bool ok = false;
-    return hexToBytes(std::string(kFallbackIdentityHex), &ok, nullptr);
-}
-
-std::mutex& deviceIdentityMutex() {
-    static std::mutex mutex;
-    return mutex;
-}
-
-std::optional<Bytes>& configuredDeviceIdentityStorage() {
-    static std::optional<Bytes> identity;
-    return identity;
-}
-
-Bytes& configuredKeyboardIdentityStorage() {
-    static Bytes identity;
-    return identity;
-}
-
-}  // namespace
 
 Bytes encodeSizeT(std::uint64_t value) {
     WireWriter writer(encodedSizeTWidth(value));
@@ -141,7 +116,7 @@ core::Result<FarsPacket> parseFarsPacketResult(const Bytes& body) {
             return core::Error(core::ErrorCode::Protocol, "FARS packet class missing");
         if (body.size() - cursor < 3)
             return core::Error(core::ErrorCode::Protocol, "FARS packet header truncated");
-        cursor += 2;  // Preserve existing version handling.
+        cursor += 2;
         int width = 0;
         const auto length = readEncodedSizeT(body, static_cast<int>(cursor), &width);
         if (width <= 0)
@@ -222,12 +197,10 @@ std::string extractPeerHostName(const Bytes& plaintext) {
 }
 
 std::optional<std::uint32_t> extractDiscoveryFlowChannel(const Bytes& payload) {
-    if (payload.size() < 12)
+    constexpr std::size_t kDeviceIdentityBytes = 8;
+    if (payload.size() < kDeviceIdentityBytes + sizeof(std::uint32_t))
         return std::nullopt;
-    const auto identity = deviceIdentity();
-    if (payload.size() < identity.size() + sizeof(std::uint32_t))
-        return std::nullopt;
-    return readNetworkValue<std::uint32_t>(payload, static_cast<int>(identity.size()));
+    return readNetworkValue<std::uint32_t>(payload, static_cast<int>(kDeviceIdentityBytes));
 }
 
 std::optional<DiscoveryObservation> parseDiscoveryDatagram(const Bytes& datagram, const Bytes& bootstrapKeyId,
@@ -256,35 +229,6 @@ std::optional<DiscoveryObservation> parseDiscoveryDatagram(const Bytes& datagram
     };
 }
 
-// nextFlowChannel() and flowSlotFromLocalChannel() are header-only constexpr.
-
-Bytes buildDiscoveryBody(std::uint32_t channel, std::uint8_t presenceFlag) {
-    return discoveryBodyWithIdentity(legacyProtocolIdentity(), DiscoveryKind::Initiate, {}, channel, presenceFlag, {});
-}
-
-Bytes buildDiscoveryPlaintext(std::uint32_t channel, std::string* error, std::uint8_t presenceFlag, int randomLength) {
-    return wrapPlaintext(buildDiscoveryBody(channel, presenceFlag), randomLength, error);
-}
-
-Bytes makeDiscoveryFrame(std::uint32_t channel, const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
-                         std::string* error, std::uint8_t presenceFlag, int randomLength) {
-    const Bytes plaintext = buildDiscoveryPlaintext(channel, error, presenceFlag, randomLength);
-    if (plaintext.empty())
-        return {};
-    return buildMarconiFrame(bootstrapKeyId, bootstrapKey, plaintext, error);
-}
-
-Bytes buildBeaconBody(const std::string& hostName, std::uint32_t channel, std::uint8_t presenceFlag,
-                      const Bytes& tail) {
-    return discoveryBodyWithIdentity(legacyProtocolIdentity(), DiscoveryKind::Beacon, hostName, channel, presenceFlag,
-                                     tail);
-}
-
-Bytes buildPingBody(const std::string& hostName, std::uint32_t channel, std::uint8_t presenceFlag) {
-    return discoveryBodyWithIdentity(legacyProtocolIdentity(), DiscoveryKind::Ping, hostName, channel, presenceFlag,
-                                     {});
-}
-
 Bytes discoveryBodyWithIdentity(const ProtocolIdentity& identity, DiscoveryKind kind, const std::string& host,
                                 std::uint32_t channel, std::uint8_t presence, const Bytes& beaconTail) {
     const bool initiate = kind == DiscoveryKind::Initiate;
@@ -302,19 +246,6 @@ Bytes discoveryBodyWithIdentity(const ProtocolIdentity& identity, DiscoveryKind 
                           : kind == DiscoveryKind::Beacon ? "BeaconPacket"
                                                           : "PingPacket",
                           initiate ? 1 : 2, std::move(payload).take());
-}
-
-Bytes makeBeaconFrame(const std::string& hostName, std::uint32_t channel, const Bytes& bootstrapKeyId,
-                      const Bytes& bootstrapKey, std::string* error, std::uint8_t presenceFlag, int randomLength,
-                      const Bytes& tail) {
-    return makeWrappedMarconiFrame(buildBeaconBody(hostName, channel, presenceFlag, tail), randomLength, bootstrapKeyId,
-                                   bootstrapKey, error);
-}
-
-Bytes makePingFrame(const std::string& hostName, std::uint32_t channel, const Bytes& bootstrapKeyId,
-                    const Bytes& bootstrapKey, std::string* error, std::uint8_t presenceFlag, int randomLength) {
-    return makeWrappedMarconiFrame(buildPingBody(hostName, channel, presenceFlag), randomLength, bootstrapKeyId,
-                                   bootstrapKey, error);
 }
 
 void setFlowProtocolError(std::string* error, std::string message) {
@@ -338,6 +269,11 @@ bool captureCurrentException(std::string* error, std::string_view fallback) {
     return false;
 }
 
+Bytes defaultDeviceIdentity() {
+    bool ok = false;
+    return hexToBytes(std::string(kFallbackIdentityHex), &ok, nullptr);
+}
+
 Bytes makeDeviceIdentityFromUniq(std::string_view uniq) {
     std::string hex;
     hex.reserve(uniq.size());
@@ -352,56 +288,16 @@ Bytes makeDeviceIdentityFromUniq(std::string_view uniq) {
     if (!ok || uniqBytes.size() < 4)
         return {};
 
-    Bytes identity = fallbackDeviceIdentity().substr(0, 4);
+    Bytes identity = defaultDeviceIdentity().substr(0, 4);
     identity.append(uniqBytes.substr(uniqBytes.size() - 4));
     return identity;
 }
 
-void setConfiguredDeviceIdentity(Bytes identity) {
-    std::lock_guard lock(deviceIdentityMutex());
-    if (identity.size() == 8)
-        configuredDeviceIdentityStorage() = std::move(identity);
-    else
-        configuredDeviceIdentityStorage().reset();
-}
-
-void clearConfiguredDeviceIdentity() {
-    std::lock_guard lock(deviceIdentityMutex());
-    configuredDeviceIdentityStorage().reset();
-}
-
-void setConfiguredKeyboardIdentity(Bytes identity) {
-    std::lock_guard lock(deviceIdentityMutex());
-    configuredKeyboardIdentityStorage() =
-        identity.size() == 8 && readU32BeAt(identity, 0) != 0xffffffffu && readU32BeAt(identity, 4) != 0xffffffffu
-            ? std::move(identity)
-            : Bytes{};
-}
-
-Bytes configuredKeyboardIdentity() {
-    std::lock_guard lock(deviceIdentityMutex());
-    return configuredKeyboardIdentityStorage();
-}
-
-ProtocolIdentity legacyProtocolIdentity() {
-    std::lock_guard lock(deviceIdentityMutex());
-    return {configuredDeviceIdentityStorage().value_or(fallbackDeviceIdentity()), configuredKeyboardIdentityStorage()};
-}
-
-ProtocolIdentity legacyIdentitySnapshot() {
-    return legacyProtocolIdentity();
-}
-
-// --- deviceIdentity() is in the logi::flow::lib namespace (not anonymous) so that
-//     all functions in this TU, including those in the anonymous namespace
-//     above, can call it.
-
-Bytes deviceIdentity() {
-    std::lock_guard lock(deviceIdentityMutex());
-    const auto& identity = configuredDeviceIdentityStorage();
-    if (identity.has_value())
-        return *identity;
-    return fallbackDeviceIdentity();
+ProtocolIdentity makeProtocolIdentityForUniq(std::string_view uniq) {
+    Bytes device = makeDeviceIdentityFromUniq(uniq);
+    if (device.empty())
+        device = defaultDeviceIdentity();
+    return {std::move(device), {}};
 }
 
 Bytes makeFarsPacket(std::string_view packetClass, std::uint16_t version, const Bytes& payload) {
@@ -473,8 +369,6 @@ bool replacePacketHostAndResize(Bytes* body, const std::string& hostName, std::s
     body->replace(payloadOffset, static_cast<std::size_t>(oldHostLengthSize) + static_cast<std::size_t>(oldHostLength),
                   encodeSizeT(newHost.size()) + newHost);
 
-    // The body still contains the OLD size prefix. Compute the payload from
-    // its unchanged start, not a guessed new prefix width (which can oscillate).
     body->replace(sizeOffset + 2, oldPacketSizeLength, encodeSizeT(body->size() - payloadOffset));
     return true;
 }
@@ -495,10 +389,6 @@ Bytes makeWrappedMarconiFrame(const Bytes& body, int randomLength, const Bytes& 
     return buildMarconiFrame(keyId, key, plaintext, error);
 }
 
-Bytes makeDeviceConnectBody(const char* packetClass, const std::string& hostName, std::uint32_t channel) {
-    return deviceConnectBodyWithIdentity(legacyProtocolIdentity(), packetClass, hostName, channel);
-}
-
 Bytes deviceConnectBodyWithIdentity(const ProtocolIdentity& identity, const char* packetClass,
                                     const std::string& hostName, std::uint32_t channel) {
     WireWriter payload(identity.device.size() + sizeof(std::uint32_t) + encodedSizeTWidth(hostName.size()) +
@@ -507,18 +397,6 @@ Bytes deviceConnectBodyWithIdentity(const ProtocolIdentity& identity, const char
     payload.be32(channel);
     payload.string(hostName);
     return makeFarsPacket(packetClass, 1, std::move(payload).take());
-}
-
-Bytes makeClientDeviceConnectBody(const std::string& hostName, std::uint32_t channel) {
-    return makeDeviceConnectBody("ClientDeviceConnectPacket", hostName, channel);
-}
-
-Bytes makeServerDeviceConnectBody(const std::string& hostName, std::uint32_t channel) {
-    return makeDeviceConnectBody("ServerDeviceConnectPacket", hostName, channel);
-}
-
-std::optional<DeviceConnectInfo> parseDeviceConnectPayload(const Bytes& payload) {
-    return deviceConnectWithIdentity(legacyProtocolIdentity(), payload);
 }
 
 std::optional<DeviceConnectInfo> deviceConnectWithIdentity(const ProtocolIdentity& context, const Bytes& payload) {
@@ -582,11 +460,7 @@ Bytes makeSetOwnerBody(const SetOwnerPayload& owner) {
 core::Result<SetOwnerPayload> parseSetOwnerPayloadResult(const Bytes& payload) {
     if (payload.size() > 4096)
         return core::Error(core::ErrorCode::Protocol, "SetOwnerPacket exceeds limit");
-    // Native SetOwnerPacket::Read: S(previousHost), u8, S(currentHost), u8.
-    // OnConnected supplies SystemInfo's OS byte, not an enabled boolean.
-    // Preserve unknown OS values; this parser does not decide ownership.
-    // Bound strings before allocating; upstream Serializer string reads
-    // trust a peer-declared SizeT length.
+
     WireCursor cursor(payload);
     auto readHost = [&]() -> std::string {
         auto host = cursor.string(1024, "SetOwnerPacket host length invalid", "SetOwnerPacket host truncated");
@@ -687,4 +561,4 @@ core::Result<GlobalDataPayload> parseGlobalDataPayloadResult(const Bytes& payloa
     return std::move(*complete);
 }
 
-}  // namespace logi::flow::lib
+}

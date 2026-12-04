@@ -10,8 +10,6 @@
 
 namespace logi::flow::control {
 
-// Local TCP control fields, not Flow wire-packet names. Keep producer and
-// consumer spellings together; formatting remains compatible with existing CLI clients.
 inline constexpr char kMoveSequence[] = "peerFlow.seq";
 inline constexpr char kMoveDirection[] = "peerFlow.direction";
 inline constexpr char kMovePosition[] = "peerFlow.position";
@@ -49,4 +47,4 @@ inline std::string formatFlowStatus(const FlowStatus& status, std::string_view p
     return out.str();
 }
 
-}  // namespace logi::flow::control
+}

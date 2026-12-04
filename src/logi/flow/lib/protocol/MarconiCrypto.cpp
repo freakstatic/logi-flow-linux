@@ -37,7 +37,7 @@ const EVP_MD* resolveDigest(const char* digestName, std::string* error) {
     return md;
 }
 
-}  // namespace
+}
 
 Bytes hexToBytes(std::string hex, bool* ok, std::string* error) {
     std::erase_if(hex, [](unsigned char ch) { return std::isspace(ch) || ch == ':' || ch == '_' || ch == '-'; });
@@ -103,8 +103,6 @@ Bytes deriveFromSecretAndSalt(const Bytes& secret, const Bytes& salt, int keyLen
         return {};
     }
 
-    // Matches thekogans::crypto::SymmetricKey::FromSecretAndSalt:
-    // D_i = H^count(D_{i-1} || secret || salt), concatenated to keyLength bytes.
     const auto targetLength = static_cast<std::size_t>(keyLength);
     Bytes key;
     key.reserve(targetLength);
@@ -420,4 +418,4 @@ Bytes randomBytes(int length, std::string* error) {
     return out;
 }
 
-}  // namespace logi::flow::lib
+}

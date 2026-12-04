@@ -1,4 +1,3 @@
-
 #include "logi/flow/cli/AdvertisingState.hpp"
 
 #include "logi/flow/cli/CliCommon.hpp"
@@ -86,4 +85,4 @@ bool AdvertisingState::clearRemovePendingGuard(const char* reason, logi::flow::c
     return wasGuarded;
 }
 
-}  // namespace logi::flow::cli
+}

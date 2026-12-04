@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #pragma once
 
 #include <unistd.h>
@@ -58,4 +56,4 @@ int runTestSuite(std::string_view suiteName, F&& body) {
     }
 }
 
-}  // namespace logi::test
+}

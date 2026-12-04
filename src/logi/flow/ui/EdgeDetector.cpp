@@ -79,14 +79,10 @@ double normalizedScreenHorizontalPosition(const QRect& screen, double x) {
     return (x - static_cast<double>(screen.left())) / span;
 }
 
-}  // namespace
+}
 
 EdgeDetector::EdgeDetector(QObject* parent) : QObject(parent) {
     updateScreenGeometry();
-
-    // Re-read screen geometry when screens change
-    // QGuiApplication doesn't inherit QObject in Qt5, so we use
-    // QGuiApplication::screens() periodically instead.
 }
 
 EdgeDetector::~EdgeDetector() {
@@ -113,7 +109,6 @@ void EdgeDetector::updateScreenGeometry() {
     _screen_height = total.height();
 
     if (!_cursor_initialized) {
-        // Start cursor in center of screen
         _cursor_x = _screen_width / 2.0;
         _cursor_y = _screen_height / 2.0;
         _cursor_initialized = true;
@@ -156,9 +151,6 @@ void EdgeDetector::setCursorPosition(double x, double y, bool disarmIfAtEdge) {
         _cursor_y = cursor.y();
     }
 
-    // Peer Flow handoff intentionally places the cursor on an edge. Do not let
-    // that synthetic placement immediately trigger a local outbound switch;
-    // re-arm only after the cursor moves away from the exposed desktop edge.
     bool onExposedEdge = false;
     if (currentScreen.isValid()) {
         const QPoint point(qRound(_cursor_x), qRound(_cursor_y));
@@ -181,8 +173,6 @@ void EdgeDetector::setCursorPosition(double x, double y, bool disarmIfAtEdge) {
 
 bool EdgeDetector::syncCursorPositionFromSystem(bool disarmIfAtEdge) {
     if (QThread::currentThread() != thread()) {
-        // Never block the input worker on the GUI: stop() joins that worker
-        // on the GUI thread. Coalesce requests and invalidate them on stop.
         if (_cursor_sync_pending.exchange(true))
             return true;
         const auto generation = _generation.load();
@@ -201,7 +191,7 @@ bool EdgeDetector::syncCursorPositionFromSystem(bool disarmIfAtEdge) {
         return invoked;
     }
     if (!supportsSystemCursorPosition())
-        return false;  // Qt Wayland caches per-client positions; never trust it globally.
+        return false;
     const QPoint globalPos = QCursor::pos();
 
     QRect virtualGeometry;
@@ -222,8 +212,6 @@ bool EdgeDetector::syncCursorPositionFromSystem(bool disarmIfAtEdge) {
 
 namespace {
 
-// Returns the eventN device name (e.g. "Logitech MX Master 3") by reading
-// EVIOCGNAME.  Returns an empty string on failure.
 std::string queryEventDeviceName(int fd) {
     std::array<char, 256> namebuf{};
     if (ioctl(fd, EVIOCGNAME(namebuf.size()), namebuf.data()) < 0)
@@ -231,19 +219,14 @@ std::string queryEventDeviceName(int fd) {
     return std::string(namebuf.begin(), std::ranges::find(namebuf, '\0'));
 }
 
-// Extracts the trailing integer from a path like "/dev/input/event12" so we
-// can sort event devices numerically instead of lexicographically
-// (event0, event1, event10, event11, event2, event3, ...).
 int eventNumberFromPath(const QString& path) {
-    const QString base = path.section('/', -1);  // "event12"
-    const QString num = base.section('e', -1);   // "12" (right of last 'e')
+    const QString base = path.section('/', -1);
+    const QString num = base.section('e', -1);
     bool ok = false;
     const int n = num.toInt(&ok);
     return ok ? n : -1;
 }
 
-// Reads a small sysfs file and returns the trimmed contents.
-// Returns an empty string on failure.
 QString readSysfsFile(const QString& path) {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
@@ -251,25 +234,14 @@ QString readSysfsFile(const QString& path) {
     return QTextStream(&f).readAll().trimmed();
 }
 
-// Given a /dev/input/eventN path, returns the HID uniq string from sysfs.
-// The uniq is a stable identifier (e.g. "4c-47-74-93") that can be used
-// to correlate with /dev/hidrawN devices.  Returns empty on failure.
 QString eventDeviceUniq(const QString& eventPath) {
-    const QString base = eventPath.section('/', -1);  // "event9"
+    const QString base = eventPath.section('/', -1);
     return readSysfsFile(QStringLiteral("/sys/class/input/%1/device/uniq").arg(base));
 }
 
-// Given a /dev/input/eventN path, finds the corresponding /dev/hidrawN
-// device via sysfs.  The input device's grandparent directory (the HID
-// device) contains a "hidraw/" subdirectory with the hidrawN name.
-// Returns the /dev/hidrawN path or empty if not found.
 QString eventDeviceToHidraw(const QString& eventPath) {
-    const QString base = eventPath.section('/', -1);  // "event9"
-    // /sys/class/input/eventN/device is a symlink to ../../inputM.
-    // QFileInfo::canonicalFilePath() resolves it to the real path, e.g.:
-    //   /sys/devices/.../0003:046D:4082.000B/input/input29
-    // The HID device is two levels up from input29:
-    //   input29 -> input -> 0003:046D:4082.000B (has hidraw/ subdir)
+    const QString base = eventPath.section('/', -1);
+
     const QString sysfsDevicePath = QStringLiteral("/sys/class/input/%1/device").arg(base);
     const QFileInfo deviceInfo(sysfsDevicePath);
     if (!deviceInfo.exists())
@@ -277,7 +249,7 @@ QString eventDeviceToHidraw(const QString& eventPath) {
     const QString canonical = deviceInfo.canonicalFilePath();
     if (canonical.isEmpty())
         return {};
-    // Go up two levels: input29 -> input -> HID device
+
     const QDir inputDir(canonical);
     const QDir hidDeviceDir(inputDir.absoluteFilePath("../.."));
     const QString hidrawDirPath = hidDeviceDir.absoluteFilePath("hidraw");
@@ -287,12 +259,10 @@ QString eventDeviceToHidraw(const QString& eventPath) {
     const QStringList entries = hidrawDir.entryList(QStringList("hidraw*"), QDir::Dirs | QDir::NoDotAndDotDot);
     if (entries.isEmpty())
         return {};
-    // Use the first hidraw entry (there's typically only one).
+
     return QStringLiteral("/dev/%1").arg(entries.first());
 }
 
-// Checks whether an opened /dev/input/eventN descriptor is a mouse candidate
-// (has EV_REL+EV_KEY, REL_X/REL_Y, BTN_MOUSE, and is not a filtered keyboard/hub).
 bool isMouseCandidateDevice(int fd, const QString& path, std::string& deviceName) {
     unsigned long evbits = 0;
     if (ioctl(fd, EVIOCGBIT(0, sizeof(evbits)), &evbits) < 0)
@@ -306,8 +276,6 @@ bool isMouseCandidateDevice(int fd, const QString& path, std::string& deviceName
     if (!((relbits & (1UL << REL_X)) && (relbits & (1UL << REL_Y))))
         return false;
 
-    // Reject devices that don't have BTN_MOUSE under EV_KEY — many Logitech
-    // keyboards advertise REL_X/REL_Y but aren't pointing devices.
     constexpr size_t kKeyBitsetBytes = (KEY_CNT + 7) / 8;
     constexpr size_t kKeyBitsetWords = (kKeyBitsetBytes + sizeof(unsigned long) - 1) / sizeof(unsigned long);
     std::array<unsigned long, kKeyBitsetWords> keybits{};
@@ -322,8 +290,6 @@ bool isMouseCandidateDevice(int fd, const QString& path, std::string& deviceName
         }
     }
 
-    // Some HID devices (e.g. Logitech MX Keys keyboard) advertise BTN_MOUSE on
-    // top of REL_X/REL_Y; also skip USB receiver hub nodes.
     deviceName = queryEventDeviceName(fd);
     const auto devNameLower = QString::fromStdString(deviceName).toLower();
     static const QSet<QString> kSkipNameNeedles = {
@@ -349,7 +315,7 @@ std::vector<pollfd> buildDevicePollList(const std::vector<core::UniqueFd>& fds, 
     return pending;
 }
 
-}  // namespace
+}
 
 QStringList EdgeDetector::findMouseDevices() const {
     QStringList devices;
@@ -357,12 +323,8 @@ QStringList EdgeDetector::findMouseDevices() const {
 
     QDir dir("/dev/input");
     QStringList entries = dir.entryList(QStringList("event*"), QDir::Files | QDir::System, QDir::Name);
-    // Sort numerically so event4 beats event11 in iteration order; otherwise
-    // a multi-device keyboard (e.g. event11) can be picked over the actual
-    // mouse (e.g. event4) just because "11" < "4" lexically.
-    // Qt5 QStringList iterators return int from operator- rather than difference_type,
-    // so use std::sort instead of std::ranges::sort here.
-    std::sort(entries.begin(), entries.end(), [](const QString& a, const QString& b) {
+
+    std::ranges::sort(entries, [](const QString& a, const QString& b) {
         const int na = eventNumberFromPath("/dev/input/" + a);
         const int nb = eventNumberFromPath("/dev/input/" + b);
         return na < nb;
@@ -378,7 +340,6 @@ QStringList EdgeDetector::findMouseDevices() const {
         if (!isMouseCandidateDevice(fdGuard.get(), path, devName))
             continue;
 
-        // Close before sysfs lookup; fdGuard ensures no leak or double-close.
         fdGuard.reset();
         const QString qName = QString::fromStdString(devName);
         const QString qUniq = eventDeviceUniq(path);
@@ -409,8 +370,6 @@ int EdgeDetector::openDevices(const QStringList& devices) {
         return -1;
     }
 
-    // If the user pinned a specific device, only open that one.  The probe
-    // would just confirm what the user already told us.
     QStringList toOpen = devices;
     QString preferredPath;
     {
@@ -422,18 +381,10 @@ int EdgeDetector::openDevices(const QStringList& devices) {
         if (idx >= 0) {
             toOpen = QStringList{preferredPath};
         } else {
-            // Stale preference (device unplugged) — fall through to auto.
             qDebug() << "EdgeDetector: preferred device" << preferredPath << "not found, falling back to probe";
         }
     }
 
-    // Open every candidate mouse.  Earlier logic only opened the first one,
-    // but a host can have multiple real mice (e.g. unifying receiver mouse
-    // on event4 plus a direct-USB MX Master 3 on event9) and only the one
-    // the user is actually moving will produce events.  `start()` runs a
-    // short probe and closes the silent ones — that avoids latching onto
-    // a wrong device (e.g. an idle receiver mouse) when the active mouse
-    // is on a different HID node.
     for (const QString& path : toOpen) {
         core::UniqueFd fd(open(path.toLatin1().constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
         if (!fd)
@@ -443,10 +394,6 @@ int EdgeDetector::openDevices(const QStringList& devices) {
     if (_fds.empty())
         return -1;
 
-    // Default selection: the first device.  The probe in readLoop() may
-    // promote a different one if it sees motion on another fd.  When the
-    // user has pinned a device, _fds has exactly one element, so the
-    // probe is a no-op.
     const int primaryFd = _fds.front().get();
     _selected_device_name = QString::fromStdString(queryEventDeviceName(primaryFd));
     input_absinfo absInfo{};
@@ -474,11 +421,9 @@ bool EdgeDetector::start() {
     if (_running.load()) {
         return true;
     }
-    stop();  // Also reap a worker that exited on an input error.
+    stop();
 
     if (!supportsSystemCursorPosition()) {
-        // Do not open a motion worker whose cursor source cannot confirm
-        // desktop positions. Candidate refresh is an independent UI operation.
         emit errorOccurred(tr("Evdev global edges require native X11; select the InputCapture portal on Wayland"));
         return false;
     }
@@ -501,12 +446,6 @@ bool EdgeDetector::start() {
 
     qDebug() << "EdgeDetector: started monitoring" << _fds.size() << "input device(s)";
 
-    // Start read loop in a background thread.  We intentionally do NOT
-    // connect QThread::finished to a closeDevices() slot: when stop()+start()
-    // are called in quick succession (e.g. user changes the device picker),
-    // the old thread's queued finished() signal would fire after the new
-    // thread has already opened its fds, closing them out from under the
-    // new readLoop().  stop() calls closeDevices() explicitly instead.
     _thread = QThread::create([this]() { readLoop(); });
     _thread->start();
     return true;
@@ -519,9 +458,6 @@ void EdgeDetector::stop() {
         static_cast<void>(::write(_wake_fd.get(), &one, sizeof(one)));
     }
     if (_thread) {
-        // poll() wakes immediately on _wake_fd (or bounded timeout when
-        // tests launch readLoop directly without start()). Never close
-        // descriptors while their worker is alive.
         _thread->wait();
         delete _thread;
         _thread = nullptr;
@@ -547,8 +483,7 @@ void EdgeDetector::probeActiveDevice() {
     constexpr auto kProbeDuration = std::chrono::milliseconds(1500);
     constexpr auto kComparisonWindow = std::chrono::milliseconds(200);
     std::optional<ProbeClock::time_point> firstPointerMotion;
-    // Observe briefly after the first pointer-axis event so simultaneous
-    // devices can be compared. Scroll-only events must not select a mouse.
+
     while (ProbeClock::now() - probeStart < kProbeDuration && _running.load()) {
         const int r = poll(pending.data(), pending.size(), 100);
         if (r < 0 && errno != EINTR)
@@ -568,7 +503,7 @@ void EdgeDetector::probeActiveDevice() {
                         firstPointerMotion = ProbeClock::now();
                 }
                 if (++drained > 64)
-                    break;  // don't get stuck behind a flood
+                    break;
             }
         }
         if (firstPointerMotion.has_value() && ProbeClock::now() - *firstPointerMotion >= kComparisonWindow)
@@ -608,8 +543,6 @@ void EdgeDetector::probeActiveDevice() {
         emitStatus(tr("probe: no motion on any of %1 devices, keeping first").arg(_fds.size()));
     }
 
-    // Close every other fd via UniqueFd erasure so the main loop only consumes
-    // motion from the active device.
     std::erase_if(_fds, [winnerFd](const core::UniqueFd& fd) { return fd.get() != winnerFd; });
 }
 
@@ -646,7 +579,7 @@ void EdgeDetector::readLoop() {
             break;
         }
         if (ret == 0)
-            continue;  // timeout, check _running
+            continue;
 
         bool inputFailed = false;
         for (const auto& device : pending) {
@@ -689,9 +622,7 @@ void EdgeDetector::checkConfirmedCursor(const QPoint& globalPosition) {
     std::lock(geometryLock, cursorLock);
     if (!_running.load() || !_virtual_geometry.isValid())
         return;
-    // Evaluate the supplied confirmation, never the estimate concurrently
-    // modified by the input worker. Reject gaps/out-of-layout points, don't snap
-    // them onto a synthetic edge.
+
     const QPoint point = globalPosition - _virtual_geometry.topLeft();
     QRect screen;
     for (const QRect& candidate : _screen_geometries)
@@ -740,9 +671,7 @@ void EdgeDetector::checkConfirmedCursor(const QPoint& globalPosition) {
 void EdgeDetector::processEvent(int fd) {
     input_event ev{};
     bool sawPointerMotion = false;
-    // A continuously active device must not starve edge checks or shutdown.
-    // Raw evdev deltas never authorize an edge (checkConfirmedCursor reads
-    // QCursor::pos() on the GUI thread), so only detect pointer motion here.
+
     for (int drained = 0; drained < 256 && _running.load(); ++drained) {
         const ssize_t n = read(fd, &ev, sizeof(ev));
         if (n != sizeof(ev))
@@ -757,4 +686,4 @@ void EdgeDetector::processEvent(int fd) {
         syncCursorPositionFromSystem();
 }
 
-}  // namespace logi::flow::ui
+}

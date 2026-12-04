@@ -327,7 +327,7 @@ SelectedHidTarget selectHidSwitchTargetIndex(const Args& args, const std::vector
     return {std::nullopt, 2};
 }
 
-}  // namespace
+}
 
 int commandHidList(const Args& args, std::ostream& out, std::ostream& err) {
     const std::string timeoutValue = argValue(args, "--timeout-ms");
@@ -360,7 +360,7 @@ HidSwitchResult switchDiscoveredHidToHostIndex(std::uint32_t hostIndex, std::opt
     if (timeoutMs <= 0)
         timeoutMs = 1000;
     const std::uint32_t channel = hostIndex + 1;
-    // A cached discovery represents only an unambiguous index-zero selection.
+
     if (cache && selectedIndex && *selectedIndex != 0)
         cache->target.reset();
     const auto targets =
@@ -448,10 +448,6 @@ HidSwitchResult switchAllDiscoveredHidToChannel(std::uint32_t channel, int timeo
             selected.push_back(i);
     }
 
-    // Prefer keyboard first, mouse last. If moving away from this host, the mouse may
-    // disappear immediately after ChangeHost; keeping it last leaves the daemon able
-    // to switch the keyboard while it is still local. Preserve discovery order within
-    // each bucket instead of sorting through libstdc++'s deprecated temp-buffer path.
     std::vector<std::size_t> nonMouse;
     std::vector<std::size_t> mouse;
     nonMouse.reserve(selected.size());
@@ -619,4 +615,4 @@ int commandHidSwitch(const Args& args, std::ostream& out, std::ostream& err) {
     return switched ? 0 : 1;
 }
 
-}  // namespace logi::flow::cli
+}

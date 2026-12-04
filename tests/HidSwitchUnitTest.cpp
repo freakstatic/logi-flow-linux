@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #include "logi/flow/cli/HidSwitch.hpp"
 
 #include "TestSupport.hpp"
@@ -54,7 +52,7 @@ void testCommandHidSwitchArgumentValidation() {
     }
     {
         std::ostringstream out, err;
-        // Dry-run against a nonexistent explicit path must fail cleanly without touching real hardware.
+
         const int rc = commandHidSwitch(
             {"hid-switch", "--host-index", "1", "--path", "/dev/hidraw-nonexistent-test", "--dry-run"}, out, err);
         require(rc != 0, "nonexistent hidraw path should not succeed");
@@ -68,9 +66,8 @@ void testCommandHidListArgumentValidation() {
                 "non-positive --timeout-ms for hid-list should return 2");
     }
     {
-        // Calling enumerateHidrawDevices must never throw even if sysfs changes or is absent.
         const auto devices = enumerateHidrawDevices();
-        // Verify sorted invariant by path.
+
         for (std::size_t i = 1; i < devices.size(); ++i)
             require(devices[i - 1].path <= devices[i].path, "enumerateHidrawDevices output not sorted");
     }
@@ -83,7 +80,7 @@ void testInferChannelMissingPathFailsSafely() {
     require(!channel.has_value() && !reason.empty(), "missing device path should return nullopt with reason");
 }
 
-}  // namespace
+}
 
 int main() {
     return logi::test::runTestSuite("HidSwitchUnitTest", [] {

@@ -76,7 +76,7 @@ struct Harness {
                         if (!applySucceeds)
                             return false;
                         local = {{}, text.toUtf8()};
-                        controller->localChanged();  // Synchronous desktop change notification.
+                        controller->localChanged();
                         return true;
                     },
                 .applyFiles =
@@ -125,7 +125,7 @@ struct Harness {
 
     void reply(std::size_t index, const QString& text, bool success = true) {
         require(index < requests.size(), "missing expected control request");
-        // Completion may append a new request; don't hold a vector element reference.
+
         const auto complete = requests[index].complete;
         complete(success, text);
     }
@@ -209,7 +209,7 @@ void textAssemblyAndAckRetry() {
     require(h.textApplications == 1 && h.local.text == bytes.left(bytes.size() - 2), "text/UTF-8/NUL trimming changed");
     require(h.command() == "clipboard ack clipboardId=text\n", "text was not acknowledged after application");
     const auto ack = h.last();
-    h.controller->localChanged();  // Delayed change notification must not echo the remote clipboard.
+    h.controller->localChanged();
     require(h.requests.size() == ack + 1, "remote text echoed as a local upload");
     h.reply(ack, {}, false);
     h.status("text");
@@ -244,7 +244,7 @@ void nativeFocusAndConfirmation() {
     h.status("remote");
     require(h.requests.empty() && h.textApplications == 0 && !h.statuses.isEmpty(),
             "background desktop restriction pulled/applied/acknowledged instead of waiting");
-    h.controller->localChanged();  // Native selection offer while focus is returning.
+    h.controller->localChanged();
     h.desktopReady = true;
     h.asynchronousConfirmation = true;
     h.status("remote");
@@ -252,7 +252,7 @@ void nativeFocusAndConfirmation() {
     h.reply(h.last(), textChunk("remote", 0, 3, "new"));
     require(h.confirmations.size() == 1 && h.requests.size() == 2,
             "local-cache match was acknowledged before desktop confirmation");
-    h.local.text = "original local clipboard";  // Compositor rejects our local source.
+    h.local.text = "original local clipboard";
     h.controller->localChanged();
     h.desktopReady = false;
     const auto rejected = h.confirmations.front();
@@ -322,7 +322,7 @@ void portalLocalChangesDoNotWaitForIncomingApplication() {
     h.desktopReady = false;
     h.status("incoming");
     h.local.text = "new user copy";
-    h.controller->localChanged();  // A compositor owner event, not Qt focus refresh.
+    h.controller->localChanged();
     require(h.requests.size() == 1 && h.command().startsWith("clipboard format=text/plain hex="),
             "incoming desktop wait blocked an authoritative outgoing local copy");
     h.reply(0, "ok advertised");
@@ -336,7 +336,7 @@ void portalLocalChangesDoNotWaitForIncomingApplication() {
     ready.desktopReady = false;
     ready.status("remote");
     ready.readable = ready.desktopReady = true;
-    ready.local.text = "cached selection";  // No actual owner-change notification.
+    ready.local.text = "cached selection";
     ready.status("remote");
     require(ready.command() == "clipboard pull\n",
             "portal readiness was incorrectly interpreted as a newer local copy");
@@ -371,7 +371,7 @@ void fileConfirmationAndStaleDesktopCallbacks() {
     require(stale.requests.size() == count && stale.command() == "clipboard pull\n",
             "superseded desktop confirmation acknowledged an old update");
     stale.controller.reset();
-    complete(false);  // A destroyed controller is never accessed.
+    complete(false);
 
     Harness lostFocus;
     lostFocus.local.text = "original";
@@ -387,7 +387,7 @@ void fileConfirmationAndStaleDesktopCallbacks() {
     unconfirmed.local.text = "before";
     unconfirmed.prepareText("remote", "unconfirmed native cache");
     unconfirmed.desktopReady = false;
-    unconfirmed.confirmations.back()(false);  // Timeout can leave Qt's candidate cached locally.
+    unconfirmed.confirmations.back()(false);
     unconfirmed.desktopReady = true;
     unconfirmed.status("remote");
     require(unconfirmed.command() == "clipboard pull\n",
@@ -468,7 +468,7 @@ void staleRepliesAndLocalOwnership() {
     h.reply(h.last(), "ok clipboard acknowledged");
     h.status("local-wins", "peer/session-b");
     const auto oldPull = h.last();
-    h.local = {{}, {}};  // Even an empty unsupported clear supersedes incoming data.
+    h.local = {{}, {}};
     h.controller->localChanged();
     h.reply(oldPull, textMetadata("local-wins", 1));
     require(h.last() == oldPull && h.local.text.isEmpty(), "late remote response overwrote a local clear");
@@ -499,7 +499,7 @@ void uploadSerializationAndRetry() {
     h.controller->localChanged();
     require(h.requests.size() == 1, "local uploads were allowed to race");
     h.reply(0, "ok advertised");
-    h.reply(0, "ok advertised");  // Duplicate completion cannot queue another upload.
+    h.reply(0, "ok advertised");
     QCoreApplication::processEvents();
     require(h.requests.size() == 2 && h.command() == *ui::clipboardTextUploadCommand("latest"),
             "queued upload did not re-read the latest local object");
@@ -599,7 +599,7 @@ void ignoredSelectionCancelsObsoleteWork() {
     h.local = {{first}, {}};
     h.controller->localChanged();
     h.local = {{second}, {}};
-    h.controller->localChanged();  // A newer supported selection was queued.
+    h.controller->localChanged();
     h.local = {{QUrl::fromLocalFile(h.root.path())}, "unsupported directory fallback"};
     for (int i = 0; i < 20; ++i)
         h.controller->localChanged();
@@ -618,7 +618,7 @@ void ignoredSelectionCancelsObsoleteWork() {
     require(remote.requests.size() == 1 && remote.textApplications == 0,
             "ignored local selection allowed an older incoming clipboard to overwrite it");
     remote.status("new-incoming");
-    remote.controller->localChanged();  // Same ignored selection, not a new copy.
+    remote.controller->localChanged();
     remote.reply(1, textMetadata("new-incoming", 1));
     remote.reply(remote.last(), textChunk("new-incoming", 0, 1, "x"));
     require(remote.command() == "clipboard ack clipboardId=new-incoming\n",
@@ -671,7 +671,7 @@ void storageFailuresAndShutdown() {
     const auto pendingAck = h.requests.back().complete;
     h.controller.reset();
     require(QFileInfo::exists(path), "controller shutdown deleted an active clipboard source");
-    pendingAck(false, {});  // A callback outliving the controller is harmless.
+    pendingAck(false, {});
 }
 
 void retentionBound() {
@@ -682,7 +682,7 @@ void retentionBound() {
         h.reply(h.last(), "ok clipboard acknowledged");
         h.local.urls.append(source);
         h.controller->localChanged();
-        h.reply(h.last(), {}, false);  // Each uncertain advertisement pins its received source.
+        h.reply(h.last(), {}, false);
     }
     require(h.directories.size() == 8, "retention fixture did not pin eight sets");
     const auto before = h.requests.size();
@@ -817,7 +817,7 @@ void clipboardSelectionAndAckGenerations() {
     h.controller->observeStatus(target("A", "1", "new"));
     require(h.requests.size() == count, "matching scoped ACK was not retained");
 }
-}  // namespace
+}
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);

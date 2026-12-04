@@ -14,7 +14,7 @@ bool matchesStableIdentity(const ConfiguredFlowDevice& configured, const HidRawD
            matchesHardwareIds(configured, device);
 }
 
-}  // namespace
+}
 
 bool configuredDeviceMatches(const ConfiguredFlowDevice& configured, const HidRawDeviceInfo& device) {
     if (!matchesHardwareIds(configured, device))
@@ -40,4 +40,4 @@ std::optional<HidRawDeviceInfo> resolveConfiguredDevice(const ConfiguredFlowDevi
     return std::nullopt;
 }
 
-}  // namespace logi::flow::cli
+}

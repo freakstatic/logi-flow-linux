@@ -56,8 +56,7 @@ void responseFraming() {
         auto sender = std::async(std::launch::async, [&] { return cli::writeAll(pair.writer.get(), bytes, 1000); });
         const auto result = cli::readControlResponse(pair.reader.get(), 1000);
         require(sender.get(), "large test response write failed");
-        // The oversized read may reject its final recv before appending it;
-        // stream segmentation is not guaranteed to align with the cap.
+
         require(result.complete() == complete && result.response.size() <= cli::kMaxControlLineBytes &&
                     (size > cli::kMaxControlLineBytes || result.response.size() == cli::kMaxControlLineBytes),
                 "response cap or maximum complete line changed");
@@ -156,8 +155,7 @@ void exchangesAndLifetime() {
     require(didClose.wait_for(2s) == std::future_status::ready, "fake server did not reset the connection");
     didClose.get();
     const auto rejected = resetClient.exchange("status\n");
-    // TCP may deliver the RST before send, or after local send acceptance.
-    // Both phases must fail; asserting one phase makes this test racy.
+
     require(rejected.status == cli::ControlExchangeStatus::WriteFailed ||
                 rejected.status == cli::ControlExchangeStatus::ReadFailed,
             "reset socket unexpectedly completed an exchange");
@@ -359,7 +357,7 @@ void clipboardErrorBoundaries() {
                 requests == 1 && output.str().empty() && error.str() == "transport failed\n",
             "failed chunk transport was acknowledged or its diagnostic was duplicated");
 }
-}  // namespace
+}
 
 int main() {
     try {

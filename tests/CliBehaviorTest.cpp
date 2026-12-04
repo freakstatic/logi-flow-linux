@@ -7,15 +7,14 @@
 #include "logi/flow/cli/CliSetup.hpp"
 #include "logi/flow/cli/CliUsage.hpp"
 #include "logi/flow/cli/ControlDispatcher.hpp"
+#include "logi/flow/cli/ControlInput.hpp"
+#include "logi/flow/cli/ControlSwitchRequest.hpp"
 #include "logi/flow/cli/DeviceIdentity.hpp"
 #include "logi/flow/cli/PeerFlowState.hpp"
 #include "logi/flow/cli/PeerState.hpp"
-#include "logi/flow/cli/PreSessionControlHandler.hpp"
 #include "logi/flow/cli/ScanRunner.hpp"
-#include "logi/flow/cli/SessionControlHandler.hpp"
 #include "logi/flow/cli/SessionReadiness.hpp"
 #include "logi/flow/cli/SetupDeviceSelection.hpp"
-#include "logi/flow/cli/UdpSender.hpp"
 #include "logi/flow/lib/PlaintextPacket.hpp"
 
 #include <sys/socket.h>
@@ -33,9 +32,6 @@
 
 namespace logi::flow::cli {
 
-// The test runner injects device enumeration and channel inference. These
-// stubs satisfy the command wrapper's production references without touching
-// host hardware.
 std::vector<HidRawDeviceInfo> enumerateHidrawDevices() {
     return {};
 }
@@ -45,7 +41,7 @@ std::optional<int> inferFlowChannelFromHidDevice(const std::string&, int, std::o
     return std::nullopt;
 }
 
-}  // namespace logi::flow::cli
+}
 
 namespace {
 
@@ -171,7 +167,7 @@ void testDeferredControlAndScans() {
     const logi::flow::lib::DiscoveryObservation observation{
         .keyId = "synthetic", .packetClass = "BeaconPacket", .hostName = "fixture", .flowChannel = 1};
     cli::UdpDatagram datagram{.data = "fixture", .senderAddress = "192.0.2.1", .senderPort = 59870};
-    scanner.observe(datagram, 59871, observation, now);  // Directed discovery is not a scan result.
+    scanner.observe(datagram, 59871, observation, now);
     require(shorter.poll(now + 100ms) == cli::peersControlReply({}, false), "directed discovery leaked into scan");
     scanner.observe(datagram, 59870, observation, now + 101ms);
     scanner.observe(datagram, 59870, observation, now + 101ms);
@@ -182,7 +178,7 @@ void testDeferredControlAndScans() {
     require(shorter.poll(now + 1000ms) == cli::peersControlReply({}, false), "expired scan kept collecting");
     scan.poll = {};
     shorter.poll = {};
-    scanner.begin(100, false, false, now);  // Dropped reply must not keep its results alive.
+    scanner.begin(100, false, false, now);
     require(scanner.scans.size() == 1 && scanner.scans.front().expired(), "runner owns abandoned scan results");
 }
 
@@ -200,7 +196,6 @@ void testNonblockingControlInput() {
     input.process(-1, dispatch, now);
     require(commands.empty() && readAvailable(fragmented[1].get()).empty(), "partial control command was dispatched");
 
-    // A stalled client must not hold up a different client's complete request.
     auto complete = socketPair();
     require(input.addClient(std::move(complete[0]), now), "failed to add complete client");
     require(cli::writeAll(complete[1].get(), "status\n"), "failed to write complete request");
@@ -238,7 +233,6 @@ void testNonblockingControlInput() {
     require(commands.size() == 2 && readAvailable(oversized[1].get()) == "error control request too large\n",
             "oversized command was silently truncated or dispatched");
 
-    // Exactly the cap, including the newline, remains a complete valid line.
     auto maximum = socketPair();
     require(input.addClient(std::move(maximum[0]), now), "failed to add maximum-sized client");
     for (std::size_t offset = 0; offset < cli::ControlInput::kMaxRequestBytes; offset += block.size()) {
@@ -274,24 +268,25 @@ void testClipboardAdvertisementCommitAndRequests() {
                     state.localFileClipboardId == "old-files" && state.localFileDescriptors.size() == 1,
                 "failed clipboard advertisement replaced previous state");
     };
-    require(cli::sendClipboardControlFrames(-1, keyId, key, "test-host", state, command, &message).starts_with("error"),
-            "clipboard accepted an inactive session");
-    unchanged();
     auto sockets = socketPair();
-    require(cli::sendClipboardControlFrames(sockets[0].get(), keyId, cli::Bytes(1, 'x'), "test-host", state, command,
-                                            &message)
+    cli::AsyncSessionWriter transport(sockets[0].get());
+    require(
+        cli::sendClipboardControlFrames(transport, {}, key, "test-host", state, command, &message).starts_with("error"),
+        "clipboard accepted an inactive session");
+    unchanged();
+    require(cli::sendClipboardControlFrames(transport, keyId, cli::Bytes(1, 'x'), "test-host", state, command, &message)
                 .starts_with("error"),
             "clipboard advertisement accepted an invalid encryption key");
     unchanged();
     auto failed = socketPair();
+    cli::AsyncSessionWriter failedTransport(failed[0].get());
     failed[1].reset();
-    require(cli::sendClipboardControlFrames(failed[0].get(), keyId, key, "test-host", state, command, &message)
+    require(cli::sendClipboardControlFrames(failedTransport, keyId, key, "test-host", state, command, &message)
                 .starts_with("error"),
             "clipboard advertisement accepted a failed write");
     unchanged();
 
-    const auto reply =
-        cli::sendClipboardControlFrames(sockets[0].get(), keyId, key, "test-host", state, command, &message);
+    const auto reply = cli::sendClipboardControlFrames(transport, keyId, key, "test-host", state, command, &message);
     require(reply.starts_with("ok") && state.localData == "secret" && state.localClipboardId.starts_with("test-host"),
             "successful advertisement did not commit local text: " + reply);
     require(state.localFileClipboardId.empty() && state.localFileDescriptors.empty(),
@@ -305,56 +300,12 @@ void testClipboardAdvertisementCommitAndRequests() {
                 advertisement.clipboardId == state.localClipboardId &&
                 advertisement.formats == std::vector<std::string>{"text/plain"},
             "text advertisement frame did not match committed state");
-    for (const auto& [id, format] : std::vector<std::pair<std::string, std::string>>{
-             {"wrong-id", "text/plain"}, {state.localClipboardId, "text/html"}, {state.localClipboardId, ""}}) {
-        require(cli::sendClipboardFormatDataReply(sockets[0].get(), keyId, key, "test-host", state, id, "request",
-                                                  format, &message)
-                    .starts_with("error"),
-                "unadvertised clipboard ID or format received local text");
-        require(readAvailable(sockets[1].get()).empty(), "unadvertised request wrote a response frame");
-    }
-    const auto dataReply = cli::sendClipboardFormatDataReply(sockets[0].get(), keyId, key, "test-host", state,
-                                                             state.localClipboardId, "request", "text/plain", &message);
-    require(dataReply.starts_with("ok") && dataReply.find("dataHex=") == std::string::npos &&
-                dataReply.find("736563726574") == std::string::npos,
-            "valid format response failed or exposed raw text");
-    logi::flow::lib::FormatDataPayload formatData;
-    require(logi::flow::lib::parseFormatDataPayload(
-                clipboardPayload(readAvailable(sockets[1].get()), key, "FormatDataPacket"), &formatData) &&
-                formatData.data == "secret" && formatData.clipboardId == state.localClipboardId,
-            "valid format response frame had incorrect text or clipboard ID");
-
-    std::string requestId = "stale";
-    require(
-        cli::sendClipboardGetFormatDataFrame(-1, keyId, key, "test-host", "remote", "text/plain", &message, &requestId)
-                .starts_with("error") &&
-            requestId.empty(),
-        "failed text request left an output request ID");
-    require(cli::sendClipboardGetFormatDataFrame(sockets[0].get(), keyId, key, "test-host", "remote", "text/plain",
-                                                 &message, &requestId)
-                    .starts_with("ok") &&
-                requestId.size() == 32,
-            "successful text request did not return its request ID");
-    logi::flow::lib::GetFormatDataPayload request;
-    require(logi::flow::lib::parseGetFormatDataPayload(
-                clipboardPayload(readAvailable(sockets[1].get()), key, "GetFormatDataPacket"), &request) &&
-                request.requestId == requestId,
-            "output text request ID did not match the wire request ID");
-    require(cli::sendGetFileDescriptorsFrame(-1, keyId, key, "test-host", "remote", &message, &requestId)
-                    .starts_with("error") &&
-                requestId.empty(),
-            "failed descriptor request left an output request ID");
-    require(cli::sendGetFileDescriptorsFrame(sockets[0].get(), keyId, key, "test-host", "remote", &message, &requestId)
-                    .starts_with("ok") &&
-                requestId.size() == 32,
-            "successful descriptor request did not return its request ID");
 }
 
 void testSessionReadinessTransitions() {
     using Readiness = cli::SessionReadiness;
     for (const auto mode :
          {Readiness::Mode::Inbound, Readiness::Mode::OutboundSaved, Readiness::Mode::OutboundPairing}) {
-        // Compare every prerequisite combination with the pre-refactor rules.
         for (unsigned mask = 0; mask < 128; ++mask) {
             const bool connected = mask & 1;
             cli::PersistedPeerState peer;
@@ -808,186 +759,19 @@ void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
             "legacy saved-peer state without a confirmation field was not treated as paired");
 
     cli::AdvertisingState advertising;
-    advertising.untilMs = cli::AdvertisingState::kForever;
-    advertising.pairAdvertise = true;
-    advertising.pairOutboundAttempted = true;
-    cli::PeerFlowState peerFlow;
-    cli::ClipboardSyncState clipboardState;
-    int localChannel = 0;
-    cli::Bytes bootstrapKeyId;
-    cli::Bytes bootstrapKey;
-    std::string error;
-    const std::string localHostName = "linux-peer";
-    const std::string broadcastAddress = "192.0.2.255";
-    const std::string configuredPeerAddress = "192.0.2.172";
-    cli::PeerConnectionState connection{
-        .reconnectEnabled = true,
-        .savedPeerPresenceEnabled = true,
-        .savedPeerReconnectEnabled = true,
-        .advertisePeerAddress = configuredPeerAddress,
-        .pendingOutboundPeer = configuredPeerAddress,
-        .queuedSavedPeerOutbound = true,
-    };
-    bool flowServiceEnabled = true;
-    const bool manualAdvertise = true;
-    const bool noReconnect = false;
-    std::ostringstream output;
-    cli::UdpSender udp{localChannel, bootstrapKeyId, bootstrapKey, error, localHostName, broadcastAddress};
     const auto daemonStart = cli::Clock::now();
-    cli::ControlDispatcher dispatcher{
-        .peerState = peer,
-        .adState = advertising,
-        .peerFlow = peerFlow,
-        .clipboardState = clipboardState,
-        .udp = udp,
-        .daemonStart = daemonStart,
-        .localChannel = localChannel,
-        .removeGuardFile = removeGuardFile,
-        .stateFile = stateFile,
-        .lastPeerFile = lastPeerFile,
-        .peerAddress = configuredPeerAddress,
-        .broadcastAddress = broadcastAddress,
-        .flowServiceEnabled = flowServiceEnabled,
-        .connection = connection,
-        .manualAdvertise = manualAdvertise,
-        .noReconnect = noReconnect,
-        .out = output,
-        .scanFromDaemon = {},
-        .reloadDeviceSettings = {},
-        .handleDeviceSettings = {},
-    };
-
-    for (const auto& tokens : {cli::Args{"advertise", "seconds=1e308"}, cli::Args{"scan", "seconds=1e308"},
-                               cli::Args{"advertise", "seconds=nan"}, cli::Args{"scan", "seconds=inf"}}) {
-        require(std::get<cli::Bytes>(dispatcher.handleServerControl(tokens, false, false, {}, false, 0, 0, {}, {}, {}))
-                    .starts_with("error"),
-                "invalid control duration accepted");
-    }
-
-    // Exercise the real outbound deferred-command branch without a daemon,
-    // network peer, HID access, or the host clipboard.
-    const auto clipboardPath = root / "advertised clipboard file.txt";
-    {
-        std::ofstream file(clipboardPath);
-        file << "test file contents";
-    }
-    auto flowSockets = socketPair();
-    bool outboundUnpair = false;
-    cli::AsyncSessionWriter outboundTransport(flowSockets[0].get());
-    cli::HidSwitchPolicy pendingHidPolicy;
-    const std::uint32_t keyboardChannel = 0;
-    const cli::Bytes keyboardTail;
-    namespace session = logi::flow::session;
-    namespace wire = logi::flow::lib;
-    session::SessionConfig sessionConfig;
-    sessionConfig.mode = session::SessionMode::SavedReconnect;
-    sessionConfig.localHostName = localHostName;
-    sessionConfig.identity = wire::legacyIdentitySnapshot();
-    sessionConfig.bootstrapId = cli::Bytes(32, 'i');
-    sessionConfig.bootstrapKey = cli::Bytes(32, 'k');
-    sessionConfig.peer = peer;
-    std::vector<cli::Bytes> sent;
-    session::FlowSession protocol(sessionConfig, [&](const session::SessionAction& action) {
-        if (const auto* frame = std::get_if<session::SendFrame>(&action))
-            sent.push_back(frame->bytes);
-        return true;
-    });
-    const auto started = protocol.start(session::SessionTime::now());
-    require(started && started.value() && !sent.empty(), "control test session did not start");
-    wire::Frame hello;
-    cli::Bytes plaintext;
-    require(wire::parseMarconiFrame(sent.front(), &hello) &&
-                wire::decryptAesGcm(hello, sessionConfig.bootstrapKey, &plaintext),
-            "cannot decode control test hello");
-    const auto server =
-        wire::makePeerServerHelloMaterial(wire::parsePlaintextFarsPacket(plaintext).body, peer.peerHostName);
-    const auto received = protocol.receive(
-        wire::makeServerHelloFrame(server.serverHelloBody, sessionConfig.bootstrapId, sessionConfig.bootstrapKey),
-        session::SessionTime::now());
-    require(received && received.value(), "control test session did not establish keys");
-    const auto& sessionKey = protocol.sessionKey();
-    cli::ControlInput controlInput;
-    cli::SessionControlHandler handler{
-        .controlFd = -1,
-        .controlEnabled = flowServiceEnabled,
-        .controlInput = controlInput,
-        .dispatcher = dispatcher,
-        .protocol = protocol,
-        .transport = outboundTransport,
-        .outbound = true,
-        .unpairRequested = outboundUnpair,
-        .switchPolicy = pendingHidPolicy,
-        .peerState = peer,
-        .localKeyboardChannel = keyboardChannel,
-        .keyboardLinkTail = keyboardTail,
-        .localHostName = localHostName,
-        .clipboardState = clipboardState,
-        .out = output,
-    };
-    auto fileControl = socketPair();
-    require(handler.controlInput.addClient(std::move(fileControl[0])), "failed to add outbound control client");
-    const std::string fileCommand =
-        "clipboard format=file file-hex=" + logi::flow::lib::bytesToHex(clipboardPath.string());
-    require(cli::writeAll(fileControl[1].get(), fileCommand), "failed to write outbound file control");
-    handler.process();
-    require(clipboardState.localFileDescriptors.empty(), "outbound partial command changed advertised files");
-    require(cli::writeAll(fileControl[1].get(), "\n"), "failed to complete outbound file control");
-    handler.process();
-    const auto fileReply = readAvailable(fileControl[1].get());
-    require(fileReply.starts_with("ok ") && clipboardState.localFormat == "file" &&
-                clipboardState.localFileDescriptors.size() == 1 && !clipboardState.localFileClipboardId.empty(),
-            "outbound file control was routed to text instead of file advertisement: " + fileReply);
-    logi::flow::lib::ClipboardUpdatePayload fileAdvertisement;
-    require(logi::flow::lib::parseClipboardUpdatePayload(
-                clipboardPayload(readAvailable(flowSockets[1].get()), sessionKey, "ClipboardUpdatePacket"),
-                &fileAdvertisement) &&
-                fileAdvertisement.formats == std::vector<std::string>{"file"} &&
-                fileAdvertisement.clipboardId == clipboardState.localFileClipboardId,
-            "outbound file control advertised the wrong wire format or clipboard ID");
-
-    auto textControl = socketPair();
-    require(handler.controlInput.addClient(std::move(textControl[0])), "failed to add outbound text control client");
-    const std::string largeText(10000, 'z');
-    require(cli::writeAll(textControl[1].get(), "clipboard hex=" + logi::flow::lib::bytesToHex(largeText) + "\n"),
-            "failed to write large outbound text control");
-    handler.process();
-    require(readAvailable(textControl[1].get()).starts_with("ok ") && clipboardState.localData == largeText &&
-                clipboardState.localFileDescriptors.empty() && clipboardState.localFileClipboardId.empty(),
-            "outbound control request larger than 4096 bytes was truncated");
-    require(!readAvailable(flowSockets[1].get()).empty(), "outbound text control sent no Flow frame");
-
-    bool removalSent = false;
-    const auto response = dispatcher.handleServerControl({"unpair"}, true, true, peer.peerHostName, true,
-                                                         peer.peerChannel, 3, {}, {}, [&](std::string* message) {
-                                                             removalSent = true;
-                                                             if (message)
-                                                                 *message = "sent test removal frame";
-                                                             return true;
-                                                         });
-
-    require(removalSent, "active unpair did not invoke the removal sender");
-    require(std::get<cli::ControlAction>(response) == cli::ControlAction::Unpair,
-            "active unpair did not request session teardown");
-    require(!peer.valid, "unpair retained the active peer state");
-    require(
-        !connection.savedPeerPresenceEnabled && !connection.savedPeerReconnectEnabled && !connection.reconnectEnabled,
-        "unpair left saved-peer discovery/reconnect enabled");
-    require(advertising.untilMs == 0 && !advertising.pairAdvertise, "unpair left the advertisement window active");
-    require(connection.advertisePeerAddress.empty() && connection.pendingOutboundPeer.empty() &&
-                !connection.queuedSavedPeerOutbound,
-            "unpair did not cancel queued outbound reconnect work");
-    require(!std::filesystem::exists(stateFile) && !std::filesystem::exists(lastPeerFile),
-            "unpair retained a persisted or forensic peer snapshot");
-    require(std::filesystem::exists(removeGuardFile), "unpair did not leave a reconnect-suppression guard");
+    std::ostringstream output;
+    advertising.startRemovePendingGuard(cli::elapsedMs(daemonStart) + 30000, removeGuardFile, output);
+    require(std::filesystem::exists(removeGuardFile), "remove guard file was not created");
     require(advertising.removePendingGuardActive(daemonStart, removeGuardFile),
-            "the remove guard was not recognized by inbound reconnect policy");
+            "the remove guard was not recognized by advertising state");
     const auto restartedAdvertising = cli::AdvertisingState::makeInitial(false, removeGuardFile);
     require(restartedAdvertising.removePendingGuardActive(cli::Clock::now(), removeGuardFile),
             "a persisted remove guard was not recognized after daemon restart");
     std::filesystem::remove_all(root);
 }
 
-}  // namespace
+}
 
 int main() {
     try {

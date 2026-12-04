@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #include "logi/flow/cli/AdvertiseCommand.hpp"
 #include "logi/flow/cli/CliClipboard.hpp"
 #include "logi/flow/cli/CliClipboardAdapter.hpp"
@@ -23,7 +21,7 @@ std::string sanitizeStatusToken(std::string value) {
     std::ranges::replace_if(value, [](unsigned char ch) { return ch <= ' ' || ch == 127; }, '_');
     return value;
 }
-}  // namespace
+}
 
 Bytes PeerDaemon::Impl::status() {
     auto entrySessionFrames = [](const Entry& entry) noexcept {
@@ -83,10 +81,8 @@ Bytes PeerDaemon::Impl::status() {
                 horizontalSides.emplace(id, *right);
         }
     }
-    // One screen edge can route to only one peer. Publish a shared
-    // two-peer layout only when both tunnels place them on opposite sides.
-    if (entries.size() == 2 &&
-        (horizontalSides.size() != 2 || horizontalSides.begin()->second == horizontalSides.rbegin()->second))
+
+    if (horizontalSides.size() == 2 && horizontalSides.begin()->second == horizontalSides.rbegin()->second)
         horizontalSides.clear();
 
     unsigned index = 0;
@@ -231,14 +227,54 @@ ControlReply PeerDaemon::Impl::remove(Entry& targetEntry) {
     const auto codec = w::ProtocolContext::create(identity);
     if (!current || !codec)
         return Bytes("error complete device Settings unavailable\n");
-    // Saved authorization and native topology must identify the same hosts;
-    // never remove by a reused channel alone.
+
+    const auto localRow = std::ranges::find_if(current->rows, [&](const auto& candidateRow) {
+        return candidateRow.channel == static_cast<std::uint32_t>(config.localChannel) &&
+               candidateRow.hostName == config.localHostName;
+    });
+    if (localRow == current->rows.end())
+        return Bytes("error saved peers and device topology disagree\n");
     for (const auto& peer : saved.peers) {
-        const auto row = std::ranges::find_if(current->rows, [&](const auto& candidateRow) {
-            return candidateRow.channel == peer.peerChannel && candidateRow.hostName == peer.peerHostName;
-        });
-        if (row == current->rows.end())
+        const auto row = std::ranges::find_if(
+            current->rows, [&](const auto& candidateRow) { return candidateRow.channel == peer.peerChannel; });
+        if (row == current->rows.end() || (!row->hostName.empty() && row->hostName != peer.peerHostName))
             return Bytes("error saved peers and device topology disagree\n");
+    }
+    const auto targetRow = std::ranges::find_if(
+        current->rows, [&](const auto& candidateRow) { return candidateRow.channel == targetEntry.peer.peerChannel; });
+    if (targetRow == current->rows.end())
+        return Bytes("error saved peers and device topology disagree\n");
+    if (targetRow->hostName.empty()) {
+        if (targetEntry.connection)
+            return Bytes("error saved peers and device topology disagree\n");
+        auto value = saved;
+        const auto found = std::ranges::find(value.peers, targetEntry.peer.peerId, &PersistedPeerState::peerId);
+        if (found == value.peers.end())
+            return Bytes("error peer is not saved\n");
+        auto removedPeer = *found;
+        value.peers.erase(found);
+        std::erase_if(value.removedPeers, [&](const auto& peer) {
+            return peer.peerId == removedPeer.peerId || peer.peerAddress == removedPeer.peerAddress ||
+                   peer.peerHostName == removedPeer.peerHostName;
+        });
+        value.removedPeers.push_back(std::move(removedPeer));
+        if (!std::ranges::any_of(value.peers, [&](const auto& peer) {
+                return peer.peerId == value.preferredPeerId ||
+                       (value.preferredPeerId.empty() && value.preferredPeerChannel == peer.peerChannel);
+            })) {
+            value.preferredPeerId = value.peers.empty() ? "" : value.peers.front().peerId;
+            value.preferredPeerChannel =
+                value.peers.empty() ? std::nullopt : std::optional(value.peers.front().peerChannel);
+        }
+        if (!commit(std::move(value)))
+            return Bytes("error failed to persist peer removal\n");
+        targetEntry.suppressed = true;
+        targetEntry.discard = true;
+        targetEntry.reconnect.reconnectEnabled = targetEntry.reconnect.savedPeerPresenceEnabled =
+            targetEntry.reconnect.savedPeerReconnectEnabled = false;
+        out << "peer[" << targetEntry.peer.peerId
+            << "] removed stale offline peer already absent from device Settings\n";
+        return Bytes("ok peer removed peer-id=") + targetEntry.peer.peerId + " remoteConfirmed=0 recipients=0\n";
     }
     const auto bodies =
         codec.value().hostRemovalBodies(*current, config.localHostName, static_cast<std::uint32_t>(config.localChannel),
@@ -248,7 +284,7 @@ ControlReply PeerDaemon::Impl::remove(Entry& targetEntry) {
     std::vector<Connection*> recipients;
     for (const auto& [id, entry] : entries) {
         if (!entry->connection)
-            continue;  // Native broadcasts to existing peer connections.
+            continue;
         auto& c = *entry->connection;
         if (!connected(*entry) || !ready(*entry) || c.writer->failed() ||
             c.writer->pendingBytes() > std::size_t{64} * 1024 * 1024 - 8192)
@@ -257,8 +293,7 @@ ControlReply PeerDaemon::Impl::remove(Entry& targetEntry) {
     }
     if (recipients.empty())
         return Bytes("error no established connection for native removal; saved peers retained\n");
-    // Exactly the same inner Settings goes to each independent crypto/FIFO.
-    // No packet, owner or speculative InitiateFlow follow-up is synthesized.
+
     unsigned queued = 0;
     for (auto* c : recipients) {
         const auto sent = c->protocol->sendSettingsSnapshot(bodies.value().broadcastBody);
@@ -333,8 +368,6 @@ void PeerDaemon::Impl::stageReceivedRemovals() {
             advertising.pairAdvertise = false;
         }
         if (removal && !removal->result) {
-            // Receiving our own departure supersedes a local specific-row
-            // edit. Keep the original control completion, union revocations.
             for (const auto& id : ids)
                 if (std::ranges::find(removal->peerIds, id) == removal->peerIds.end())
                     removal->peerIds.push_back(id);
@@ -383,8 +416,6 @@ void PeerDaemon::Impl::finishRemoval() {
     }
     auto applied = decodeSettings(removal->localBody);
     if (applied) {
-        // Concurrent removal notices cannot reinsert any of the rows
-        // already revoked by the same transaction.
         for (auto& row : applied->rows) {
             if (!row.hostName.empty() && std::ranges::any_of(value.removedPeers, [&](const auto& old) {
                     return row.channel == old.peerChannel && row.hostName == old.peerHostName;
@@ -404,7 +435,7 @@ void PeerDaemon::Impl::finishRemoval() {
         for (auto& [id, entry] : entries)
             if (entry->connection && entry->connection->protocol)
                 entry->connection->protocol->holdSettingsEdits(false);
-        return;  // Runtime suppression prevents automatic resurrection.
+        return;
     }
     settingsBody = removal->localBody;
     settingsConflict = false;
@@ -479,13 +510,106 @@ ControlReply PeerDaemon::Impl::controlDeviceCommand(const std::string& verb, con
 
 ControlReply PeerDaemon::Impl::controlPeerPlacement(Entry& entry, const Args& tokens) {
     const auto side = tokenValue(tokens, "side");
-    if ((side != "left" && side != "right") || entries.size() != 1 || tokenValue(tokens, "connection").empty() ||
-        !entry.peer.confirmed || handoffPending || settingsConflict || !candidateId.empty() ||
-        (removal && !removal->result) || !receivedRemovals.empty())
+    if ((side != "left" && side != "right") || entries.empty() || entries.size() > 2 ||
+        tokenValue(tokens, "connection").empty() || !entry.peer.confirmed || !ready(entry) || handoffPending ||
+        settingsConflict || !candidateId.empty() || (removal && !removal->result) || !receivedRemovals.empty())
         return Bytes("error horizontal placement unavailable\n");
-    const auto placed = entry.connection->protocol->setHorizontalPeerOnRight(side == "right");
-    if (!placed)
-        return Bytes("error ") + placed.error().message() + "\n";
+    const bool placeRight = side == "right";
+    if (entries.size() == 1) {
+        const auto placed = entry.connection->protocol->setHorizontalPeerOnRight(placeRight);
+        if (!placed)
+            return Bytes("error ") + placed.error().message() + "\n";
+        return Bytes("ok horizontal placement queued\n");
+    }
+    Entry* other = nullptr;
+    for (auto& [id, candidate] : entries) {
+        if (candidate.get() != &entry)
+            other = candidate.get();
+    }
+    if (!other)
+        return Bytes("error horizontal placement unavailable\n");
+    constexpr std::size_t kMaxPendingBytes = std::size_t{64} * 1024 * 1024 - 8192;
+    if (entry.connection->writer->failed() || entry.connection->writer->pendingBytes() > kMaxPendingBytes)
+        return Bytes("error horizontal placement unavailable\n");
+    const bool otherReady = other->connection != nullptr;
+    if (otherReady && (!connected(*other) || !ready(*other) || other->connection->writer->failed() ||
+                       other->connection->writer->pendingBytes() > kMaxPendingBytes))
+        return Bytes("error horizontal placement unavailable\n");
+    auto table = entry.connection->protocol->horizontalSettingsSnapshot();
+    if (!table)
+        return Bytes("error verified horizontal peer layout unavailable\n");
+    if (otherReady) {
+        const auto otherTable = other->connection->protocol->horizontalSettingsSnapshot();
+        if (!otherTable)
+            return Bytes("error verified horizontal peer layout unavailable\n");
+        if (otherTable->counter > table->counter)
+            table = *otherTable;
+    }
+    const auto localIt = std::ranges::find_if(table->rows, [&](const auto& row) {
+        return row.channel == static_cast<std::uint32_t>(config.localChannel) && row.hostName == config.localHostName;
+    });
+    const auto peerIt = std::ranges::find_if(table->rows, [&](const auto& row) {
+        return row.channel == entry.peer.peerChannel && row.hostName == entry.peer.peerHostName;
+    });
+    const auto otherIt = std::ranges::find_if(table->rows, [&](const auto& row) {
+        return row.channel == other->peer.peerChannel && row.hostName == other->peer.peerHostName &&
+               !row.hostName.empty();
+    });
+    if (localIt == table->rows.end() || peerIt == table->rows.end() || (otherReady && otherIt == table->rows.end()))
+        return Bytes("error verified horizontal peer layout unavailable\n");
+    if (otherIt != table->rows.end()) {
+        const auto localRow = *localIt;
+        const auto peerRow = *peerIt;
+        const auto otherRow = *otherIt;
+        std::vector<w::SettingsRow> desired = placeRight ? std::vector<w::SettingsRow>{otherRow, localRow, peerRow}
+                                                         : std::vector<w::SettingsRow>{peerRow, localRow, otherRow};
+        const bool unchanged = table->rows.size() == desired.size() && table->rows[0].channel == desired[0].channel &&
+                               table->rows[1].channel == desired[1].channel &&
+                               table->rows[2].channel == desired[2].channel;
+        if (unchanged)
+            return Bytes("ok horizontal placement queued\n");
+        table->rows = std::move(desired);
+    } else {
+        const auto localIndex = localIt - table->rows.begin();
+        const auto peerIndex = peerIt - table->rows.begin();
+        if ((localIndex < peerIndex) == placeRight)
+            return Bytes("ok horizontal placement queued\n");
+        std::swap(table->rows[static_cast<std::size_t>(localIndex)], table->rows[static_cast<std::size_t>(peerIndex)]);
+    }
+    std::uint32_t revision = std::max(
+        {table->counter, entry.connection->protocol->snapshot().lastSettingsCounter, entry.peer.settingsCounter});
+    if (otherReady)
+        revision = std::max(
+            {revision, other->connection->protocol->snapshot().lastSettingsCounter, other->peer.settingsCounter});
+    if (const auto retained = decodeSettings(settingsBody))
+        revision = std::max(revision, retained->counter);
+    if (revision == std::numeric_limits<std::uint32_t>::max())
+        return Bytes("error Settings revision exhausted\n");
+    table->counter = revision + 1;
+    table->senderChannel = static_cast<std::uint32_t>(config.localChannel);
+    const auto codec = w::ProtocolContext::create(identity);
+    if (!codec)
+        return Bytes("error ") + codec.error().message() + "\n";
+    const auto body = codec.value().settingsTableBody(*table);
+    if (!body)
+        return Bytes("error ") + body.error().message() + "\n";
+    std::vector<Connection*> recipients{entry.connection.get()};
+    if (otherReady)
+        recipients.push_back(other->connection.get());
+    unsigned queued = 0;
+    for (auto* c : recipients) {
+        const auto sent = c->protocol->sendSettingsSnapshot(body.value());
+        if (!sent || !sent.value()) {
+            if (queued != 0)
+                settingsConflict = true;
+            return Bytes("error ") +
+                   (sent ? std::string("failed to queue horizontal placement") : sent.error().message()) + "\n";
+        }
+        ++queued;
+    }
+    for (auto* c : recipients)
+        static_cast<void>(c->protocol->useLocalSettingsSnapshot(body.value()));
+    rememberSettings(*entry.connection, body.value());
     return Bytes("ok horizontal placement queued\n");
 }
 
@@ -566,8 +690,7 @@ ControlReply PeerDaemon::Impl::controlClipboard(Entry& entry, const Args& tokens
         if (expectedClipboard != actual)
             return Bytes("error stale clipboard selection\n");
     }
-    // Qualified transfers stay pinned to their connection. A peer's offer
-    // can never redirect another peer's multi-request desktop transaction.
+
     const auto reply = handleClipboardControl(tokens, connection.clipboard, out);
     const auto qualify = [&](Bytes bytes) {
         if (!bytes.empty() && bytes.back() == '\n')
@@ -625,4 +748,4 @@ ControlReply PeerDaemon::Impl::control(const Args& tokens) {
     return controlClipboard(*entry, tokens);
 }
 
-}  // namespace logi::flow::cli
+}

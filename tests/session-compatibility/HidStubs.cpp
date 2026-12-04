@@ -16,8 +16,6 @@ std::vector<HidppSwitchTarget> discoverHidppSwitchTargets(int, std::ostream*, co
 }
 std::optional<int> inferFlowChannelFromHidDevice(const std::string&, int, std::ostream*, std::string*,
                                                  HidppDiscoveryCache*) {
-    // Test-only physical mouse observation, not an owner control command. No
-    // production environment hook or real hidraw access is compiled into tests.
     if (const auto* root = std::getenv("LOGI_FLOW_TEST_IO_DIR")) {
         std::ifstream input(std::string(root) + "/owner-host");
         int host = -1;
@@ -50,4 +48,4 @@ int commandHidSwitch(const Args&, std::ostream&, std::ostream&) {
     return 1;
 }
 
-}  // namespace logi::flow::cli
+}

@@ -125,7 +125,7 @@ public:
                 result = {{"clipboard_enabled", clipboardGranted}, {"devices", grantedDevices}};
                 if (streamsGranted)
                     result.insert("streams", QVariantList{});
-                // Real portals can send the initial owner notification before Start's response.
+
                 owner(false, externalTypes);
             }
             bus.send(message.createReply({QVariant::fromValue(QDBusObjectPath(requestPath))}));
@@ -248,7 +248,7 @@ void lifecycleAndTransfers() {
 
     fake.brokenPaste = true;
     fake.transfer("text/plain", 3);
-    waitFor([&] { return fake.doneFailure == 2; });  // Must survive EPIPE/SIGPIPE.
+    waitFor([&] { return fake.doneFailure == 2; });
     fake.brokenPaste = false;
     fake.external = "file:///fixture/one.txt\r\nfile:///fixture/directory\r\n";
     fake.owner(false, {"text/uri-list", "text/plain"});
@@ -298,7 +298,7 @@ void setupStageFailures() {
         ui::PortalClipboard portal;
         portal.start();
         waitFor([&] { return !portal.requested(); });
-        drain();  // Late callbacks must not advance setup or restart permission.
+        drain();
         require(fake.setupCalls == stages.mid(0, stage + 1),
                 "failed clipboard setup advanced to another stage or retried consent");
         require(!portal.approvalPending() && !portal.access().read() && !portal.access().canApplyRemote() &&
@@ -369,7 +369,7 @@ void stoppedApprovalAndServiceLoss() {
     ui::PortalClipboard portal;
     const auto access = portal.access();
     portal.start();
-    portal.stop();  // Stop before CreateSession/Response callbacks complete.
+    portal.stop();
     drain();
     require(!portal.requested() && fake.starts == 0, "canceled request created an active session");
     portal.start();
@@ -438,7 +438,7 @@ void controllerIntegrationWithoutDesktopOrFlow() {
     require(acknowledgments == 1 && !fake.capabilityViolation,
             "bidirectional controller/portal integration violated ownership or capability boundaries");
 }
-}  // namespace
+}
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);

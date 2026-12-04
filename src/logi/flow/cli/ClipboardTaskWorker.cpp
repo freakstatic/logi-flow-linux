@@ -15,8 +15,7 @@ ClipboardTaskWorker::~ClipboardTaskWorker() {
 
 bool ClipboardTaskWorker::submit(Task task) {
     std::lock_guard lock(_mutex);
-    // Completed frames also consume the budget: a stalled socket cannot create
-    // an unbounded background backlog. Each file task reads at most 8 MiB.
+
     if (_thread.get_stop_token().stop_requested() || _pending.size() + _completed.size() + (_active ? 1 : 0) >= 8)
         return false;
     _pending.push_back({_generation, std::move(task)});
@@ -65,4 +64,4 @@ void ClipboardTaskWorker::run(const std::stop_token& stopToken) {
     }
 }
 
-}  // namespace logi::flow::cli
+}

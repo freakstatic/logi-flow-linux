@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #include "logi/flow/cli/AtomicFile.hpp"
 
 #include "logi/flow/cli/SocketUtil.hpp"
@@ -64,4 +62,4 @@ bool removeFileIfExists(const std::string& path) {
     return std::filesystem::remove(path, ec) || !std::filesystem::exists(path, ec);
 }
 
-}  // namespace logi::flow::cli
+}

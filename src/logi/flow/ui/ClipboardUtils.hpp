@@ -23,14 +23,11 @@ namespace logi::flow::ui {
 [[nodiscard]] bool parseBoundedInteger(const QString& value, std::uint64_t maximum, int* parsed);
 [[nodiscard]] bool clipboardFilePullNeedsRetry(const QMap<QString, QString>& statusFields);
 
-// Local control accepts at most 2 MiB per complete line, including hex expansion
-// and command overhead. This is deliberately not the 64-MiB receive-data limit.
 inline constexpr int kClipboardControlCommandBytes = 2 * 1024 * 1024;
 [[nodiscard]] int maximumClipboardTextUploadBytes();
 [[nodiscard]] std::optional<QString> clipboardTextUploadCommand(const QByteArray& text);
 [[nodiscard]] bool clipboardAckSucceeded(const QString& response);
 
-// No OS clipboard access: the UI and offline tests share these lifecycle rules.
 class ClipboardTransferState {
 public:
     bool beginRemote(const QString& id);
@@ -64,8 +61,6 @@ private:
     QString _committed_signature, _upload_signature;
 };
 
-// One socket can report error, disconnected and timeout. Consume exactly one
-// terminal event, and never let an obsolete request reset a newer transfer.
 class ClipboardControlRequest {
 public:
     enum class Result {
@@ -105,11 +100,9 @@ struct ClipboardFileWriteOperations {
 };
 [[nodiscard]] bool writeClipboardFile(const QByteArray& data, const ClipboardFileWriteOperations& operations);
 
-// On failure no acknowledgement is authorized; temporary partial files are
-// removed, and the daemon's pending update is left untouched.
 [[nodiscard]] std::unique_ptr<QTemporaryDir> materializeClipboardFiles(ClipboardTransferState& state,
                                                                        const QVector<ReceivedClipboardFile>& files,
                                                                        const ClipboardFileOperations& operations);
 [[nodiscard]] bool clipboardUrlsReferenceDirectory(const QList<QUrl>& urls, const QString& directory);
 
-}  // namespace logi::flow::ui
+}

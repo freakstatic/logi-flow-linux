@@ -25,7 +25,7 @@ int main() {
             return ClipboardTaskWorker::Result{"obsolete-key-frame", {}};
         }),
                 "first submit rejected");
-        // A blocked source read/compression task cannot block the caller/reader.
+
         require(entered.get_future().wait_for(2s) == std::future_status::ready, "worker not running");
         for (int i = 0; i < 7; ++i)
             require(worker.submit([] { return ClipboardTaskWorker::Result{"queued", {}}; }), "queue too small");

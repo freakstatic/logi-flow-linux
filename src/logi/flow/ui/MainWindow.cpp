@@ -63,8 +63,7 @@ MainWindow::MainWindow(QWidget* parent, bool edgeTestOnly)
                                                                                : tr("Retry clipboard approval"));
         if (_use_clipboard_portal)
             _clipboard_label->setText(_portal_clipboard->status());
-        // Start the next permission only after this callback/portal transition
-        // completes, rather than opening overlapping desktop dialogs.
+
         QTimer::singleShot(0, this, &MainWindow::updateAutomaticEdges);
     });
     if (_use_clipboard_portal)
@@ -103,7 +102,7 @@ MainWindow::MainWindow(QWidget* parent, bool edgeTestOnly)
         _edge_auto.onGuardReleased();
         _auto_resume_timer.start();
     });
-    // The edge-device choice is session-only.
+
     _edge_detector->setPreferredDevice(QString());
 
     _poll_timer->setInterval(100);
@@ -122,7 +121,7 @@ MainWindow::MainWindow(QWidget* parent, bool edgeTestOnly)
             _test_resume_timer.stop();
         if (!_edge_test_only) {
             if (!active)
-                _edge_auto.blocked = true;  // Denial/loss never creates an automatic request loop.
+                _edge_auto.blocked = true;
         } else
             _portal_arm_button->setText(active ? tr("Cancel portal edge") : tr("Arm portal edge"));
         updateEdgeControlVisibility();
@@ -193,7 +192,7 @@ void MainWindow::sendControlCommand(const QString& command) {
         _log_view->append(tr("Control request suppressed: edge-test-only mode"));
         return;
     }
-    // Avoid competing status requests while a device update is applied.
+
     const bool isDeviceCommand = command.trimmed().startsWith("device");
     if (isDeviceCommand && _poll_timer)
         _poll_timer->stop();
@@ -320,8 +319,7 @@ void MainWindow::processMultiPeerStatusEvents(const DaemonStatus& status, const 
                       _handoff->layout != _peer_placements.generation()))) {
         recoverMultiPeerHandoff(tr("Handoff peer/session/layout changed"));
     }
-    // Keep return authority fixed for the whole snapshot: processing A's
-    // return must not let B's later row inherit the now-cleared handoff.
+
     const auto returnHandoff = _handoff;
     const auto returnPeerId = returnHandoff ? returnHandoff->peerId : status.handoffPeerId;
     const auto returnConnection = returnHandoff ? returnHandoff->connection : status.handoffConnection;
@@ -345,7 +343,7 @@ void MainWindow::processMultiPeerStatusEvents(const DaemonStatus& status, const 
                 continue;
             const auto side = _peer_placements.side(event.peerId);
             if (!side)
-                continue;  // Never infer source placement from another peer.
+                continue;
             positionCursorFromPeerFlow(int(event.move->direction), event.move->position, side);
             _edge_auto.waitingForSwitchAck = false;
             _handoff_limit.stop();
@@ -364,11 +362,10 @@ void MainWindow::syncClipboardTargetFromStatus(const DaemonStatus& status, bool 
         return;
     }
     if (!status.multiPeer()) {
-        _clipboard_controller->clearTarget();  // No unscoped transfer on an ambiguous/unsupported daemon.
+        _clipboard_controller->clearTarget();
         return;
     }
-    // Only a daemon-confirmed physical handoff or the UI's currently
-    // pinned request chooses this broker's peer. selectedPeerId does not.
+
     if (!_handoff && !status.handoffPeerId.isEmpty()) {
         _clipboard_peer_id = status.handoffPeerId;
         _clipboard_connection = status.handoffConnection;
@@ -409,7 +406,7 @@ void MainWindow::handleControlCommandReply(const QString& command, const QString
         _handoff.reset();
         _handoff_limit.stop();
         _edge_auto.onFlowEnableSucceeded();
-        _auto_resume_timer.start();  // A closing helper must finish before requesting another session.
+        _auto_resume_timer.start();
     }
 
     if (trimmed.startsWith("switch") && response.startsWith("error") && matchesHandoffCommand(command)) {
@@ -424,8 +421,9 @@ void MainWindow::handleControlCommandReply(const QString& command, const QString
         _log_view->append(tr("Computer removal completed; remote application is not confirmed."));
         return;
     }
+    if (trimmed.startsWith("peer-place ") && response.startsWith("ok"))
+        onPollStatus();
 
-    // Clipboard replies may contain reversible dataHex or quoted commands.
     if (trimmed.startsWith("clipboard"))
         _log_view->append(tr("Clipboard control request completed"));
     else
@@ -436,8 +434,6 @@ void MainWindow::handleControlCommandReply(const QString& command, const QString
 void MainWindow::handleDaemonStatusLoss(bool invalidResponse) {
     const auto reason = invalidResponse ? tr("Invalid local service status") : tr("Local service connection lost");
     if (!invalidResponse && _status_model.status().multiPeer() && _portal_detector->isActive() && !_edge_auto.blocked) {
-        // A missed status poll cancels routing authority, not desktop consent.
-        // Keep capture suspended until fresh status and local ownership return.
         recoverMultiPeerHandoff(reason);
     } else {
         pauseAutomaticEdges(reason);
@@ -478,8 +474,7 @@ void MainWindow::onAdvertise() {
         addComputer();
         return;
     }
-    // Ordinary advertise chooses fresh pairing only when no peer is saved.
-    // The explicit "pair" flag deletes saved trust and is not a Connect action.
+
     const QString command = QStringLiteral("advertise ms 30000\n");
     sendControlCommand(command);
     _log_view->append(
@@ -608,7 +603,6 @@ void MainWindow::onInputDeviceChanged(int index) {
     }
     populateInputDeviceCombo();
 
-    // Auto affects edge detection only; it leaves the CLI-owned mouse unchanged.
     if (path.isEmpty() || _edge_test_only)
         return;
 
@@ -728,7 +722,6 @@ void MainWindow::onDeviceCommandFinished(const QString& action, const QString& k
         return;
 
     if (_daemon_manager->ownsDaemon()) {
-        // Apply the new mouse configuration captured at daemon startup.
         _restart_managed_daemon_after_mouse_change = true;
         _daemon_manager->stopDaemon();
         _log_view->append(QString("[%1] Restarting managed daemon after mouse configuration: %2")
@@ -746,4 +739,4 @@ void MainWindow::updateDaemonStatusDisplay() {
         _settings_dialog->updateDaemonStatus(_daemon_manager && _daemon_manager->ownsDaemon(), _daemon_connected);
 }
 
-}  // namespace logi::flow::ui
+}

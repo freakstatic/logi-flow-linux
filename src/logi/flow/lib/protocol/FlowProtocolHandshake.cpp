@@ -127,7 +127,7 @@ bool patchFirstX25519Object(Bytes* body, const Bytes& objectId, const Bytes& pub
     return true;
 }
 
-}  // namespace
+}
 
 bool extractClientHandshakeMaterial(const Bytes& clientBody, Bytes* clientPublicKey, Bytes* sessionKeyId,
                                     Bytes* clientObject, std::string* error) {
@@ -175,7 +175,7 @@ bool copyLiveDhePrefix(Bytes* serverBody, const Bytes& clientBody, std::string* 
     return true;
 }
 
-}  // namespace
+}
 
 PeerServerHandshakeMaterial makePeerServerHelloMaterial(const Bytes& clientBody, const std::string& localHostName,
                                                         std::string* error) {
@@ -285,4 +285,4 @@ Bytes makePromoteConnectionFrame(const std::string& hostName, const Bytes& boots
     return makeWrappedMarconiFrame(body, 30, bootstrapKeyId, bootstrapKey, error);
 }
 
-}  // namespace logi::flow::lib
+}

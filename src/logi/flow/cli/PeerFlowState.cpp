@@ -1,7 +1,6 @@
-
 #include "logi/flow/cli/PeerFlowState.hpp"
 
-#include "logi/flow/cli/CliCommon.hpp"  // fmtFloat (logi::flow::cli)
+#include "logi/flow/cli/CliCommon.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -30,4 +29,4 @@ void notePeerInitiateFlow(const Bytes& innerPayload, const char* prefix, PeerFlo
         << " pos=" << cli::fmtFloat(stats->position, 6) << " seq=" << stats->seq << "\n";
 }
 
-}  // namespace logi::flow::cli
+}

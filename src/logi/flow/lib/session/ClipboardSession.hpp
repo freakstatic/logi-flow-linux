@@ -7,10 +7,6 @@
 
 namespace logi::flow::session {
 
-// Callbacks execute on the caller's thread and must not re-enter this state.
-// send accepts a frame into the host's FIFO. prepareFile queues immutable work;
-// the host validates/reads content and sends its result on this same connection.
-// cancelWork must invalidate prior jobs, including their eventual completions.
 struct ClipboardServices {
     std::function<bool(const Bytes&)> send;
     std::function<bool(const lib::GetFileDataPayload&, const lib::FileDescriptor&)> prepareFile;
@@ -31,4 +27,4 @@ void resetClipboardSession(ClipboardState& state, const ClipboardServices& servi
                                          ClipboardState& state, const ClipboardServices& services,
                                          const std::string& klass, const Bytes& payload, std::ostream& err);
 
-}  // namespace logi::flow::session
+}

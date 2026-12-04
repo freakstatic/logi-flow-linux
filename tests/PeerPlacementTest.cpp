@@ -179,7 +179,7 @@ void dragGeometry() {
     require(!distant.snapped && distant.topLeft == far && distant.highlightedSide == Edge::Top,
             "distant drag overflowed and falsely snapped");
 }
-}  // namespace
+}
 
 int main() {
     try {

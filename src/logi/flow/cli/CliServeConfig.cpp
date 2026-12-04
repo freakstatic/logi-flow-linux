@@ -1,10 +1,9 @@
-
 #include "logi/flow/cli/CliServeConfig.hpp"
 
 #include "logi/flow/cli/CliCommon.hpp"
-#include "logi/flow/cli/CliUsage.hpp"    // rejectRemovedLocalChannel
-#include "logi/flow/cli/HidSwitch.hpp"   // inferFlowChannelFromHidDevice
-#include "logi/flow/cli/SocketUtil.hpp"  // defaultIpv4BroadcastAddress, validIpOrAny, systemHostName
+#include "logi/flow/cli/CliUsage.hpp"
+#include "logi/flow/cli/HidSwitch.hpp"
+#include "logi/flow/cli/SocketUtil.hpp"
 
 #include <filesystem>
 #include <iostream>
@@ -38,7 +37,7 @@ std::optional<int> fallbackFlowChannel(const ServeConfig& cfg) {
     return std::nullopt;
 }
 
-}  // namespace
+}
 
 std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out, std::ostream& err) {
     ServeConfig cfg;
@@ -82,10 +81,6 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
     cfg.daemonSettings = loadDaemonSettings(defaultDaemonSettingsFilePath());
     cfg.peerState = loadPeerState(cfg.stateFile);
 
-    // Self-heal: if the configured device paths are stale (the
-    // /dev/hidrawN number shifted across a reboot), resolve by uniq
-    // and write the current path back to the settings file so the
-    // next `device show` displays a valid path instead of a stale one.
     bool settingsDirty = false;
     if (const auto resolved = resolveConfiguredFlowDevice(cfg.daemonSettings); resolved.has_value()) {
         if (cfg.daemonSettings.flowDevice.has_value() && cfg.daemonSettings.flowDevice->path != resolved->path) {
@@ -133,8 +128,6 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
     cfg.savedPeerPresenceEnabled = cfg.reconnectEnabled;
     cfg.savedPeerReconnectEnabled = cfg.reconnectEnabled;
 
-    // Local identity: --local-hostname wins; otherwise prefer the
-    // saved peer's local hostname; otherwise the system hostname.
     cfg.localHostName = argValue(args, "--local-hostname");
     if (cfg.localHostName.empty() && cfg.peerState.valid && !cfg.peerState.localHostName.empty())
         cfg.localHostName = cfg.peerState.localHostName;
@@ -146,8 +139,6 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
         return std::nullopt;
     }
 
-    // Flow channel: explicit N beats device inference. Omitting --flow-channel
-    // means "read it from the Flow device"; we do not guess from LAN traffic.
     const std::string flowChannelArg = flowChannelValue(args);
     if (!flowChannelArg.empty()) {
         if (flowChannelArg == "auto") {
@@ -182,7 +173,6 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
         }
     }
 
-    // Control socket: 0 disables; --control-port is required to enable.
     const auto controlPortValue = argValue(args, "--control-port");
     if (!controlPortValue.empty()) {
         auto v = parseInt(controlPortValue);
@@ -200,8 +190,6 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
         return std::nullopt;
     }
 
-    // Carry the bootstrap key material so the runtime doesn't have to
-    // know the kBootstrapKeyHex / kBootstrapKeyIdHex symbols.
     cfg.bootstrapKeyHex = kBootstrapKeyHex;
     cfg.bootstrapKeyIdHex = kBootstrapKeyIdHex;
 
@@ -227,4 +215,4 @@ std::string formatServeConfigBanner(const ServeConfig& cfg) {
     return out.str();
 }
 
-}  // namespace logi::flow::cli
+}

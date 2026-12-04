@@ -24,8 +24,7 @@ void traceClipboard(const char* stage, const QClipboard* clipboard) {
     const auto ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
             .count();
-    // Metadata only. In particular, ownsClipboard() is Qt's local source state,
-    // not proof that a compositor accepted a set-selection request.
+
     qInfo().nospace() << "[monotonicMs=" << ms << "] clipboard adapter stage=" << stage
                       << " platform=" << QGuiApplication::platformName()
                       << " focused=" << (QGuiApplication::applicationState() == Qt::ApplicationActive)
@@ -47,7 +46,7 @@ bool applicationReady(const ApplicationState& state) {
 
 void confirmApplication(const std::shared_ptr<ApplicationState>& state, std::function<void(bool)> complete) {
     if (!nativeWayland()) {
-        complete(true);  // Other Qt backends keep their existing adapter contract.
+        complete(true);
         return;
     }
     auto* clipboard = QGuiApplication::clipboard();
@@ -56,9 +55,7 @@ void confirmApplication(const std::shared_ptr<ApplicationState>& state, std::fun
         complete(false);
         return;
     }
-    // Qt's synchronous dataChanged/read-back describes its local cache. Wait
-    // for the subsequent selection event (or cancellation), not a timer-based
-    // assumption of success. A timeout/focus loss always rejects confirmation.
+
     auto* context = new QObject(clipboard);
     const QPointer<QObject> guard(context);
     const auto done = std::make_shared<bool>(false);
@@ -67,14 +64,13 @@ void confirmApplication(const std::shared_ptr<ApplicationState>& state, std::fun
             if (std::exchange(*done, true))
                 return;
             if (!accepted && state->candidate == candidate)
-                state->blocked = true;  // A new focus grant, not repeated retries, clears this.
+                state->blocked = true;
             traceClipboard(accepted ? "selection-confirmed" : "selection-rejected-or-unconfirmed", clipboard);
             if (guard)
                 guard->deleteLater();
             complete(accepted);
         });
     QObject::connect(clipboard, &QClipboard::dataChanged, context, [clipboard, candidate, context, finish] {
-        // Let the current native event batch update focus/cancellation state.
         QTimer::singleShot(0, context, [clipboard, candidate, finish] {
             (*finish)(QGuiApplication::applicationState() == Qt::ApplicationActive && candidate &&
                       clipboard->ownsClipboard() && clipboard->mimeData() == candidate);
@@ -86,7 +82,7 @@ void confirmApplication(const std::shared_ptr<ApplicationState>& state, std::fun
     });
     QTimer::singleShot(1500, context, [finish] { (*finish)(false); });
 }
-}  // namespace
+}
 
 ClipboardAccess qtClipboardAccess() {
     auto* clipboard = QGuiApplication::clipboard();
@@ -152,4 +148,4 @@ ClipboardAccess qtClipboardAccess() {
     };
 }
 
-}  // namespace logi::flow::ui
+}

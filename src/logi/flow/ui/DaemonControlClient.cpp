@@ -23,7 +23,7 @@ void DaemonControlClient::send(const QString& command, quint16 port, int timeout
     };
     auto request = std::make_shared<Request>(Request{command, {}, std::move(completion), false, false});
     auto* socket = new QTcpSocket(this);
-    // Bound Qt's socket buffer as well as our accumulated response.
+
     socket->setReadBufferSize(kMaxResponseBytes + 1);
     const auto appendAvailable = [socket, request] {
         if (request->completed)
@@ -75,4 +75,4 @@ void DaemonControlClient::send(const QString& command, quint16 port, int timeout
     socket->connectToHost(QStringLiteral("127.0.0.1"), port);
 }
 
-}  // namespace logi::flow::ui
+}

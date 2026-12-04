@@ -48,7 +48,6 @@ void trace(const char* stage) {
         qInfo() << "clipboard portal stage=" << stage;
 }
 
-// A disappearing paste target must not terminate the GUI with SIGPIPE.
 ssize_t pipeWrite(int fd, const char* bytes, size_t size) {
     sigset_t block, old, pending;
     sigemptyset(&block);
@@ -143,7 +142,7 @@ private:
     QSocketNotifier* _notifier = nullptr;
     Completion _complete;
 };
-}  // namespace
+}
 
 class PortalClipboardPrivate final : public QObject {
     Q_OBJECT
@@ -250,8 +249,7 @@ public:
             serviceWatcher->deleteLater();
         }
         serviceWatcher = nullptr;
-        // Closing the dedicated bus also tears down late-created sessions/requests.
-        // It never closes the independent InputCapture sender.
+
         if (bus) {
             if (!session.isEmpty()) {
                 auto close = QDBusMessage::createMethodCall(service, session, sessionInterface, "Close");
@@ -404,7 +402,7 @@ public slots:
                              if (!line.isEmpty() && !line.startsWith('#'))
                                  value.urls.append(QUrl::fromEncoded(line));
                          }
-                         // Never turn unsupported file paths into a text upload.
+
                      } else
                          value.text = bytes;
                      snapshot = std::move(value);
@@ -423,7 +421,7 @@ public slots:
             writeDone(serial, false);
             return;
         }
-        const auto bytes = source.value(type);  // Keep the requested source alive across later selections.
+        const auto bytes = source.value(type);
         ++pendingWrites;
         call(clipboard, "SelectionWrite", {QVariant::fromValue(handle), serial},
              [this, serial, bytes](const QDBusMessage& reply) {
@@ -442,7 +440,6 @@ private:
     QVariant sessionHandle() const { return QVariant::fromValue(QDBusObjectPath(session)); }
 
     void selectClipboardOnly() {
-        // Explicit zero is mandatory: omitting types requests ALL input devices.
         request("SelectDevices", {sessionHandle(), QVariantMap{{"types", uint(0)}, {"persist_mode", uint(0)}}},
                 [this](const QVariantMap&) { requestClipboard(); });
     }
@@ -457,7 +454,6 @@ private:
     }
     void startSession() {
         request("Start", {sessionHandle(), QString(), QVariantMap{}}, [this](const QVariantMap& result) {
-            // Fail closed if the backend grants anything beyond clipboard.
             if (!result.contains("devices") || result.value("devices").toUInt() != 0 ||
                 !result.value("clipboard_enabled").toBool() || result.contains("streams")) {
                 stop(tr("Clipboard-only approval was not granted"));
@@ -564,7 +560,7 @@ ClipboardAccess PortalClipboard::access() {
         .authoritativeLocalChanges = true,
     };
 }
-}  // namespace logi::flow::ui
+}
 #include "PortalClipboard.moc"
 #else
 namespace logi::flow::ui {
@@ -595,5 +591,5 @@ bool PortalClipboard::approvalPending() const {
 QString PortalClipboard::status() const {
     return tr("Clipboard portal support was not built");
 }
-}  // namespace logi::flow::ui
+}
 #endif

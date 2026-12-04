@@ -36,7 +36,7 @@ struct TempDirectory {
     }
     ~TempDirectory() {
         std::error_code ignored;
-        fs::remove_all(path, ignored);  // Only this test's unique directory.
+        fs::remove_all(path, ignored);
     }
 };
 
@@ -85,8 +85,7 @@ void exactSnapshotAndDeviceIsolation() {
     std::ostringstream err;
     const auto stateFile = (temp.path / "peer.conf").string();
     const auto first = mouse();
-    // Same final four serial bytes and hence same legacy wire identity: these
-    // physical mice still need distinct durable history.
+
     auto second = mouse("99:88:11:22:33:44");
     cli::DeviceSettingsState a(stateFile, first, identity(first), err);
     cli::DeviceSettingsState b(stateFile, second, identity(second), err);
@@ -243,7 +242,7 @@ void atomicFailureRetainsDiskAndMemory() {
         if (setrlimit(RLIMIT_FSIZE, &limit) != 0)
             _exit(2);
         const bool saved = store.update(newer);
-        store.load();  // A startup call cannot overwrite accepted in-memory history.
+        store.load();
         _exit(!saved && store.body() == newer ? 0 : 1);
     }
     int status = 0;
@@ -257,7 +256,7 @@ void atomicFailureRetainsDiskAndMemory() {
     require(std::distance(fs::directory_iterator(fs::path(store.path()).parent_path()), fs::directory_iterator{}) == 1,
             "failed write leaked temporary file");
     require(store.update(newer), "save did not recover after failure");
-    // Rename failure must also retain destination contents and latest memory.
+
     fs::remove(store.path());
     fs::create_directory(store.path());
     std::ofstream(fs::path(store.path()) / "marker") << "keep";
@@ -302,9 +301,6 @@ void explicitUnpairResetsOnlyNamedPeerTopology() {
                 "local-only reset did not survive restart idempotently");
     }
 
-    // Incoming active removal may preserve received preferences. The engine has
-    // already normalized its snapshot before dispatcher finalization: leave the
-    // complete accepted body alone rather than resetting/incrementing again.
     wire::SettingsPacket activeRemoval{
         .localHostName = "local-fixture",
         .localChannel = 0,
@@ -426,7 +422,7 @@ void independentFromPeerAuthorityAndCustomInstances() {
                 readFile(fs::path(blocked) / "marker") == "keep",
             "cache success substituted for failed primary peer confirmation");
 }
-}  // namespace
+}
 
 int main() {
     try {

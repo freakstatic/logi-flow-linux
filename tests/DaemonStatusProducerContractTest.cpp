@@ -1,11 +1,8 @@
 #include "logi/flow/cli/ControlDispatcher.hpp"
 #include "logi/flow/ui/DaemonStatusModel.hpp"
 
-#include <sstream>
 #include <stdexcept>
 
-// Exercise the actual daemon status producer, not a second handwritten list of
-// field spellings. Only dispatch "status": no sockets, HID or desktop access.
 void testDaemonStatusProducerContract() {
     namespace cli = logi::flow::cli;
     namespace ui = logi::flow::ui;
@@ -28,45 +25,27 @@ void testDaemonStatusProducerContract() {
     clipboard.remoteClipboardId = "text-fixture";
     clipboard.remoteFormat = "text/plain";
     const auto start = cli::Clock::now();
-    const int channel = 0;
-    const cli::Bytes bootstrapId, bootstrapKey;
-    std::string error;
-    const std::string localHost = "linux-fixture";
-    const std::string address = "192.0.2.2";
-    const std::string broadcast = "192.0.2.255";
-    const std::string unusedPath;
-    cli::PeerConnectionState connection{
-        .reconnectEnabled = true, .savedPeerPresenceEnabled = true, .savedPeerReconnectEnabled = true};
-    bool flowEnabled = false;
-    const bool manual = true, noReconnect = false;
-    std::ostringstream output;
-    cli::UdpSender udp{channel, bootstrapId, bootstrapKey, error, localHost, broadcast};
-    cli::ControlDispatcher dispatcher{
-        .peerState = peer,
-        .adState = advertising,
-        .peerFlow = flow,
-        .clipboardState = clipboard,
-        .udp = udp,
-        .daemonStart = start,
-        .localChannel = channel,
-        .removeGuardFile = unusedPath,
-        .stateFile = unusedPath,
-        .lastPeerFile = unusedPath,
-        .peerAddress = address,
-        .broadcastAddress = broadcast,
-        .flowServiceEnabled = flowEnabled,
-        .connection = connection,
-        .manualAdvertise = manual,
-        .noReconnect = noReconnect,
-        .out = output,
-        .scanFromDaemon = {},
-        .reloadDeviceSettings = {},
-        .handleDeviceSettings = {},
-    };
+    const cli::Bytes sessionKeyId(16, 'i');
+
     const auto produce = [&](bool connected, bool ready) {
-        const auto response = dispatcher.handleServerControl({"status"}, connected, ready, peer.peerHostName, true,
-                                                             peer.peerChannel, 37, cli::Bytes(16, 'i'), {}, {});
-        const auto parsed = ui::parseDaemonStatus(QString::fromStdString(std::get<cli::Bytes>(response)));
+        const cli::Bytes response = cli::formatControlStatusBody({
+                                        .peerState = peer,
+                                        .adState = advertising,
+                                        .peerFlow = flow,
+                                        .clipboardState = clipboard,
+                                        .daemonStart = start,
+                                        .localChannel = 0,
+                                        .flowServiceEnabled = false,
+                                        .isConnected = connected,
+                                        .sessionReadyForUnpair = ready,
+                                        .peerHostName = peer.peerHostName,
+                                        .peerChannelKnown = true,
+                                        .peerChannel = peer.peerChannel,
+                                        .sessionFrames = 37,
+                                        .sessionKeyId = sessionKeyId,
+                                    }) +
+                                    "\n";
+        const auto parsed = ui::parseDaemonStatus(QString::fromStdString(response));
         if (!parsed)
             throw std::runtime_error("real daemon status response did not reach the UI model");
         return *parsed;

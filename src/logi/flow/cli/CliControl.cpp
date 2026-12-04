@@ -1,4 +1,3 @@
-
 #include "logi/flow/cli/CliControl.hpp"
 
 #include "logi/flow/cli/CliCommandOptions.hpp"
@@ -27,8 +26,6 @@ namespace logi::flow::cli {
 namespace {
 
 std::optional<std::string> stdinToHex() {
-    // Hex expansion doubles byte count; cap raw input so oversized piped stdin
-    // fails fast instead of exhausting memory before the control line limit.
     constexpr std::size_t kMaxRawBytes = kMaxControlLineBytes / 2;
     std::string raw;
     std::array<char, 8192> chunk{};
@@ -51,7 +48,7 @@ bool stdinHasPipeData() {
     return !isatty(STDIN_FILENO);
 }
 
-}  // namespace
+}
 
 bool queryControlStatus(const std::string& host, int port, Bytes* reply) {
     std::ostringstream ignored;
@@ -569,4 +566,4 @@ int commandPair(const Args& args, std::ostream& out, std::ostream& err) {
     return result;
 }
 
-}  // namespace logi::flow::cli
+}

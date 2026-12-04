@@ -38,4 +38,4 @@ private:
     int _fd = -1;
 };
 
-}  // namespace logi::core
+}

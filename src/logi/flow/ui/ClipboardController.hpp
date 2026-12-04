@@ -16,21 +16,15 @@ struct ClipboardSnapshot {
     QByteArray text;
 };
 
-// The controller never accesses the process-global desktop clipboard directly.
-// Apply operations prepare/verify a local selection. When the platform can
-// reject it asynchronously, confirmApplication is required before remote ACK.
 struct ClipboardAccess {
     std::function<std::optional<ClipboardSnapshot>()> read;
     std::function<bool(const QString&)> applyText;
     std::function<bool(const QList<QUrl>&)> applyFiles;
-    // A native desktop may forbid background writes. No data is pulled or
-    // acknowledged while this optional readiness check rejects application.
+
     std::function<bool()> canApplyRemote = {};
-    // applyText/applyFiles prepare a local selection; this optional asynchronous
-    // check must complete before the controller acknowledges it to the daemon.
+
     std::function<void(std::function<void(bool)>)> confirmApplication = {};
-    // A portal reports actual owner changes independently of window focus.
-    // Such events must not be swallowed by an incoming application's wait.
+
     bool authoritativeLocalChanges = false;
 };
 
@@ -43,7 +37,7 @@ struct ClipboardStorage {
 
 struct ClipboardPeerStatus {
     bool flowConnected = false;
-    // Stable host/address/session identity, supplied by the daemon status view.
+
     QString peerIdentity{};
     QString pendingId{};
     QString peerId{};
@@ -55,8 +49,7 @@ class ClipboardController : public QObject {
 
 public:
     using Completion = std::function<void(bool transportSucceeded, const QString& response)>;
-    // Nonblocking transport. Invoke completion on the controller's Qt thread;
-    // late or duplicate completions are guarded by request lifetime/generation.
+
     using SendCommand = std::function<void(const QString&, Completion)>;
 
     struct Dependencies {
@@ -71,16 +64,14 @@ public:
     void observeStatus(const ClipboardPeerStatus& status);
     void connectionLost();
     void localChanged();
-    // One desktop broker. In v2 mode status/selection never chooses a target,
-    // and ordinary local changes never broadcast. Only an accepted edge calls
-    // publishForHandoff, after pinning a peer/session.
+
     void setMultiPeerMode(bool enabled);
     void setTarget(const ClipboardPeerStatus& target);
     void clearTarget();
     void publishForHandoff(const ClipboardPeerStatus& target, std::function<void()> complete);
 
 signals:
-    // Metadata only: never include clipboard contents or control command bodies.
+
     void logMessage(const QString& message);
     void statusMessage(const QString& message);
 
@@ -134,4 +125,4 @@ private:
     std::vector<std::unique_ptr<QTemporaryDir>> _directories;
 };
 
-}  // namespace logi::flow::ui
+}

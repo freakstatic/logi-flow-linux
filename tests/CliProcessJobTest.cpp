@@ -86,7 +86,7 @@ int fakeCli(QCoreApplication& app) {
         if (mode != "fail-empty")
             writeBytes(2, "  diagnostic detail \n");
         if (mode == "crash")
-            std::raise(SIGKILL);  // No core dump or real CLI involved.
+            std::raise(SIGKILL);
         return 7;
     }
     const auto output = [&] {
@@ -336,9 +336,9 @@ void managerConcurrencyAndReentrancy() {
     manager.setCliBinaryPath(QCoreApplication::applicationFilePath());
     seen.bind(manager);
     manager.enumerateHidDevices();
-    manager.enumerateHidDevices();  // Duplicate enumeration is ignored.
+    manager.enumerateHidDevices();
     manager.queryConfiguredDevices();
-    manager.queryConfiguredDevices();  // But different categories may overlap.
+    manager.queryConfiguredDevices();
     manager.addDevice("keyboard", "/synthetic/path");
     manager.removeDevice("keyboard");
     require(seen.devices == 1 && !seen.success && seen.output == "Another device command is still running",
@@ -379,8 +379,7 @@ void managerTeardownAndSignalDeletion() {
     for (const auto* process : manager->findChildren<QProcess*>())
         pids.push_back(process->processId());
     manager.reset();
-    // Preserve existing manager teardown: explicit kill/wait delivers failures
-    // while the manager is still alive; no further callbacks follow destruction.
+
     require(seen.errors == 2 && seen.devices == 1 && !seen.success, "manager shutdown completion behavior changed");
     for (const auto pid : pids)
         require(::kill(static_cast<pid_t>(pid), 0) == -1 && errno == ESRCH,
@@ -417,7 +416,7 @@ void timeoutEnforcement() {
     settle();
     require(calls == 1, "timed-out CLI job emitted a duplicate completion");
 }
-}  // namespace
+}
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);

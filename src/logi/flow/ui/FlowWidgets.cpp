@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #include "logi/flow/ui/FlowWidgets.hpp"
 
 #include "logi/flow/ui/EdgeDetector.hpp"
@@ -28,9 +26,6 @@ void applyStyleSheetIfChanged(QWidget* widget, const QString& styleSheet) {
 }
 
 void applyDarkWindowPalette() {
-    // Qt Wayland's native bradient decoration reads the application palette,
-    // not the central widget stylesheet. Keep the standard window manager
-    // controls/move/resize behavior instead of replacing them with a fake frame.
     QPalette palette = QApplication::palette();
     palette.setColor(QPalette::Window, QColor("#12171b"));
     palette.setColor(QPalette::WindowText, QColor("#edf2f5"));
@@ -54,8 +49,6 @@ void applyDarkWindowPalette() {
 }
 
 QIcon settingsIcon() {
-    // A small vector-painted gear avoids font-dependent Unicode glyphs or a
-    // new image/theme dependency. Render at 2x for crisp high-DPI display.
     QPixmap pixmap(48, 48);
     pixmap.setDevicePixelRatio(2);
     pixmap.fill(Qt::transparent);
@@ -201,8 +194,7 @@ QString formatPeerStateBadge(bool daemonAvailable, bool enabled, bool connected,
 
 void DarkComboBox::paintEvent(QPaintEvent* event) {
     QComboBox::paintEvent(event);
-    // Native arrows can disappear when a light desktop theme meets our
-    // dark stylesheet. Keep only the caret custom; popup/input behavior is Qt's.
+
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(
@@ -232,12 +224,12 @@ void DraggableHostCard::setEndCallback(EndCallback callback) {
 
 void DraggableHostCard::mousePressEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton) {
-        _press_pos = event->pos();
+        _press_pos = event->position().toPoint();
         _pressed = true;
         _dragging = false;
         setCursor(Qt::ClosedHandCursor);
         if (_press_callback)
-            _press_callback(event->globalPos());
+            _press_callback(event->globalPosition().toPoint());
         event->accept();
         return;
     }
@@ -246,10 +238,10 @@ void DraggableHostCard::mousePressEvent(QMouseEvent* event) {
 
 void DraggableHostCard::mouseMoveEvent(QMouseEvent* event) {
     if (_pressed && (event->buttons() & Qt::LeftButton) != 0) {
-        if ((event->pos() - _press_pos).manhattanLength() >= QApplication::startDragDistance())
+        if ((event->position().toPoint() - _press_pos).manhattanLength() >= QApplication::startDragDistance())
             _dragging = true;
         if (_dragging && _preview_callback)
-            _preview_callback(event->globalPos());
+            _preview_callback(event->globalPosition().toPoint());
         event->accept();
         return;
     }
@@ -265,7 +257,7 @@ void DraggableHostCard::mouseReleaseEvent(QMouseEvent* event) {
     _pressed = _dragging = false;
     setCursor(Qt::OpenHandCursor);
     if (dropped && _drop_callback)
-        _drop_callback(event->globalPos());
+        _drop_callback(event->globalPosition().toPoint());
     if (_end_callback)
         _end_callback();
     event->accept();
@@ -340,4 +332,4 @@ void ToggleSwitch::paintEvent(QPaintEvent* event) {
     }
 }
 
-}  // namespace logi::flow::ui
+}

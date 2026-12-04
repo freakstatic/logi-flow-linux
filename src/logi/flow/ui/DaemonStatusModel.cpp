@@ -48,7 +48,7 @@ PeerStatus parsePeer(const QMap<QString, QString>& fields, const QString& prefix
         if (validHex.match(hex).hasMatch())
             peer.hostName = QString::fromUtf8(QByteArray::fromHex(hex.toLatin1()));
     }
-    // These opaque tokens are copied into TCP commands. Never permit syntax.
+
     static const QRegularExpression token("^[A-Za-z0-9_.:-]{1,256}$");
     if (!peer.id.isEmpty() && !token.match(peer.id).hasMatch())
         peer.id.clear();
@@ -62,8 +62,7 @@ std::vector<PeerStatus> parsePeers(const QMap<QString, QString>& fields) {
     const int count = fields.value("peerCount").toInt(&ok);
     if (!ok || count <= 0)
         return {};
-    // Iterate only indexes actually present, not an untrusted peerCount. Sparse
-    // tables retain their index order without an arbitrarily large empty loop.
+
     std::set<int> indexes;
     for (auto it = fields.cbegin(); it != fields.cend(); ++it) {
         const auto& name = it.key();
@@ -86,7 +85,7 @@ std::vector<PeerStatus> parsePeers(const QMap<QString, QString>& fields) {
     return peers;
 }
 
-}  // namespace
+}
 
 bool PeerStatus::hasIdentity() const {
     return !id.isEmpty() || !address.isEmpty() || (!hostName.isEmpty() && hostName != QStringLiteral("—"));
@@ -145,8 +144,7 @@ std::optional<DaemonStatus> parseDaemonStatus(const QString& response) {
     status.peers = parsePeers(fields);
     if (status.multiPeer()) {
         std::set<QString> ids;
-        // Ambiguous/identity-less indexed tables fail closed, never fall back
-        // to the selected top-level view for commands.
+
         for (const auto& peer : status.peers)
             if (peer.id.isEmpty() || !ids.insert(peer.id).second)
                 return std::nullopt;
@@ -303,13 +301,12 @@ void DaemonStatusModel::connectionLost() {
     _status.handoffRequestId = 0;
     _status.handoffPending = _status.removalPending = false;
     _peer_cursors.clear();
-    // Keep the displayed primary stable, even when it wasn't the first indexed
-    // peer. Loss of the daemon must not silently swap the computer cards.
+
     for (auto* peer : {&_topology.primary, &_topology.secondary})
         if (*peer)
             resetPeerLiveState(**peer);
     _topology.showBridge = false;
-    // The first recovered snapshot is a baseline, not a new cursor/ACK event.
+
     _suppress_next_events = true;
 }
 
@@ -337,4 +334,4 @@ std::optional<HorizontalPeerSide> DaemonStatusModel::inferredPeerSide() const {
     return *remote < *local ? HorizontalPeerSide::Left : HorizontalPeerSide::Right;
 }
 
-}  // namespace logi::flow::ui
+}

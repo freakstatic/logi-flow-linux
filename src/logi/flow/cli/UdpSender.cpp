@@ -1,10 +1,10 @@
-
 #include "logi/flow/cli/UdpSender.hpp"
 
-#include "logi/flow/cli/SocketUtil.hpp"  // writeUdpDatagram
+#include "logi/flow/cli/SocketUtil.hpp"
 
 namespace logi::flow::cli {
 
+using logi::flow::lib::DiscoveryKind;
 using logi::flow::lib::flowSlotFromLocalChannel;
 using logi::flow::lib::hexToBytes;
 using logi::flow::lib::kBeaconPad;
@@ -18,9 +18,7 @@ using logi::flow::lib::kDiscoveryReplyDirectedPingPad;
 using logi::flow::lib::kDiscoveryReplyPeerBeaconPad;
 using logi::flow::lib::kDiscoveryReplyPeerDiscoveryPad;
 using logi::flow::lib::kPingPad;
-using logi::flow::lib::makeBeaconFrame;
-using logi::flow::lib::makeDiscoveryFrame;
-using logi::flow::lib::makePingFrame;
+using logi::flow::lib::ProtocolContext;
 
 void UdpSender::sendUdpPayload(const std::string& address, std::uint16_t port, const Bytes& frame) {
     if (frame.empty())
@@ -30,23 +28,53 @@ void UdpSender::sendUdpPayload(const std::string& address, std::uint16_t port, c
 
 void UdpSender::sendDiscoveryTo(const std::string& address, std::uint16_t port, std::uint8_t presenceFlag,
                                 int randomLength) {
-    sendUdpPayload(address, port,
-                   makeDiscoveryFrame(flowSlotFromLocalChannel(static_cast<std::uint32_t>(localChannel)),
-                                      bootstrapKeyId, bootstrapKey, &error, presenceFlag, randomLength));
+    const auto codec = ProtocolContext::create(protocolIdentity);
+    if (!codec) {
+        error = codec.error().message();
+        return;
+    }
+    const auto frame = codec.value().discoveryFrame(DiscoveryKind::Initiate, {},
+                                                    flowSlotFromLocalChannel(static_cast<std::uint32_t>(localChannel)),
+                                                    bootstrapKeyId, bootstrapKey, presenceFlag, randomLength);
+    if (!frame) {
+        error = frame.error().message();
+        return;
+    }
+    sendUdpPayload(address, port, frame.value());
 }
 
 void UdpSender::sendBeaconTo(const std::string& address, std::uint16_t port, std::uint8_t presenceFlag,
                              int randomLength, const Bytes& tail) {
-    sendUdpPayload(address, port,
-                   makeBeaconFrame(localHostName, flowSlotFromLocalChannel(static_cast<std::uint32_t>(localChannel)),
-                                   bootstrapKeyId, bootstrapKey, &error, presenceFlag, randomLength, tail));
+    const auto codec = ProtocolContext::create(protocolIdentity);
+    if (!codec) {
+        error = codec.error().message();
+        return;
+    }
+    const auto frame = codec.value().discoveryFrame(DiscoveryKind::Beacon, localHostName,
+                                                    flowSlotFromLocalChannel(static_cast<std::uint32_t>(localChannel)),
+                                                    bootstrapKeyId, bootstrapKey, presenceFlag, randomLength, tail);
+    if (!frame) {
+        error = frame.error().message();
+        return;
+    }
+    sendUdpPayload(address, port, frame.value());
 }
 
 void UdpSender::sendPingTo(const std::string& address, std::uint16_t port, std::uint8_t presenceFlag,
                            int randomLength) {
-    sendUdpPayload(address, port,
-                   makePingFrame(localHostName, flowSlotFromLocalChannel(static_cast<std::uint32_t>(localChannel)),
-                                 bootstrapKeyId, bootstrapKey, &error, presenceFlag, randomLength));
+    const auto codec = ProtocolContext::create(protocolIdentity);
+    if (!codec) {
+        error = codec.error().message();
+        return;
+    }
+    const auto frame = codec.value().discoveryFrame(DiscoveryKind::Ping, localHostName,
+                                                    flowSlotFromLocalChannel(static_cast<std::uint32_t>(localChannel)),
+                                                    bootstrapKeyId, bootstrapKey, presenceFlag, randomLength);
+    if (!frame) {
+        error = frame.error().message();
+        return;
+    }
+    sendUdpPayload(address, port, frame.value());
 }
 
 void UdpSender::sendBroadcastPresenceTo(const std::string& address, std::uint16_t port) {
@@ -56,14 +84,12 @@ void UdpSender::sendBroadcastPresenceTo(const std::string& address, std::uint16_
 
 void UdpSender::sendDiscoveryReplyTo(const std::string& address, std::uint16_t rxPort, bool includeDirectedPeerReply) {
     if (rxPort == cli::kFlowPeerDiscoveryPort) {
-        // Official clients only answer directed discovery with Beacon/Ping on 59871.
         sendBeaconTo(address, cli::kFlowPeerDiscoveryPort, 1, kDiscoveryReplyDirectedBeaconPad,
                      hexToBytes(std::string(kBeaconTailDirected)));
         sendPingTo(address, cli::kFlowPeerDiscoveryPort, 1, kDiscoveryReplyDirectedPingPad);
         return;
     }
-    // When a peer searches by broadcast, answer like Windows: broadcast our
-    // Beacon on 59870 and unicast Ping to the peer on 59870.
+
     sendBeaconTo(broadcastAddress, cli::kFlowDiscoveryPort, 1, kDiscoveryReplyBroadcastBeaconPad,
                  hexToBytes(std::string(kBeaconTailBroadcast)));
     sendPingTo(address, cli::kFlowDiscoveryPort, 1, kDiscoveryReplyBroadcastPingPad);
@@ -74,4 +100,4 @@ void UdpSender::sendDiscoveryReplyTo(const std::string& address, std::uint16_t r
     }
 }
 
-}  // namespace logi::flow::cli
+}

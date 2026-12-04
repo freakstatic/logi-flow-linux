@@ -5,6 +5,13 @@
 
 namespace logi::flow::cli {
 
+namespace {
+bool isValidKeyboardIdentity(const lib::Bytes& identity) {
+    return identity.size() == 8 && lib::readU32BeAt(identity, 0) != 0xffffffffu &&
+           lib::readU32BeAt(identity, 4) != 0xffffffffu;
+}
+}
+
 RuntimeDeviceSettings::RuntimeDeviceSettings(DaemonSettings settings, RuntimeDeviceSettingsServices services,
                                              std::ostream& out, std::ostream& err)
     : _settings(std::move(settings)), _services(std::move(services)), _out(out), _err(err) {
@@ -23,7 +30,7 @@ void RuntimeDeviceSettings::initialize() {
 }
 
 lib::Bytes RuntimeDeviceSettings::apply(bool verbose) {
-    lib::setConfiguredKeyboardIdentity({});
+    _keyboard_identity.clear();
     if (_settings.keyboardDevice) {
         const auto& keyboard = *_settings.keyboardDevice;
         const std::string identity = !keyboard.uniq.empty() ? keyboard.uniq : keyboard.path;
@@ -38,7 +45,8 @@ lib::Bytes RuntimeDeviceSettings::apply(bool verbose) {
                 const auto id = *keyboard.protocolDeviceId;
                 for (unsigned byte = 0; byte < 4; ++byte)
                     bytes[byte] = static_cast<char>(id >> (24 - byte * 8));
-                lib::setConfiguredKeyboardIdentity(std::move(bytes));
+                if (isValidKeyboardIdentity(bytes))
+                    _keyboard_identity = std::move(bytes);
             }
         }
         if (verbose)
@@ -62,19 +70,18 @@ lib::Bytes RuntimeDeviceSettings::keyboardSerialIdentity() const {
 }
 
 void RuntimeDeviceSettings::observeKeyboardIdentity(const lib::Bytes& payload) {
-    if (!_settings.keyboardDevice)
+    if (!_settings.keyboardDevice || !isValidKeyboardIdentity(payload))
         return;
-    const auto identity = payload.size() == 8 ? std::optional(payload) : lib::parseSettingsKeyboardIdentity(payload);
     const auto serial = keyboardSerialIdentity();
-    if (!identity || serial.size() != 8 || identity->substr(4) != serial.substr(4))
+    if (serial.size() != 8 || payload.substr(4) != serial.substr(4))
         return;
-    const auto id = lib::readU32BeAt(*identity, 0);
+    const auto id = lib::readU32BeAt(payload, 0);
     if (_settings.keyboardDevice->protocolDeviceId != id) {
         _settings.keyboardDevice->protocolDeviceId = id;
         if (!_services.save || !_services.save(_settings))
             _err << "warning: could not persist verified keyboard protocol identity\n";
     }
-    lib::setConfiguredKeyboardIdentity(*identity);
+    _keyboard_identity = payload;
 }
 
-}  // namespace logi::flow::cli
+}

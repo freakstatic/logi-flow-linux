@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #include "logi/flow/lib/protocol/ClipboardInflate.hpp"
 
 #include <array>
@@ -10,7 +8,6 @@ namespace logi::flow::lib {
 
 namespace {
 
-// Keep decompressed payloads under the same bound as clipboard text transfers.
 constexpr std::size_t kMaxInflatedSize = kMaxClipboardTextSize;
 
 std::optional<Bytes> inflateWithWindow(const Bytes& input, std::size_t maxOutputBytes) {
@@ -44,13 +41,13 @@ std::optional<Bytes> inflateWithWindow(const Bytes& input, std::size_t maxOutput
             break;
         }
     }
-    // Exactly one complete zlib stream: no raw fallback, suffix or concatenation.
+
     if (rc != Z_STREAM_END || stream.avail_in != 0)
         return std::nullopt;
     return output;
 }
 
-}  // namespace
+}
 
 Bytes inflateClipboardPayload(const Bytes& data) {
     return inflateClipboardPayload(data, kMaxInflatedSize);
@@ -70,7 +67,7 @@ Bytes deflateClipboardPayload(const Bytes& data) {
         return {};
 
     z_stream stream{};
-    // deflateInit emits a zlib wrapper, including for empty data.
+
     if (deflateInit(&stream, Z_DEFAULT_COMPRESSION) != Z_OK)
         return {};
     struct Cleanup {
@@ -102,4 +99,4 @@ Bytes deflateClipboardPayload(const Bytes& data) {
     return out;
 }
 
-}  // namespace logi::flow::lib
+}

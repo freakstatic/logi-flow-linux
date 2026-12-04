@@ -90,4 +90,4 @@ bool controlRoundTrip(const std::string& host, int port, const Bytes& request, B
     return true;
 }
 
-}  // namespace logi::flow::cli
+}

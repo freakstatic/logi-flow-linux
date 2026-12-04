@@ -42,4 +42,4 @@ control::FlowStatus parseFlowStatus(const QMap<QString, QString>& fields) {
     return status;
 }
 
-}  // namespace logi::flow::ui
+}

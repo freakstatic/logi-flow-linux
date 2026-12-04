@@ -124,4 +124,4 @@ std::optional<bool> parseLinkDeviceChoice(const std::string& response, bool defa
     return std::nullopt;
 }
 
-}  // namespace logi::flow::cli
+}

@@ -202,8 +202,6 @@ PeerDragPlacement peerDragPlacement(const QRect& localRect, const QSize& peerSiz
     double bestDistance = std::numeric_limits<double>::max();
     Anchor bestAnchor = anchors[0];
     for (const Anchor& anchor : anchors) {
-        // Widen before subtraction/squaring: distant global/drag coordinates
-        // must not overflow the old signed-int distance calculation.
         const double dx = static_cast<double>(freePos.x()) - anchor.topLeft.x();
         const double dy = static_cast<double>(freePos.y()) - anchor.topLeft.y();
         const double distance = dx * dx + dy * dy;
@@ -217,4 +215,4 @@ PeerDragPlacement peerDragPlacement(const QRect& localRect, const QSize& peerSiz
     return {shouldSnap ? bestAnchor.topLeft : freePos, shouldSnap ? bestAnchor.side : fallbackSide, shouldSnap};
 }
 
-}  // namespace logi::flow::ui
+}

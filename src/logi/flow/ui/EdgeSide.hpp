@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #pragma once
 
 #include <array>
@@ -10,7 +8,6 @@
 
 namespace logi::flow::ui {
 
-// Strongly-typed screen edge identifiers aligned with EdgeDetector::Side.
 enum class EdgeSide : int {
     Left = 0,
     Right = 1,
@@ -44,7 +41,6 @@ inline constexpr std::array<EdgeSide, 4> kAllEdgeSides{
     }
 }
 
-// Flow direction byte matching EdgeDetector::Direction (Reverse=0, Forward=1).
 [[nodiscard]] constexpr int edgeDirection(EdgeSide side) noexcept {
     return (side == EdgeSide::Left || side == EdgeSide::Top) ? 0 : 1;
 }
@@ -63,11 +59,10 @@ inline constexpr std::array<EdgeSide, 4> kAllEdgeSides{
     return "unknown";
 }
 
-// Portal InputCapture barrier ID encoding shared between the portal helper
-// (PortalInputCapture) and the GUI coordinator (PortalEdgeDetector).
 inline constexpr std::uint32_t kPortalBarrierStride = 4u;
+inline constexpr std::uint32_t kPortalExtraBarrierBase = 0x80000000u;
 inline constexpr std::uint32_t kMaxPortalConfiguration =
-    (std::numeric_limits<std::uint32_t>::max() - 1u) / kPortalBarrierStride - 1u;
+    (kPortalExtraBarrierBase - 1u - 1u) / kPortalBarrierStride - 1u;
 
 [[nodiscard]] constexpr std::uint32_t portalBarrierId(std::uint32_t configuration, EdgeSide side) noexcept {
     return configuration == 0u ? 1u
@@ -84,4 +79,4 @@ inline constexpr std::uint32_t kMaxPortalConfiguration =
     return toEdgeSide(static_cast<int>(barrierId - base));
 }
 
-}  // namespace logi::flow::ui
+}

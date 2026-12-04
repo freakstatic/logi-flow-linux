@@ -12,8 +12,6 @@
 
 namespace logi::flow::ui {
 
-/// Manages the CLI daemon process and delegates persistent device configuration
-/// to logi-flow-cli.
 class DaemonManager : public QObject {
     Q_OBJECT
 
@@ -40,10 +38,8 @@ public:
 
     void probeDaemon();
 
-    /// Starts the daemon only if it is not already reachable or owned.
     void ensureDaemonRunning();
 
-    /// Stops the daemon only if this manager started it.
     void stopDaemon();
 
     bool ownsDaemon() const;
@@ -58,7 +54,6 @@ public:
 signals:
     void daemonReachable(bool reachable);
 
-    /// Also emitted when a probe finds an externally started daemon.
     void daemonStarted();
 
     void daemonStopped();
@@ -96,4 +91,4 @@ private:
     static bool inferIsKeyboard(const HidDevice& dev);
 };
 
-}  // namespace logi::flow::ui
+}

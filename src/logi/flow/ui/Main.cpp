@@ -29,9 +29,6 @@ int main(int argc, char* argv[]) {
         const int side = QString::fromLocal8Bit(argv[2]).toInt(&valid);
         return valid ? logi::flow::ui::runPortalEdgeHelper(side, continuous, guard, remember, prepare) : 1;
     }
-    QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
-    QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
-
     QApplication app(argc, argv);
     QApplication::setApplicationName("Logi Flow GUI");
     QApplication::setApplicationVersion("0.2.0");
@@ -45,9 +42,6 @@ int main(int argc, char* argv[]) {
                                           QStringLiteral("Test UI edges without daemon, HID or clipboard operations"));
     parser.addOption(edgeTestOnly);
     parser.process(app);
-
-    // GUI is a client to the daemon's control port.
-    // The daemon (logi-flow-cli daemon) must be running separately.
 
     logi::flow::ui::MainWindow window(nullptr, parser.isSet(edgeTestOnly));
     window.show();

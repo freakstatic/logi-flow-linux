@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #include "logi/flow/lib/protocol/FlowProtocolInternal.hpp"
 #include "logi/flow/lib/protocol/MarconiCrypto.hpp"
 
@@ -63,10 +61,6 @@ bool extractIpPayload(std::string_view packet, PcapPacket* out) {
     if (packet.size() >= 34 && be16(packet, 12) == 0x0800) {
         ipOffset = 14;
     } else if (packet.size() >= 20) {
-        // PktMon pcapng exports can wrap the original Ethernet/IP frame inside
-        // a synthetic Ethernet frame with an unknown ethertype. Scan the early
-        // bytes for a plausible IPv4 header instead of requiring ethertype
-        // 0x0800 at byte 12.
         const auto scanLimit = std::min<std::size_t>(packet.size() - 20, 96);
         for (std::size_t offset = 0; offset <= scanLimit; ++offset) {
             const auto versionIhl = byteAt(packet, offset);
@@ -105,7 +99,7 @@ bool extractIpPayload(std::string_view packet, PcapPacket* out) {
     const std::size_t bodyOffset = *ipOffset + ihl;
     const std::size_t bodyLength = totalLength - ihl;
 
-    if (protocol == 17) {  // UDP
+    if (protocol == 17) {
         if (bodyLength < 8)
             return false;
         const auto src = be16(packet, bodyOffset);
@@ -122,7 +116,7 @@ bool extractIpPayload(std::string_view packet, PcapPacket* out) {
         return true;
     }
 
-    if (protocol == 6) {  // TCP
+    if (protocol == 6) {
         if (bodyLength < 20)
             return false;
         const auto src = be16(packet, bodyOffset);
@@ -192,8 +186,6 @@ bool readPcapngPackets(std::string_view data, std::vector<PcapPacket>* packets, 
     std::size_t offset = 0;
     int number = 0;
     while (offset + 12 <= data.size()) {
-        // The section header gives us byte order. Until then, assume little
-        // endian for the block length, which is what Windows pktmon writes.
         const auto blockType = read32(data, offset, littleEndian);
         auto blockLength = read32(data, offset + 4, littleEndian);
         if (blockLength < 12 || blockLength > data.size() - offset) {
@@ -204,7 +196,7 @@ bool readPcapngPackets(std::string_view data, std::vector<PcapPacket>* packets, 
             blockLength = altLength;
         }
 
-        if (blockType == 0x0a0d0d0a) {  // Section Header Block
+        if (blockType == 0x0a0d0d0a) {
             if (blockLength >= 16) {
                 const auto bomLe = read32(data, offset + 8, true);
                 const auto bomBe = read32(data, offset + 8, false);
@@ -216,7 +208,7 @@ bool readPcapngPackets(std::string_view data, std::vector<PcapPacket>* packets, 
                     haveSection = true;
                 }
             }
-        } else if (blockType == 0x00000006 && haveSection) {  // Enhanced Packet Block
+        } else if (blockType == 0x00000006 && haveSection) {
             if (blockLength >= 32) {
                 const auto capLen = read32(data, offset + 20, littleEndian);
                 const std::size_t packetOffset = offset + 28;
@@ -236,7 +228,7 @@ bool readPcapngPackets(std::string_view data, std::vector<PcapPacket>* packets, 
     return true;
 }
 
-}  // namespace
+}
 
 bool readPcapPackets(const std::string& path, std::vector<PcapPacket>* packets, std::string* error) {
     if (!packets)
@@ -274,4 +266,4 @@ bool readPcapPackets(const std::string& path, std::vector<PcapPacket>* packets, 
     return false;
 }
 
-}  // namespace logi::flow::lib
+}

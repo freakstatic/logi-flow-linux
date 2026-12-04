@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #pragma once
 
 #include "logi/flow/ui/DaemonManager.hpp"
@@ -15,8 +13,6 @@
 
 namespace logi::flow::ui {
 
-// Modeless settings dialog owning input backend, HID mouse/keyboard device,
-// clipboard portal startup, and local daemon lifecycle controls.
 class SettingsDialog final : public QDialog {
     Q_OBJECT
 
@@ -51,4 +47,4 @@ private:
     QPushButton* _daemon_toggle_btn = nullptr;
 };
 
-}  // namespace logi::flow::ui
+}

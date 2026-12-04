@@ -26,8 +26,6 @@ inline constexpr std::size_t kX25519KeySize = 32;
 inline constexpr int kDeviceDataTailLength = 84;
 inline constexpr std::uint32_t kUnsetChannel = 0xffffffffu;
 
-// Read peer strings only after validating their length against the input and
-// a caller-selected policy.
 inline bool readBoundedString(const Bytes& data, std::size_t* cursor, std::size_t limit, std::string* value) {
     if (!cursor || !value || *cursor >= data.size() || *cursor > static_cast<std::size_t>(INT32_MAX))
         return false;
@@ -47,8 +45,6 @@ inline unsigned char byteAt(std::string_view data, std::size_t offset) {
     return static_cast<unsigned char>(data[offset]);
 }
 
-/// Read a big-endian unsigned integer from a byte range at the given offset.
-/// Returns std::nullopt on bounds failure.
 template <typename T>
 std::optional<T> readNetworkValue(const Bytes& data, int offset) noexcept {
     static_assert(std::is_unsigned_v<T> && sizeof(T) <= sizeof(std::uint64_t));
@@ -62,7 +58,6 @@ std::optional<T> readNetworkValue(const Bytes& data, int offset) noexcept {
     return static_cast<T>(value);
 }
 
-/// Read a pair of big-endian unsigned integers from a byte range.
 template <typename T1, typename T2>
 bool readNetworkPair(const Bytes& data, int offset, T1* first, T2* second) noexcept {
     if (!first || !second || offset < 0 || static_cast<std::size_t>(offset) > data.size() ||
@@ -101,15 +96,10 @@ inline bool endsWithAscii(std::string_view s, std::string_view p) {
 
 void setFlowProtocolError(std::string* error, std::string message);
 
-/// Extract a human-readable message from the currently-active exception.
 [[nodiscard]] std::string currentExceptionMessage();
 
-/// Capture the current exception message into \p error (if non-null) and
-/// return false.  Uses \p fallback if the exception message is empty.
 bool captureCurrentException(std::string* error, std::string_view fallback);
 
-[[nodiscard]] Bytes deviceIdentity();
-[[nodiscard]] ProtocolIdentity legacyProtocolIdentity();
 [[nodiscard]] Bytes deviceConnectBodyWithIdentity(const ProtocolIdentity&, const char*, const std::string&,
                                                   std::uint32_t);
 [[nodiscard]] std::optional<DeviceConnectInfo> deviceConnectWithIdentity(const ProtocolIdentity&, const Bytes&);
@@ -123,4 +113,4 @@ bool captureCurrentException(std::string* error, std::string_view fallback);
                                               std::uint8_t, const Bytes&);
 [[nodiscard]] bool replacePacketHostAndResize(Bytes* body, const std::string& hostName, std::string* error = nullptr);
 
-}  // namespace logi::flow::lib
+}

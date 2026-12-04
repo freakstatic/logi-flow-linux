@@ -11,7 +11,7 @@ namespace logi::flow::cli {
 struct RuntimeDeviceSettingsServices {
     std::function<DaemonSettings()> load;
     std::function<bool(const DaemonSettings&)> save;
-    // Startup only. Reloading on the tunnel loop must not probe HID.
+
     std::function<std::optional<int>(const DaemonSettings&)> probeKeyboardChannel;
 };
 
@@ -27,9 +27,9 @@ public:
     void observeKeyboardIdentity(const lib::Bytes& payload);
     [[nodiscard]] lib::Bytes keyboardSerialIdentity() const;
 
-    // Stable borrowed storage: the HID worker and active sessions see reloads.
     [[nodiscard]] const DaemonSettings& settings() const { return _settings; }
     [[nodiscard]] const std::uint32_t& keyboardChannel() const { return _keyboard_channel; }
+    [[nodiscard]] const lib::Bytes& keyboardIdentity() const { return _keyboard_identity; }
     [[nodiscard]] const lib::Bytes& keyboardLinkTail() const { return _keyboard_link_tail; }
 
 private:
@@ -39,7 +39,8 @@ private:
     std::ostream& _out;
     std::ostream& _err;
     std::uint32_t _keyboard_channel = lib::unsetSettingsKeyboardChannel();
+    lib::Bytes _keyboard_identity;
     lib::Bytes _keyboard_link_tail;
 };
 
-}  // namespace logi::flow::cli
+}

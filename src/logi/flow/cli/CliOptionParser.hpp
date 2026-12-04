@@ -25,11 +25,9 @@ struct ParsedCliOptions {
     [[nodiscard]] std::optional<std::string> value(std::string_view name) const;
 };
 
-/// Parse a command's options, rejecting unknown and repeated options. Values may
-/// be supplied as either `--name value` or `--name=value`.
 [[nodiscard]] std::optional<ParsedCliOptions> parseCliOptions(const Args& args,
                                                               const std::vector<CliOptionDefinition>& definitions,
                                                               bool allowPositionals, std::string_view commandName,
                                                               std::string* error);
 
-}  // namespace logi::flow::cli
+}

@@ -12,12 +12,11 @@
 #include <iostream>
 #include <stdexcept>
 
-// These tests never enumerate or open real devices.
 namespace logi::flow::cli {
 std::vector<HidRawDeviceInfo> enumerateHidrawDevices() {
     return {};
 }
-}  // namespace logi::flow::cli
+}
 
 namespace {
 namespace cli = logi::flow::cli;
@@ -43,7 +42,7 @@ struct TempDirectory {
     }
     ~TempDirectory() {
         std::error_code ignored;
-        fs::remove_all(path, ignored);  // Only this test's unique directory.
+        fs::remove_all(path, ignored);
     }
 };
 
@@ -115,7 +114,7 @@ void atomicSettings() {
     require(cli::saveDaemonSettings(path.string(), {}) && readFile(path).empty(),
             "empty configuration could not replace existing settings");
 }
-}  // namespace
+}
 
 int main() {
     try {

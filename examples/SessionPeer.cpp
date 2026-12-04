@@ -1,5 +1,5 @@
-#include "logi/flow/lib/session/FlowSession.hpp"
 #include "logi/flow/lib/session/ClipboardSession.hpp"
+#include "logi/flow/lib/session/FlowSession.hpp"
 
 #include <deque>
 #include <iostream>
@@ -32,9 +32,7 @@ struct Peer {
         config.peer.localHostName = host;
         config.peer.localChannel = config.localChannel;
         config.peer.peerChannel = initiator ? 0 : 1;
-        // This saved-reconnect fixture includes its device Settings history.
-        // Explicit refreshes edit a complete table; they never invent one from
-        // the connected peer alone (which could discard a third host).
+
         const wire::SettingsPacket settings{
             .localHostName = host,
             .localChannel = config.localChannel,
@@ -45,28 +43,33 @@ struct Peer {
             .counter = 1,
             .templateRows = {},
         };
-        config.localSettingsBody = wire::ProtocolContext::create(config.identity).value().settingsBody(settings).value();
+        config.localSettingsBody =
+            wire::ProtocolContext::create(config.identity).value().settingsBody(settings).value();
         return config;
     }
 
     Peer(std::string name, bool initiator)
         : host(std::move(name)), protocol(configuration(host, initiator), [&](const flow::SessionAction& action) {
-            if (const auto* frame = std::get_if<flow::SendFrame>(&action))
-                output.push_back(frame->bytes);
-            else if (const auto* peer = std::get_if<flow::PersistPeer>(&action))
-                saved = peer->peer;
-            else if (std::holds_alternative<flow::ForgetPeer>(action))
-                saved = {};
-            else if (std::holds_alternative<flow::SwitchDevice>(action))
-                ++switches;
-            else if (const auto* packet = std::get_if<flow::ClipboardPacket>(&action)) {
-                flow::ClipboardServices services;
-                services.send = [&](const wire::Bytes& frame) { output.push_back(frame); return true; };
-                static_cast<void>(flow::handleClipboardPacket(protocol.sessionKeyId(), protocol.sessionKey(),
-                    host, clipboard, services, packet->packet.klass, packet->packet.payload, std::cerr));
-            }
-            return true;
-        }) {}
+              if (const auto* frame = std::get_if<flow::SendFrame>(&action))
+                  output.push_back(frame->bytes);
+              else if (const auto* peer = std::get_if<flow::PersistPeer>(&action))
+                  saved = peer->peer;
+              else if (std::holds_alternative<flow::ForgetPeer>(action))
+                  saved = {};
+              else if (std::holds_alternative<flow::SwitchDevice>(action))
+                  ++switches;
+              else if (const auto* packet = std::get_if<flow::ClipboardPacket>(&action)) {
+                  flow::ClipboardServices services;
+                  services.send = [&](const wire::Bytes& frame) {
+                      output.push_back(frame);
+                      return true;
+                  };
+                  static_cast<void>(flow::handleClipboardPacket(protocol.sessionKeyId(), protocol.sessionKey(), host,
+                                                                clipboard, services, packet->packet.klass,
+                                                                packet->packet.payload, std::cerr));
+              }
+              return true;
+          }) {}
 };
 
 void accepted(const logi::core::Result<bool>& result) {
@@ -112,9 +115,9 @@ int main() {
         exchange(server, client);
         if (!client.protocol.snapshot().readiness.ready() || !server.protocol.snapshot().readiness.ready())
             throw std::runtime_error("peers did not become ready: client=" +
-                client.protocol.snapshot().readiness.describe(true, client.saved) + " server=" +
-                server.protocol.snapshot().readiness.describe(true, server.saved) + " finalized=" +
-                std::to_string(server.protocol.snapshot().readiness.settingsFinalized()));
+                                     client.protocol.snapshot().readiness.describe(true, client.saved) + " server=" +
+                                     server.protocol.snapshot().readiness.describe(true, server.saved) + " finalized=" +
+                                     std::to_string(server.protocol.snapshot().readiness.settingsFinalized()));
         accepted(client.protocol.submitSwitch({}, flow::SessionTime::now()));
         exchange(client, server);
         if (server.switches != 1 || client.switches != 2)
@@ -126,7 +129,8 @@ int main() {
 
         client.clipboard.rememberLocal("client-example", "text/plain", "hello");
         client.output.push_back(wire::makeClipboardUpdateFrame(client.host, "client-example", {"text/plain"},
-            client.protocol.sessionKeyId(), client.protocol.sessionKey()));
+                                                               client.protocol.sessionKeyId(),
+                                                               client.protocol.sessionKey()));
         exchange(client, server);
         if (!server.clipboard.remotePending || server.clipboard.remoteData != "hello")
             throw std::runtime_error("clipboard transfer failed");

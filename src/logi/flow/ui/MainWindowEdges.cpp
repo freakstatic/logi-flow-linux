@@ -101,8 +101,6 @@ void MainWindow::onEdgeTriggered(int side, int direction, double pos) {
         return;
     }
     if (_use_clipboard_portal && _portal_clipboard->approvalPending()) {
-        // A manually retried clipboard dialog may overlap an already prepared
-        // edge session. The helper has released this activation; do not switch.
         _edge_auto.returnGuard = true;
         _log_view->append(tr("Edge ignored during desktop approval; return guard required before switching"));
         return;
@@ -168,8 +166,6 @@ void MainWindow::onEdgeTriggered(int side, int direction, double pos) {
         return;
     }
 
-    // Let the daemon use the known peerChannel/Easy-Switch mapping instead of
-    // hardcoding a HID channel here. Flow channel = Easy-Switch host index + 1.
     QString cmd = QString("switch direction=%1 pos=%2\n").arg(direction).arg(pos, 0, 'f', 6);
 
     _edge_auto.onSwitchDispatched(_use_portal);
@@ -210,7 +206,6 @@ void MainWindow::recoverMultiPeerHandoff(const QString& reason) {
     const auto disposition =
         _edge_auto.beginMultiPeerRecovery(_use_portal, _edge_test_only, _portal_detector->isActive());
     if (disposition == EdgeAutomationState::RecoveryDisposition::PauseRequired) {
-        // Do not turn a transport recovery into a new consent request.
         pauseAutomaticEdges(reason);
         return;
     }
@@ -226,7 +221,7 @@ void MainWindow::updateAutomaticEdges() {
     updateClipboardStartup();
     updateEdgeControlVisibility();
     if (_use_clipboard_portal && _portal_clipboard->approvalPending())
-        return;  // Clipboard consent precedes the pointer consent dialog.
+        return;
     if (!_edge_auto.canRunAutoUpdate(_edge_test_only, _use_portal, PortalEdgeDetector::compiledIn(),
                                      _status_model.hasStatus(), _pending_enabled_state))
         return;
@@ -255,10 +250,7 @@ void MainWindow::updateAutomaticEdges() {
     }
     if (multiPeer)
         _portal_detector->configureSides(_peer_placements.sides(), _peer_placements.generation());
-    // Request consent on Flow-on/startup, not on the first mouse movement. The
-    // helper prepares permission/EIS but cannot enable capture until RESUME. An
-    // unknown placement uses the UI's default right edge only for preparation;
-    // it cannot authorize switching, and a later placement change disarms safely.
+
     if (!_portal_detector->isActive())
         _portal_detector->start(side.value_or(EdgeDetector::Right), true, _edge_auto.returnGuard, true, true);
     if ((!multiPeer && !side) || (multiPeer && _peer_placements.sides().isEmpty())) {
@@ -308,8 +300,7 @@ void MainWindow::updateClipboardStartup() {
                         _pending_enabled_state != false;
     _clipboard_portal_button->setEnabled(!_portal_detector->approvalPending() &&
                                          (flowOn || _portal_clipboard->requested()));
-    // If Flow is turned off during automatic startup consent, cancel it rather
-    // than leaving an unexpected dialog open or asking again on the next poll.
+
     if (!flowOn && _portal_clipboard->approvalPending()) {
         _portal_clipboard->stop();
         return;
@@ -331,7 +322,7 @@ void MainWindow::configureEdgeBackend() {
     updateEdgeControlVisibility();
     if (_use_portal) {
         if (!_edge_test_only)
-            _edge_detector->refreshDeviceCandidates();  // Device picker only; no motion worker.
+            _edge_detector->refreshDeviceCandidates();
         _edge_label->setText(PortalEdgeDetector::compiledIn()
                                  ? (_edge_test_only ? tr("Portal test — Arm requests pointer permission; no switching")
                                                     : tr("Flow on requests desktop pointer approval automatically"))
@@ -417,4 +408,4 @@ void MainWindow::positionCursorFromPeerFlow(int direction, double pos, std::opti
             .arg(targetScreen.height()));
 }
 
-}  // namespace logi::flow::ui
+}

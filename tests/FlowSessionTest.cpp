@@ -824,8 +824,7 @@ void explicitSettingsPreserveTopology() {
                             sent.preferences.keyboardLink && sent.keyboardIdentity == config.identity.keyboard,
                         "explicit Settings lost snapshot preferences/keyboard identity");
             };
-            // Exhaust ordinary reply budgets, then receive a newer table that
-            // must remain available to explicit edits without another reply.
+
             incoming.counter = 110;
             incoming.templateRows[0].hostName = "new-third";
             accepted(h.session.receive(h.device(h.codec.settingsBody(incoming).value()), h.now));
@@ -1094,27 +1093,18 @@ void identities() {
     const auto baselineA = a.deviceConnectBody(false, "host", 1).value();
     const auto baselineB = b.deviceConnectBody(false, "host", 1).value();
     require(baselineA != baselineB, "identities not encoded");
-    const auto previous = w::legacyIdentitySnapshot();
-    w::setConfiguredDeviceIdentity(first);
-    require(w::makeClientDeviceConnectBody("host", 1) == baselineA, "legacy connect encoding changed");
-    w::setConfiguredKeyboardIdentity(first);
     const w::SettingsPacket settings{"host", 0, 0, "peer", 1, 1, 5, true, true, {}};
     const auto settingsA = a.settingsBody(settings).value();
-    require(settingsA == w::makeSettingsBody("host", 0, "peer", 1, 5, true, true, 0, 1),
-            "legacy Settings encoding changed");
     const auto settingsPayload = w::parseFarsPacketResult(settingsA).value().payload;
     require(a.settings(settingsPayload).value().keyboardIdentity == first, "context keyboard identity not encoded");
     require(!b.settings(settingsPayload), "different device accepted Settings");
-    w::setConfiguredDeviceIdentity(second);
-    w::setConfiguredKeyboardIdentity(second);
-    require(a.settingsBody(settings).value() == settingsA, "global setters changed instance Settings");
     const Bytes keyId(32, 'i'), key(32, 'k');
     auto discovery = a.discoveryFrame(w::DiscoveryKind::Initiate, "host", 0, keyId, key).value();
     w::Frame envelope;
     Bytes plaintext;
     require(w::parseMarconiFrame(discovery, &envelope) && w::decryptAesGcm(envelope, key, &plaintext),
             "context discovery frame invalid");
-    require(w::parsePlaintextFarsPacket(plaintext).payload().starts_with(first), "discovery used global identity");
+    require(w::parsePlaintextFarsPacket(plaintext).payload().starts_with(first), "discovery used wrong identity");
     const auto frame = a.deviceFrame(settingsA, 0, w::DevicePacketProfile::Settings, keyId, key, keyId, key).value();
     require(w::parseMarconiFrame(frame, &envelope) && w::decryptAesGcm(envelope, key, &plaintext),
             "context DeviceData frame invalid");
@@ -1128,8 +1118,6 @@ void identities() {
     auto task = std::async(std::launch::async, [&] { check(a, baselineA); });
     check(b, baselineB);
     task.get();
-    w::setConfiguredDeviceIdentity(previous.device);
-    w::setConfiguredKeyboardIdentity(previous.keyboard);
     require(!w::ProtocolContext::create({"short", {}}), "invalid identity accepted");
 }
 
@@ -1193,7 +1181,7 @@ void selectiveRemovalPreservesNativeTable() {
             incoming.counter = stale ? 99 : 101;
             incoming.rows[own ? 0 : 2].hostName = "--remove-from-flow";
             if (stale)
-                incoming.rows[1].keyboardChannel = 2;  // Must retain current zero mapping.
+                incoming.rows[1].keyboardChannel = 2;
             accepted(h.session.receive(h.device(codec.settingsTableBody(incoming).value()), h.now));
             require(!h.count<s::SendFrame>() && !h.count<s::ForgetPeer>() && h.session.snapshot().removed == own,
                     "received marker replied or closed the wrong connection");

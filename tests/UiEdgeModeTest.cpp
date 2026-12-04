@@ -128,7 +128,7 @@ struct MainWindowEdgeTestAccess {
             throw std::runtime_error("status/manual inspection selection replayed an unrelated clipboard offer");
         window.applyPeerPlacementFor("A", 0, false);
         window.applyPeerPlacementFor("B", 1, false);
-        window.beginPeerHandoff(*window.edgePeer(1), 1, .25);  // Fake clipboard sender only; no completion/switch/IO.
+        window.beginPeerHandoff(*window.edgePeer(1), 1, .25);
         if (commands.size() != 2 || !commands[1].startsWith("clipboard format=text/plain ") ||
             !commands[1].contains("peer-id=B connection=20"))
             throw std::runtime_error("assigned B edge failed to publish only the authoritative local selection to B");
@@ -140,7 +140,7 @@ struct MainWindowEdgeTestAccess {
             throw std::runtime_error("clipboard routing regression accessed live services");
     }
     static void multiPeerRoutingAndAcknowledgements() {
-        MainWindow window(nullptr, true);  // Never launches normal UI services.
+        MainWindow window(nullptr, true);
         window._use_portal = false;
         const QString base =
             "ok protocolVersion=2 capabilities=multi-peer daemonInstance=test-daemon "
@@ -226,6 +226,39 @@ struct MainWindowEdgeTestAccess {
         if (!window.findChildren<QTcpSocket*>().isEmpty() || window._portal_detector->isActive() ||
             window._portal_clipboard->requested() || window._daemon_manager->ownsDaemon())
             throw std::runtime_error("multi-peer routing tests accessed a daemon, device or real portal");
+    }
+    static void sharedHorizontalOverridesOfflineLocalSide() {
+        MainWindow window(nullptr, true);
+        window._use_portal = false;
+
+        const QString offlineStatus =
+            "ok protocolVersion=2 capabilities=multi-peer daemonInstance=test-daemon "
+            "peerCount=2 flowEnabled=1 flowMouseLocal=1 "
+            "peer0.id=A peer0.host=Alpha peer0.address=192.0.2.1 peer0.channel=1 "
+            "peer0.enabled=true peer0.connected=0 peer0.paired=1 peer0.ready=0 peer0.connection=0 "
+            "peer1.id=B peer1.host=Beta peer1.address=192.0.2.2 peer1.channel=2 "
+            "peer1.enabled=true peer1.connected=0 peer1.paired=1 peer1.ready=0 peer1.connection=0";
+        window.handleControlResponse("status", offlineStatus);
+        if (!window.applyPeerPlacementFor("A", EdgeDetector::Left, false) ||
+            !window.applyPeerPlacementFor("B", EdgeDetector::Right, false))
+            throw std::runtime_error("failed to seed offline local placements");
+        const QString onlineRight =
+            "ok protocolVersion=2 capabilities=multi-peer daemonInstance=test-daemon "
+            "peerCount=2 flowEnabled=1 flowMouseLocal=1 "
+            "peer0.id=A peer0.host=Alpha peer0.address=192.0.2.1 peer0.channel=1 "
+            "peer0.enabled=true peer0.connected=1 peer0.paired=1 peer0.ready=1 peer0.connection=10 "
+            "peer0.horizontalSide=right "
+            "peer1.id=B peer1.host=Beta peer1.address=192.0.2.2 peer1.channel=2 "
+            "peer1.enabled=true peer1.connected=0 peer1.paired=1 peer1.ready=0 peer1.connection=0";
+        window.handleControlResponse("status", onlineRight);
+        if (window._peer_placements.side("A") != EdgeDetector::Right || window._peer_placements.side("B").has_value())
+            throw std::runtime_error("authoritative horizontalSide failed to override colliding offline local edge");
+
+        window._edge_test_only = false;
+        if (window.applyPeerPlacementFor("A", EdgeDetector::Top, true) ||
+            !window._placement_label->text().contains("Left and Right"))
+            throw std::runtime_error("shared two-peer horizontal layout did not enforce Left/Right");
+        window._edge_test_only = true;
     }
     static void startupPermissionPolicy() {
         ClipboardStartupPolicy startup;
@@ -362,7 +395,7 @@ struct MainWindowEdgeTestAccess {
             throw std::runtime_error("presentation tests accessed the daemon");
     }
     static void statusAvailability() {
-        MainWindow window(nullptr, true);  // No daemon, portal, HID, or clipboard sync.
+        MainWindow window(nullptr, true);
         TrayIcon tray(&window);
         auto* trayIcon = tray.findChild<QSystemTrayIcon*>();
         if (!trayIcon)
@@ -420,7 +453,7 @@ struct MainWindowEdgeTestAccess {
             if (invalidResponse)
                 window.handleControlResponse("status", "error synthetic invalid status");
             else
-                window.handleDaemonStatusLoss(false);  // Same entry point as the failed transport callback.
+                window.handleDaemonStatusLoss(false);
             if (notifications != before + 1 || lastNotification.daemonAvailable || lastNotification.connected ||
                 lastNotification.ready || lastNotification.clipboard.pending || lastNotification.localMouse ||
                 !lastNotification.paired || window._pending_enabled_state || window._edge_auto.flowEnableInFlight ||
@@ -452,7 +485,7 @@ struct MainWindowEdgeTestAccess {
         if (!window.findChildren<QTcpSocket*>().isEmpty() || window._portal_detector->isActive())
             throw std::runtime_error("offline presentation tests accessed live services");
         window._log_view->clear();
-        window.onAdvertise();  // Test mode suppresses transport; the exact sent command is logged.
+        window.onAdvertise();
         if (!window._log_view->toPlainText().contains("Sent: advertise ms 30000") ||
             window._log_view->toPlainText().contains("30000 pair"))
             throw std::runtime_error("Connect still dispatches destructive force-pair advertising");
@@ -477,7 +510,7 @@ struct MainWindowEdgeTestAccess {
     static void handoffReconnectReusesPointerConsent() {
         if (!PortalEdgeDetector::compiledIn())
             return;
-        MainWindow window(nullptr, true);  // No real daemon, portal, or device activity.
+        MainWindow window(nullptr, true);
         window._use_portal = true;
         window._use_clipboard_portal = false;
         const QString ready =
@@ -531,11 +564,10 @@ struct MainWindowEdgeTestAccess {
     static void delayedReturnOwnership() {
         if (!PortalEdgeDetector::compiledIn())
             return;
-        QSettings().setValue("edge/automaticSwitching", false);  // Obsolete UI opt-in must not gate Flow anymore.
-        MainWindow window(nullptr, true);                        // No constructor services or clipboard connection.
+        QSettings().setValue("edge/automaticSwitching", false);
+        MainWindow window(nullptr, true);
         window._edge_test_only = false;
-        // The fake helper below has no desktop access. Intercept its confirmed
-        // edges to model departure WITHOUT invoking any Flow/HID/control command.
+
         QObject::disconnect(window._portal_detector, &PortalEdgeDetector::edgeTriggered, &window,
                             &MainWindow::onEdgeTriggered);
         QObject::connect(window._portal_detector, &PortalEdgeDetector::edgeTriggered, &window,
@@ -563,16 +595,14 @@ struct MainWindowEdgeTestAccess {
         for (unsigned sequence : {2u, 5u}) {
             PortalEdgeDetectorTestAccess::helperEvent(*window._portal_detector, "TEST_EDGE\n");
             spin(50);
-            status(sequence - 1, "unknown");  // Expected while away, not a failure.
-            status(sequence, "unknown");      // Return arrives before asynchronous HID observation.
-            // Another peer InitiateFlow can arrive before ChangeHost/ownership
-            // settles. This is a new notification sequence, not the same status
-            // snapshot repeated by polling. It must not erase the active return.
+            status(sequence - 1, "unknown");
+            status(sequence, "unknown");
+
             status(++sequence, "unknown");
             if (!window._edge_auto.returning || !window._edge_auto.returnGuard || window._edge_auto.blocked ||
                 !window._portal_detector->isActive())
                 throw std::runtime_error("repeated peer return erased the in-progress guarded return");
-            spin(1200);  // Exceed the existing one-second return delay.
+            spin(1200);
             status(sequence, "0");
             if (window._edge_auto.blocked || !window._portal_detector->isActive() ||
                 PortalEdgeDetectorTestAccess::armed(*window._portal_detector))
@@ -583,9 +613,8 @@ struct MainWindowEdgeTestAccess {
                 !PortalEdgeDetectorTestAccess::guardPending(*window._portal_detector) ||
                 PortalEdgeDetectorTestAccess::generation(*window._portal_detector) != generation)
                 throw std::runtime_error("confirmed return did not reuse consent with a return guard");
-            // A single positive HID observation need not be the end of return
-            // churn: reproduce live loss after Enable, before the guard fires.
-            status(++sequence, "unknown");  // Repeat again with the no-switch guard already armed.
+
+            status(++sequence, "unknown");
             spin(50);
             if (window._edge_auto.blocked || !window._portal_detector->isActive() ||
                 !window._portal_detector->isSuspended() ||
@@ -604,13 +633,13 @@ struct MainWindowEdgeTestAccess {
             if (!PortalEdgeDetectorTestAccess::armed(*window._portal_detector) || window._edge_auto.returnGuard)
                 throw std::runtime_error("guard did not automatically rearm for the next departure");
         }
-        // Missing ownership while idle keeps consent, not enabled capture.
+
         status(7, "unknown");
         spin(100);
         if (window._edge_auto.blocked || !window._edge_auto.ownershipWait || !window._portal_detector->isSuspended() ||
             PortalEdgeDetectorTestAccess::armed(*window._portal_detector))
             throw std::runtime_error("idle ownership loss closed consent or left capture armed");
-        // Repeated unavailable/positively remote readings cannot rearm.
+
         status(7, "unknown");
         status(7, "0");
         spin(1200);
@@ -626,7 +655,7 @@ struct MainWindowEdgeTestAccess {
         if (window._edge_auto.ownershipWait || !PortalEdgeDetectorTestAccess::armed(*window._portal_detector) ||
             PortalEdgeDetectorTestAccess::generation(*window._portal_detector) != generation)
             throw std::runtime_error("ownership recovery failed to reuse the original consent");
-        // Revocation/safety pauses still latch and must never auto-retry.
+
         window.pauseAutomaticEdges("synthetic revoked permission");
         const auto stoppedGeneration = PortalEdgeDetectorTestAccess::generation(*window._portal_detector);
         status(8, "1");
@@ -668,8 +697,10 @@ struct MainWindowEdgeTestAccess {
         toggle->resize(toggle->sizeHint());
         const bool checked = toggle->isChecked();
         const QPointF point(toggle->width() - 2, toggle->height() / 2);
-        QMouseEvent press(QEvent::MouseButtonPress, point, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-        QMouseEvent release(QEvent::MouseButtonRelease, point, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        const QPointF globalPoint = toggle->mapToGlobal(point);
+        QMouseEvent press(QEvent::MouseButtonPress, point, globalPoint, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, point, globalPoint, Qt::LeftButton, Qt::NoButton,
+                            Qt::NoModifier);
         QApplication::sendEvent(toggle, &press);
         QApplication::sendEvent(toggle, &release);
         if (toggle->isChecked() == checked)
@@ -684,8 +715,7 @@ struct MainWindowEdgeTestAccess {
         const auto preview = qEnvironmentVariable("FLOW_UI_SCREENSHOT_DIR");
         if (preview.isEmpty())
             return;
-        // Offscreen-only visual review: no normal-mode constructor/services,
-        // devices, portal, daemon, clipboard sync or persisted settings.
+
         window._portal_arm_button->hide();
         window._continuous_edge_test->hide();
         DaemonStatus status;
@@ -759,8 +789,7 @@ struct MainWindowEdgeTestAccess {
         window.onPeerEnable();
         window.onPeerDisable();
         window.sendControlCommand("switch direction=1 pos=0.5\n");
-        // Even programmatically checking a disabled control must not override
-        // the dedicated no-switch mode's command gate.
+
         window._flow_toggle_btn->setChecked(true);
         window.updateAutomaticEdges();
         window.onEdgeTriggered(1, 1, .5);
@@ -778,10 +807,10 @@ struct MainWindowEdgeTestAccess {
     static void flowPolicy() {
         QSettings settings;
         settings.setValue("edge/automaticSwitching", false);
-        MainWindow window(nullptr, true);  // No daemon/clipboard/device startup, ever.
+        MainWindow window(nullptr, true);
         if (window._portal_detector->isActive())
             throw std::runtime_error("test-only mode started automatic edges");
-        window._edge_test_only = false;  // Exercise normal policy without constructor services.
+        window._edge_test_only = false;
         window.updateEdgeControlVisibility();
         if (!window._portal_arm_button->isHidden() || !window._continuous_edge_test->isHidden() ||
             window.findChild<QCheckBox*>("allowEdgeSwitching") ||
@@ -810,8 +839,7 @@ struct MainWindowEdgeTestAccess {
             if (PortalEdgeDetectorTestAccess::armed(*window._portal_detector))
                 throw std::runtime_error("startup approval enabled capture without verified local ownership");
         }
-        // A peer may return the mouse while approval is still only prepared,
-        // without a departure initiated by this freshly started GUI instance.
+
         window.positionCursorFromPeerFlow(0, .5);
         spin(1200);
         window.handleControlResponse("status", ready + "flowMouseLocal=1");
@@ -837,14 +865,13 @@ struct MainWindowEdgeTestAccess {
             PortalEdgeDetectorTestAccess::generation(*window._portal_detector) != generation)
             throw std::runtime_error("return or status retried after permission/session loss");
         window.handleControlResponse("status", off + "flowMouseLocal=1");
-        window._edge_auto.flowEnableInFlight = true;  // Simulate the GUI request, without opening a control socket.
+        window._edge_auto.flowEnableInFlight = true;
         window._pending_enabled_state = true;
         window.handleControlResponse("status", ready + "flowMouseLocal=1");
         if (window._portal_detector->isActive())
             throw std::runtime_error("unacknowledged Flow-on retried desktop approval");
         window.handleControlResponse("service-enable", "ok");
-        window.handleControlResponse("status",
-                                     off + "flowMouseLocal=1");  // An older status poll can race the enable reply.
+        window.handleControlResponse("status", off + "flowMouseLocal=1");
         if (window._edge_auto.blocked)
             throw std::runtime_error("stale Flow-off status canceled an acknowledged enable retry");
         window.handleControlResponse("status", ready + "flowMouseLocal=1");
@@ -852,7 +879,7 @@ struct MainWindowEdgeTestAccess {
         if (window._edge_auto.blocked || !PortalEdgeDetectorTestAccess::armed(*window._portal_detector) ||
             !PortalEdgeDetectorTestAccess::guardPending(*window._portal_detector))
             throw std::runtime_error("main Flow off/on failed to retry with a safety guard");
-        window._pending_enabled_state = false;  // Disable must close capture before the daemon status changes.
+        window._pending_enabled_state = false;
         window.updateAutomaticEdges();
         if (window._portal_detector->isActive())
             throw std::runtime_error("pending Flow-off left portal edges active");
@@ -868,7 +895,7 @@ struct MainWindowEdgeTestAccess {
         window._edge_test_only = true;
     }
 };
-}  // namespace logi::flow::ui
+}
 
 int main(int argc, char** argv) {
     if (argc >= 3 && QString(argv[1]) == "--portal-edge-helper-continuous") {
@@ -940,6 +967,7 @@ int main(int argc, char** argv) {
         logi::flow::ui::MainWindowEdgeTestAccess::interfacePresentation();
         logi::flow::ui::MainWindowEdgeTestAccess::statusAvailability();
         logi::flow::ui::MainWindowEdgeTestAccess::multiPeerRoutingAndAcknowledgements();
+        logi::flow::ui::MainWindowEdgeTestAccess::sharedHorizontalOverridesOfflineLocalSide();
         logi::flow::ui::MainWindowEdgeTestAccess::dragCardsAcrossStatusRefresh();
         logi::flow::ui::MainWindowEdgeTestAccess::clipboardUsesHandoffNotSelectedStatus();
         logi::flow::ui::MainWindow window(nullptr, true);

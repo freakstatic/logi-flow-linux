@@ -1,6 +1,7 @@
 #include "logi/flow/lib/protocol/Settings.hpp"
 
 #include "logi/flow/lib/protocol/Packets.hpp"
+#include "logi/flow/lib/protocol/ProtocolContext.hpp"
 
 #include <type_traits>
 
@@ -14,12 +15,31 @@ bool settingsDomain() {
                 w::defaultSettingsKeyboardChannel(channel))
             return false;
     }
-    const auto body = w::makeSettingsBody("local", 0, "peer", 1, 7, true, true, 0, 2);
-    const auto packet = w::parseFarsPacketResult(body);
+    const auto codec = w::ProtocolContext::create({w::defaultDeviceIdentity(), {}});
+    if (!codec)
+        return false;
+    const auto body = codec.value().settingsBody({
+        .localHostName = "local",
+        .localChannel = 0,
+        .localKeyboardChannel = 0,
+        .peerHostName = "peer",
+        .peerChannel = 1,
+        .peerKeyboardChannel = 2,
+        .counter = 7,
+        .peerEnabled = true,
+        .localEnabled = true,
+    });
+    if (!body)
+        return false;
+    const auto packet = w::parseFarsPacketResult(body.value());
     if (!packet)
         return false;
     const auto& payload = packet.value().payload;
-    const auto rows = w::parseSettingsRows(payload);
-    return rows.size() == 3 && w::settingsCounterFromPayload(payload, 0) == 7 &&
+    const auto decoded = codec.value().settings(payload);
+    if (!decoded)
+        return false;
+    const auto& rows = decoded.value().rows;
+    const auto counter = codec.value().settingsCounter(payload);
+    return rows.size() == 3 && counter && counter.value() == 7 &&
            w::analyzeSettingsReplyPlan(rows, "local", 0, "peer", 1).localChannel == w::FlowChannelId(0);
 }

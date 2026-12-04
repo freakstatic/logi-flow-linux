@@ -76,7 +76,7 @@ session::ClipboardServices servicesFor(AsyncSessionWriter& transport, const Byte
                 }};
 }
 
-}  // namespace
+}
 
 void resetClipboardSession(ClipboardSyncState& state) {
     session::ClipboardServices services;
@@ -114,4 +114,4 @@ bool handleClipboardPacket(AsyncSessionWriter& transport, const Bytes& keyId, co
                                           klass, payload, err);
 }
 
-}  // namespace logi::flow::cli
+}

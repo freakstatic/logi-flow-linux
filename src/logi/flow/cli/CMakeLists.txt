@@ -9,37 +9,17 @@ add_library(logi-flow-cli-core STATIC
     PeerDaemon.hpp
     PeerDaemonMain.cpp
 
-    # Daemon session state and policy helpers.
     AdvertisingState.cpp
     AdvertisingState.hpp
-    PeerMatcher.cpp
-    PeerMatcher.hpp
-    OutboundQueue.cpp
-    OutboundQueue.hpp
-    OutboundSessionState.hpp
-    PairingCompletionPolicy.cpp
-    PairingCompletionPolicy.hpp
     SessionReadiness.hpp
     SessionSettings.cpp
     SessionSettings.hpp
-    SessionEffects.cpp
-    SessionEffects.hpp
-    SessionRuntime.cpp
-    SessionRuntime.hpp
-    SessionRuntimeConfig.cpp
-    SessionRuntimeConfig.hpp
     RuntimeDeviceSettings.cpp
     RuntimeDeviceSettings.hpp
-    SessionControlBridge.hpp
-    InboundSessionRunner.cpp
-    InboundSessionRunner.hpp
-    InboundPeerPolicy.cpp
-    InboundPeerPolicy.hpp
     PeerFlowState.cpp
     PeerFlowState.hpp
     FlowOwnership.hpp
 
-    # Control socket dispatch and control-session handlers.
     ClipboardSyncState.hpp
     ClipboardSourceIdentity.hpp
     CliClipboardAdapter.cpp
@@ -51,32 +31,17 @@ add_library(logi-flow-cli-core STATIC
     ControlDispatcher.hpp
     AdvertiseCommand.cpp
     AdvertiseCommand.hpp
-    PreSessionControlHandler.cpp
-    PreSessionControlHandler.hpp
-    SessionControlHandler.cpp
-    SessionControlHandler.hpp
 
-    # Discovery, advertising, and peer scanning.
     UdpSender.cpp
     UdpSender.hpp
-    DiscoveryProcessor.cpp
-    DiscoveryProcessor.hpp
-    DiscoveryPolicy.cpp
-    DiscoveryPolicy.hpp
     ScanRunner.cpp
     ScanRunner.hpp
-    PresenceBroadcaster.cpp
-    PresenceBroadcaster.hpp
 
-    # TCP handshake and HID switching policy/orchestration.
     HIDHostSwitcher.cpp
     HIDHostSwitcher.hpp
     HidSwitchPolicy.hpp
     HidDeviceClassification.cpp
-    OutboundHandshakeRunner.cpp
-    OutboundHandshakeRunner.hpp
 
-    # Persistence, sockets, and shared CLI utilities.
     AtomicFile.cpp
     AtomicFile.hpp
     PeerState.cpp
@@ -97,7 +62,6 @@ add_library(logi-flow-cli-core STATIC
     SetupDeviceSelection.cpp
     SetupDeviceSelection.hpp
 
-    # CLI subcommand implementations.
     CliClipboard.cpp
     CliClipboard.hpp
     CliUsage.cpp
@@ -123,8 +87,6 @@ target_link_libraries(logi-flow-cli-core PUBLIC LogiFlow::Session Threads::Threa
 target_compile_features(logi-flow-cli-core PUBLIC cxx_std_20)
 logi_flow_configure_target(logi-flow-cli-core)
 
-# Real /dev/hidraw hardware I/O lives in its own archive so loopback and unit
-# tests can substitute stubs without recompiling the rest of the CLI.
 add_library(logi-flow-cli-hid STATIC
     HidSwitch.cpp
     HidSwitch.hpp
@@ -219,32 +181,10 @@ logi_flow_add_test(flow-device-settings-state-tests
     TIMEOUT 10
     LABELS "failure-path;persistence;settings-policy")
 
-logi_flow_add_test(flow-session-runtime-config-tests
-    SOURCES ${PROJECT_SOURCE_DIR}/tests/SessionRuntimeConfigTest.cpp
-    LIBS logi-flow-cli-core
-    TIMEOUT 10)
-
 logi_flow_add_test(flow-runtime-device-settings-tests
     SOURCES ${PROJECT_SOURCE_DIR}/tests/RuntimeDeviceSettingsTest.cpp
     LIBS logi-flow-cli-core
     TIMEOUT 10)
-
-logi_flow_add_test(flow-peer-connection-state-tests
-    SOURCES ${PROJECT_SOURCE_DIR}/tests/PeerConnectionStateTest.cpp
-    LIBS logi-flow-cli-core
-    TIMEOUT 10)
-
-logi_flow_add_test(flow-pairing-completion-policy-tests
-    SOURCES ${PROJECT_SOURCE_DIR}/tests/PairingCompletionPolicyTest.cpp
-    LIBS logi-flow-cli-core
-    TIMEOUT 10
-    LABELS "pairing-policy")
-
-logi_flow_add_test(flow-inbound-peer-policy-tests
-    SOURCES ${PROJECT_SOURCE_DIR}/tests/InboundPeerPolicyTest.cpp
-    LIBS logi-flow-cli-core
-    TIMEOUT 10
-    LABELS "admission-policy")
 
 logi_flow_add_test(flow-advertise-command-tests
     SOURCES ${PROJECT_SOURCE_DIR}/tests/AdvertiseCommandTest.cpp
@@ -262,13 +202,6 @@ logi_flow_add_test(flow-serve-config-tests
     LIBS logi-flow-cli-core
     TIMEOUT 10)
 
-logi_flow_add_test(flow-discovery-processor-tests
-    SOURCES ${PROJECT_SOURCE_DIR}/tests/DiscoveryProcessorTest.cpp
-    LIBS logi-flow-cli-core
-    TIMEOUT 10)
-
-# Link the production session/control loops unchanged, replacing only host
-# HID access. The loopback harness must never probe or switch real devices.
 add_executable(logi-flow-session-test-peer
     Main.cpp
     ${PROJECT_SOURCE_DIR}/tests/session-compatibility/HidStubs.cpp

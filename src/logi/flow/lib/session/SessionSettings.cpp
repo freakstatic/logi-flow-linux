@@ -13,10 +13,6 @@ bool confirmsPeerRows(const lib::SettingsReplyPlan& topology) {
 
 bool canReconcileVacantLocalRow(const std::vector<lib::SettingsRow>& rows, const SettingsPeerContext& peer,
                                 std::uint32_t receivedCounter, const SettingsReconciliationContext& context) {
-    // Native Device::SetSettings (2.9.994631, 0x1414002bb..0x141400457)
-    // inserts its own host into a vacant slot and advances the revision. Limit
-    // this new path to a canonical peer-only table from the handshaken peer;
-    // occupied/ambiguous topologies keep their existing policy.
     if (!context.peerFlowEnabled || !context.senderChannel || *context.senderChannel != peer.peerChannel ||
         peer.localChannel == peer.peerChannel || peer.localChannel > 2 || peer.peerChannel > 2 ||
         receivedCounter < context.localCounter || rows.size() != 3 || peer.localHostName.empty() ||
@@ -32,7 +28,7 @@ bool canReconcileVacantLocalRow(const std::vector<lib::SettingsRow>& rows, const
     return true;
 }
 
-}  // namespace
+}
 
 InboundSettingsPlan planInboundSettings(const std::vector<lib::SettingsRow>& rows, const SettingsPeerContext& peer,
                                         std::uint32_t receivedCounter, bool replyAlreadySent, bool keyboardConfigured) {
@@ -41,8 +37,7 @@ InboundSettingsPlan planInboundSettings(const std::vector<lib::SettingsRow>& row
     InboundSettingsPlan plan;
     plan.removeFromFlow = topology.action == lib::SettingsReplyPlan::Action::RemoveFromFlow;
     plan.peerRowsConfirmed = confirmsPeerRows(topology);
-    // Characterization: inbound replies once even to deferred/unparsed rows.
-    // Confirmation and reply eligibility are deliberately separate decisions.
+
     plan.sendReply = !plan.removeFromFlow && !replyAlreadySent;
     plan.reply = {
         .localChannel = lib::FlowChannelId(peer.localChannel),
@@ -70,9 +65,7 @@ OutboundSettingsPlan planOutboundSettings(const std::vector<lib::SettingsRow>& r
     topology.localKeyboardChannel = lib::KeyboardChannelId(peer.localKeyboardChannel);
     OutboundSettingsPlan plan;
     plan.peerRowsConfirmed = confirmsPeerRows(topology);
-    // Existing confirmed-row branches keep their echoed counter. Only the
-    // reconstructed vacant-local-row correction below advances the revision;
-    // general reconciliation remains outside this bounded policy.
+
     plan.reply = {
         .localChannel = topology.localChannel,
         .localKeyboardChannel = topology.localKeyboardChannel,
@@ -93,14 +86,13 @@ OutboundSettingsPlan planOutboundSettings(const std::vector<lib::SettingsRow>& r
         plan.action = OutboundSettingsPlan::Action::ReconcileLocalRow;
         plan.sendReply = true;
         plan.reply.counter = lib::SettingsCounterValue(receivedCounter + 1);
-        // Preserve the peer's keyboard mapping, including an unset mapping.
+
         if (const auto row = std::ranges::find(rows, peer.peerChannel, &lib::SettingsRow::channel); row != rows.end())
             plan.reply.peerKeyboardChannel = lib::KeyboardChannelId(row->keyboardChannel);
     } else if (mode == OutboundSettingsMode::SavedReconnect) {
         if (!peerAlreadyConfirmed && !plan.peerRowsConfirmed) {
             plan.action = OutboundSettingsPlan::Action::DeferProvisional;
         } else {
-            // Confirmed saved peers retain their existing permissive reply path.
             plan.action = OutboundSettingsPlan::Action::SavedReconnect;
             plan.sendReply = repliesSent < 1;
         }
@@ -118,4 +110,4 @@ OutboundSettingsPlan planOutboundSettings(const std::vector<lib::SettingsRow>& r
     return plan;
 }
 
-}  // namespace logi::flow::session
+}

@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #include "logi/flow/lib/session/FlowSessionInternal.hpp"
 
 #include <algorithm>
@@ -287,9 +285,7 @@ std::optional<Clock::time_point> FlowSession::Impl::handshakeDeadline() const {
         return identifyBy;
     if (!timers.savedSettingsRepliedAt)
         return identifyBy;
-    // A saved outbound reconnect stays passive after its Settings reply.
-    // Give Windows several heartbeat intervals for its first heartbeat or
-    // owner announcement instead of expiring at one interval from TCP start.
+
     return std::max(identifyBy, *timers.savedSettingsRepliedAt + 3 * config.heartbeatInterval);
 }
 
@@ -471,6 +467,10 @@ Result<bool> FlowSession::sendSettingsSnapshot(const Bytes& body) {
     return _impl->call([&]() -> Result<bool> { return _impl->sendSettingsSnapshotImpl(body); });
 }
 
+std::optional<wire::DecodedSettings> FlowSession::horizontalSettingsSnapshot() const {
+    return _impl->horizontalSettings();
+}
+
 std::optional<bool> FlowSession::horizontalPeerOnRight() const {
     const auto settings = _impl->horizontalSettings();
     if (!settings)
@@ -618,4 +618,4 @@ const Bytes& FlowSession::sessionKey() const {
     return _impl->key.asBytes();
 }
 
-}  // namespace logi::flow::session
+}

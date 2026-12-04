@@ -25,7 +25,6 @@
 
 namespace logi::flow::ui {
 
-// Apply before the first native window is created so Qt decorations match the UI.
 void applyDarkWindowPalette();
 
 class TrayIcon;
@@ -44,7 +43,6 @@ public:
     explicit MainWindow(QWidget* parent = nullptr, bool edgeTestOnly = false);
     ~MainWindow() override;
 
-    // Public for TrayIcon — one-shot command to daemon
     void sendControlCommand(const QString& command);
 
 signals:
@@ -207,8 +205,7 @@ private:
     std::optional<int> _peer_placement_direction;
     PeerPlacements _peer_placements;
     QSet<QString> _loaded_peer_placements;
-    QMap<QString, int>
-        _peer_card_slots;  // Widget ownership is stable across reorder/selection/removal of the other peer.
+    QMap<QString, int> _peer_card_slots;
     QString _drag_peer_id;
     QString _peer_placement_notice;
     struct Handoff {
@@ -227,4 +224,4 @@ private:
     friend struct MainWindowEdgeTestAccess;
 };
 
-}  // namespace logi::flow::ui
+}

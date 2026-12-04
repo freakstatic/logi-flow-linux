@@ -11,4 +11,4 @@ struct ClipboardSyncState : session::ClipboardState {
     std::shared_ptr<ClipboardTaskWorker> fileWorker;
 };
 
-}  // namespace logi::flow::cli
+}

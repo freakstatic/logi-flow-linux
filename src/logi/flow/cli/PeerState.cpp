@@ -127,7 +127,7 @@ bool writeSnapshotAtomically(const std::filesystem::path& path, const std::strin
     return writeTextFileAtomically(path, contents);
 }
 
-}  // namespace
+}
 
 bool validPeerId(const std::string& id) {
     return !id.empty() && id.size() <= 64 && std::ranges::all_of(id, [](unsigned char c) {
@@ -181,8 +181,6 @@ PersistedPeersState loadPeerStates(const std::string& path) {
     }
     state.preferredPeerId = valueOrEmpty(values, "preferredPeerId");
 
-    // Iterate stored indexes, not a potentially corrupt peerCount. Sparse
-    // snapshots remain readable and a huge count cannot cause billions of probes.
     std::set<std::uint32_t> indexes;
     for (const auto& [key, _] : values) {
         if (!key.starts_with("peer"))
@@ -201,7 +199,7 @@ PersistedPeersState loadPeerStates(const std::string& path) {
                 break;
             PersistedPeerState peer = parsePeerStateFromValues(values, "peer" + std::to_string(index) + ".");
             if (peer.valid)
-                state.peers.push_back(std::move(peer));  // Do not hide conflicting records during load.
+                state.peers.push_back(std::move(peer));
         }
     } else if (!values.contains("peerCount")) {
         PersistedPeerState peer = parsePeerStateFromValues(values, "");
@@ -380,4 +378,4 @@ bool removePeerStateFile(const std::string& path) {
     return removeFileIfExists(path);
 }
 
-}  // namespace logi::flow::cli
+}

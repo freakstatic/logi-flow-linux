@@ -27,7 +27,7 @@ struct PortalEdgeDetectorTestAccess {
     }
     static quint64 generation(const PortalEdgeDetector& detector) { return detector._generation; }
 };
-}  // namespace logi::flow::ui
+}
 
 namespace {
 void require(bool value, const char* message) {
@@ -133,7 +133,7 @@ int continuousHelper(int side) {
                         sides.append(value.toInt());
                 nextSide = 0;
                 output({{"event", "configured"}, {"configuration", QString::number(configuration)}});
-                // Released stale output can be delivered after replacement.
+
                 output({{"event", "edge"},
                         {"configuration", QString::number(previous)},
                         {"barrierId", 1},
@@ -141,7 +141,7 @@ int continuousHelper(int side) {
                         {"position", .5}});
                 continue;
             }
-            const auto actualSide = sides.value(nextSide % std::max(1, sides.size()), side);
+            const auto actualSide = sides.value(nextSide % std::max<qsizetype>(1, sides.size()), side);
             cycleOutput({{"event", "armed"}}, actualSide);
             if (command == "RESUME_GUARD" && qEnvironmentVariable("FLOW_PORTAL_TEST_MODE") != "wrong-guard")
                 cycleOutput({{"event", "guarded"}}, actualSide);
@@ -159,7 +159,7 @@ int continuousHelper(int side) {
     }
     return QCoreApplication::exec();
 }
-}  // namespace
+}
 
 int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
@@ -175,8 +175,7 @@ int main(int argc, char** argv) {
         require(portalBarrier(QRect(-1920, 20, 1920, 1200), 1)->x1 == 0, "offset landscape boundary");
         require(portalBarrier(portrait, 0)->x1 == 0 && portalBarrier(portrait, 2)->y1 == 0, "left/top boundaries");
         require(!portalBarrier(QRect(0, 0, 1, 2), 1) && !portalBarrier(portrait, 4), "invalid geometry/side rejected");
-        // QPoint endpoints avoid overflowing inside Qt's x+width-1 constructor
-        // before our boundary-overflow guard can inspect the rectangle.
+
         require(
             !portalBarrier(
                 QRect(QPoint(std::numeric_limits<int>::max() - 10, 0), QPoint(std::numeric_limits<int>::max(), 9)), 1),
@@ -185,6 +184,37 @@ int main(int argc, char** argv) {
         require(portalEdgePosition(portrait, 2, {599.5, 0}) == .5, "horizontal position conversion");
         require(portalEdgePosition(portrait, 1, {1300, 3000}) == 1, "compositor overshoot clamped");
         require(!portalEdgePosition(portrait, 1, {0, std::numeric_limits<double>::quiet_NaN()}), "nonfinite rejected");
+        require(!validPortalZones({}), "empty zones rejected");
+        require(!validPortalZones({portrait, portrait}), "duplicate overlapping zones rejected");
+        require(!validPortalZones({QRect(0, 0, 100, 100), QRect(99, 0, 100, 100)}), "overlapping zones rejected");
+        const QVector<QRect> fourMonitors{
+            QRect(0, 541, 1200, 1920),
+            QRect(1200, 0, 1440, 2560),
+            QRect(2640, 541, 3440, 1440),
+            QRect(6080, 0, 1440, 2560),
+        };
+        require(validPortalZones(fourMonitors), "adjacent 4-monitor layout accepted");
+        const auto leftBarriers = portalBarriers(fourMonitors, 0);
+        require(leftBarriers.size() == 1 && leftBarriers[0].zone == fourMonitors[0] &&
+                    leftBarriers[0].barrier.x1 == 0 && leftBarriers[0].barrier.y1 == 541 &&
+                    leftBarriers[0].barrier.y2 == 2460,
+                "4-monitor left edge placed only on outermost monitor");
+        const auto rightBarriers = portalBarriers(fourMonitors, 1);
+        require(rightBarriers.size() == 1 && rightBarriers[0].zone == fourMonitors[3] &&
+                    rightBarriers[0].barrier.x1 == 7520 && rightBarriers[0].barrier.y1 == 0 &&
+                    rightBarriers[0].barrier.y2 == 2559,
+                "4-monitor right edge placed only on outermost monitor");
+        require(portalBarriers(fourMonitors, 2).size() == 4 && portalBarriers(fourMonitors, 3).size() == 4,
+                "4-monitor top/bottom edges cover all monitors without neighbors");
+        const QVector<QRect> grid{
+            QRect(0, 0, 1920, 1080),
+            QRect(1920, 0, 1920, 1080),
+            QRect(0, 1080, 1920, 1080),
+            QRect(1920, 1080, 1920, 1080),
+        };
+        require(validPortalZones(grid) && portalBarriers(grid, 0).size() == 2 && portalBarriers(grid, 1).size() == 2 &&
+                    portalBarriers(grid, 2).size() == 2 && portalBarriers(grid, 3).size() == 2,
+                "2x2 grid places two outer barriers on each side");
         if (!PortalEdgeDetector::compiledIn()) {
             PortalEdgeDetector detector;
             detector.start(1);
@@ -237,7 +267,7 @@ int main(int argc, char** argv) {
         spin(100);
         require(guards == 1 && automaticEdges == 1, "return guard authorized a host switch");
         automatic.resume();
-        automatic.resume();  // A status poll cannot duplicate an in-flight Enable.
+        automatic.resume();
         spin(100);
         require(automaticEdges == 2 && automatic.isActive(), "continuous resume duplicated or lost an edge");
         automatic.cancel();
@@ -277,8 +307,8 @@ int main(int argc, char** argv) {
             paused.start(1, true, false, false, true);
             spin(50);
             paused.suspend();
-            paused.suspend();     // Duplicate status polls cannot duplicate PAUSE.
-            paused.resume(true);  // Resume must wait for the bounded PAUSE acknowledgment.
+            paused.suspend();
+            paused.resume(true);
             spin(QString(mode) == "pause-hung" ? 1200 : 100);
             if (QString(mode) == "pause-hung") {
                 require(!paused.isActive() && pauseEdges == 0, "unresponsive pause left a live capture session");
@@ -299,7 +329,7 @@ int main(int argc, char** argv) {
         QObject::connect(&racing, &PortalEdgeDetector::statusMessage, [&](const QString& message) {
             if (!interrupted && message.startsWith("Automatic portal edge armed")) {
                 interrupted = true;
-                racing.suspend();  // The fake helper's already released edge is in the same stdout batch.
+                racing.suspend();
             }
         });
         QObject::connect(&racing, &PortalEdgeDetector::edgeTriggered, [&] { ++racedEdges; });
@@ -341,7 +371,7 @@ int main(int argc, char** argv) {
                     PortalEdgeDetectorTestAccess::generation(multi) == helperGeneration,
                 "layout replacement bypassed return guard, replayed stale edge, or created another consent helper");
         multi.configureSides({0}, 9);
-        multi.configureSides({1}, 10);  // Coalesce rapid desired layouts; serialize replacement ACKs.
+        multi.configureSides({1}, 10);
         spin(100);
         multi.resume();
         spin(70);

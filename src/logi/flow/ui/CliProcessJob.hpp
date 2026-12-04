@@ -25,11 +25,6 @@ struct CliProcessResult {
     }
 };
 
-// One short-lived CLI invocation. Keeps stdout/stderr separate, drains final
-// bytes and reports failed start, timeout, or exit exactly once. Command-specific
-// validation, decoding and signals belong to the caller. Long-running owned
-// daemons must not use this capture adapter.
-// Allocate as a QObject child, assign the owner's active pointer, then start once.
 class CliProcessJob final : public QProcess {
 public:
     using Completion = std::function<void(CliProcessResult)>;
@@ -48,4 +43,4 @@ private:
     bool _completed = false;
 };
 
-}  // namespace logi::flow::ui
+}

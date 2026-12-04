@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #include "core/Result.hpp"
 #include "core/SecureBytes.hpp"
 #include "logi/flow/lib/protocol/MarconiCrypto.hpp"
@@ -40,33 +38,27 @@ void testAesGcmRoundTripAndTamperRejection() {
     require(decryptAesGcm(frame, key, &decrypted, &error) && decrypted == plaintext,
             "AES-GCM decrypt round trip failed");
 
-    // Flip a bit in the authentication tag -> must reject.
     Frame badTag = frame;
     badTag.tag[0] ^= 0x01;
     require(!decryptAesGcm(badTag, key, &decrypted, &error), "tampered tag was accepted");
 
-    // Flip a bit in ciphertext -> must reject.
     Frame badCiphertext = frame;
     badCiphertext.ciphertext[0] ^= 0x80;
     require(!decryptAesGcm(badCiphertext, key, &decrypted, &error), "tampered ciphertext was accepted");
 
-    // Flip a bit in nonce -> must reject.
     Frame badNonce = frame;
     badNonce.nonce[0] ^= 0x04;
     require(!decryptAesGcm(badNonce, key, &decrypted, &error), "tampered nonce was accepted");
 
-    // Wrong key -> must reject.
     Bytes wrongKey = key;
     wrongKey[31] ^= 0xff;
     require(!decryptAesGcm(frame, wrongKey, &decrypted, &error), "wrong AES key was accepted");
 
-    // Truncated wire frames -> parse must fail safely.
     for (const std::size_t cut : {std::size_t{0}, std::size_t{16}, std::size_t{35}, wire.size() - 1}) {
         Frame truncated;
         require(!parseMarconiFrame(wire.substr(0, cut), &truncated, &error), "truncated frame parsed");
     }
 
-    // Invalid key/plaintext inputs to builder -> must reject cleanly.
     require(buildMarconiFrame(Bytes(16, 'a'), key, plaintext, &error).empty(), "short keyId accepted");
     require(buildMarconiFrame(keyId, Bytes(16, 'b'), plaintext, &error).empty(), "short key accepted");
     require(buildMarconiFrame(keyId, key, {}, &error).empty(), "empty plaintext accepted");
@@ -83,15 +75,12 @@ void testX25519AndKdf() {
     const Bytes secretB = deriveX25519SharedSecret(bob.privateKey, alice.publicKey, &error);
     require(secretA.size() == 32 && secretA == secretB, "X25519 shared secret not symmetric");
 
-    // Invalid key lengths must fail.
     require(deriveX25519SharedSecret(Bytes(31, '\1'), bob.publicKey, &error).empty(), "short private key accepted");
     require(deriveX25519SharedSecret(alice.privateKey, Bytes(33, '\1'), &error).empty(), "long public key accepted");
 
-    // All-zero low-order public point must be rejected.
     require(deriveX25519SharedSecret(alice.privateKey, Bytes(32, '\0'), &error).empty(),
             "all-zero low-order X25519 point was accepted");
 
-    // KDF determinism + null/empty/unknown digest rejection.
     const Bytes salt = "flow-kdf-salt";
     const Bytes key1 = deriveFromSecretAndSalt(secretA, salt, 32, 1, "SHA512", &error);
     const Bytes key2 = deriveFromSecretAndSalt(secretB, salt, 32, 1, "SHA512", &error);
@@ -102,7 +91,6 @@ void testX25519AndKdf() {
 }
 
 void testSecureBytesHygiene() {
-    // Small (SSO) buffer move + cleanse + constant-time compare.
     std::string raw = "short-secret";
     SecureBytes sso(std::move(raw));
     require(sso == "short-secret" && sso != "short-secrex", "SecureBytes equality mismatch");
@@ -111,7 +99,6 @@ void testSecureBytesHygiene() {
     SecureBytes moved(std::move(sso));
     require(sso.empty() && moved == "short-secret", "SecureBytes move failed");
 
-    // Growing resize/reserve preserves content and shrinking cleanses cleanly.
     moved.reserve(128);
     require(moved == "short-secret", "SecureBytes reserve corrupted bytes");
     moved.resize(64);
@@ -149,7 +136,7 @@ void testHexHelpers() {
     require(hexToBytes("zz", &ok, &error).empty() && !ok, "non-hex chars accepted");
 }
 
-}  // namespace
+}
 
 int main() {
     return logi::test::runTestSuite("MarconiCryptoTest", [] {

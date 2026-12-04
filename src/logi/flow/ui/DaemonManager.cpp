@@ -22,7 +22,7 @@ namespace {
 constexpr int kProbeConnectTimeoutMs = 300;
 constexpr int kProbeReplyTimeoutMs = 100;
 constexpr int kShortCliTimeoutMs = 15000;
-}  // namespace
+}
 
 DaemonManager::DaemonManager(QObject* parent) : QObject(parent) {
     discoverCliBinaryPath();
@@ -112,8 +112,7 @@ void DaemonManager::startProbe(bool startIfUnreachable) {
 
     connect(socket, &QTcpSocket::connected, this, [socket, connected, finish] {
         *connected = true;
-        // Probe liveness without requesting state. Status/pull are non-consuming;
-        // clipboard acknowledgement is an explicit, separate command.
+
         socket->write("__healthcheck__\n");
         socket->flush();
         QTimer::singleShot(kProbeReplyTimeoutMs, socket, [finish] { finish(true); });
@@ -137,8 +136,7 @@ void DaemonManager::launchDaemonProcess() {
 
     auto* process = new QProcess(this);
     _daemon_process = process;
-    // The UI reads state over TCP; it does not display the daemon's stdout/stderr.
-    // Do not retain an unbounded lifetime of child output in QProcess buffers.
+
     process->setStandardOutputFile(QProcess::nullDevice());
     process->setStandardErrorFile(QProcess::nullDevice());
     connect(process, &QProcess::started, this, &DaemonManager::daemonStarted);
@@ -146,7 +144,6 @@ void DaemonManager::launchDaemonProcess() {
             &DaemonManager::onProcessFinished);
     connect(process, &QProcess::errorOccurred, this, &DaemonManager::onProcessError);
 
-    // Let the CLI resolve the saved mouse by stable identity.
     QStringList arguments{QStringLiteral("daemon"), QStringLiteral("--forever"), QStringLiteral("--control-port"),
                           QString::number(_control_port)};
     process->start(_cli_binary_path, arguments);
@@ -390,4 +387,4 @@ bool DaemonManager::inferIsKeyboard(const HidDevice& device) {
     return std::ranges::any_of(keyboardHints, [&name](const QString& hint) { return name.contains(hint); });
 }
 
-}  // namespace logi::flow::ui
+}

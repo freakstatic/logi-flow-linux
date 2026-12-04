@@ -16,14 +16,12 @@
 #include <poll.h>
 #include <stdexcept>
 #include <system_error>
-#include <unordered_map>
 
 namespace logi::flow::cli {
 
 namespace {
-thread_local std::unordered_map<int, AsyncSessionWriter*> sessionWriters;
 constexpr int sendFlags = MSG_DONTWAIT | MSG_NOSIGNAL;
-}  // namespace
+}
 
 AsyncSessionWriter::AsyncSessionWriter(int fd) : AsyncSessionWriter(fd, Limits{}) {
 }
@@ -32,14 +30,9 @@ AsyncSessionWriter::AsyncSessionWriter(int fd, Limits limits) : _fd(fd), _limits
     if (fd < 0 || limits.maxQueuedBytes == 0 || limits.frameTimeout.count() <= 0 || limits.maxFlushBytes == 0 ||
         limits.maxFlushTime.count() <= 0)
         throw std::invalid_argument("invalid session writer descriptor or limits");
-    if (!sessionWriters.emplace(fd, this).second)
-        throw std::logic_error("session writer already registered for descriptor");
 }
 
 AsyncSessionWriter::~AsyncSessionWriter() {
-    sessionWriters.erase(_fd);
-    // Abandoning a queued (possibly partially transmitted) frame must never
-    // allow subsequent direct writes to continue the corrupted stream.
     if (pending())
         fail();
 }
@@ -67,8 +60,7 @@ bool AsyncSessionWriter::enqueue(const Bytes& data) {
         return fail();
     }
     _queued_bytes += data.size();
-    // Small control/handshake writes retain immediate error reporting. Larger
-    // frames get only the same bounded nonblocking flush as an event-loop tick.
+
     return !_limits.flushOnEnqueue || flush();
 }
 
@@ -87,7 +79,7 @@ bool AsyncSessionWriter::flush() {
         const auto count = std::min(frame.bytes.size() - _offset, _limits.maxFlushBytes - sent);
         const auto n = send(_fd, frame.bytes.data() + _offset, count, sendFlags);
         if (n < 0 && errno == EINTR)
-            continue;  // Time and frame deadline are checked on every retry.
+            continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
             break;
         if (n <= 0)
@@ -314,12 +306,6 @@ bool fdWritable(int fd, int timeoutMs) {
     }
 }
 
-bool queueSessionFrame(int fd, const Bytes& data) {
-    if (const auto it = sessionWriters.find(fd); it != sessionWriters.end())
-        return it->second->queueFrame(data);
-    return writeAll(fd, data);
-}
-
 namespace {
 bool writeSocketBytes(int fd, const Bytes& data, int timeoutMs) {
     using Clock = std::chrono::steady_clock;
@@ -327,8 +313,6 @@ bool writeSocketBytes(int fd, const Bytes& data, int timeoutMs) {
     std::size_t off = 0;
     bool attempted = false;
     while (off < data.size()) {
-        // Allow one immediate attempt even for a zero timeout. Every subsequent
-        // send/poll/EINTR retry shares the original absolute deadline.
         if (attempted && Clock::now() >= deadline)
             return false;
         attempted = true;
@@ -354,14 +338,14 @@ bool writeSocketBytes(int fd, const Bytes& data, int timeoutMs) {
     }
     return true;
 }
-}  // namespace
+}
 
 bool AsyncSessionWriter::sendControlFrame(const Bytes& data, int timeoutMs) {
     if (_failed)
         return false;
     if (data.size() > _limits.maxQueuedBytes)
         return fail();
-    // Never interleave a control frame into a partially transmitted bulk frame.
+
     if (pending() || !_limits.flushOnEnqueue)
         return enqueue(data);
     return writeSocketBytes(_fd, data, timeoutMs) || fail();
@@ -372,10 +356,6 @@ bool AsyncSessionWriter::queueFrame(const Bytes& data) {
 }
 
 bool writeAll(int fd, const Bytes& data, int timeoutMs) {
-    // Compatibility bridge for legacy fd-based helpers. Active session effects
-    // and clipboard paths use the explicitly owned transport instead.
-    if (const auto it = sessionWriters.find(fd); it != sessionWriters.end())
-        return it->second->sendControlFrame(data, timeoutMs);
     return writeSocketBytes(fd, data, timeoutMs);
 }
 
@@ -434,4 +414,4 @@ int connectTcp(const std::string& host, std::uint16_t port, int timeoutMs, std::
     return fd.release();
 }
 
-}  // namespace logi::flow::cli
+}

@@ -24,4 +24,4 @@ enum class SetupDeviceRole {
                                                           const std::vector<std::size_t>& roleIndices,
                                                           SetupDeviceRole expectedRole);
 
-}  // namespace logi::flow::cli
+}

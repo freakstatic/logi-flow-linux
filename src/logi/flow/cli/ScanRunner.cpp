@@ -12,13 +12,18 @@ PendingControlReply ScanRunner::begin(int scanMs, bool active, bool debug, Clock
     scan->deadline = now + std::chrono::milliseconds(scanMs);
     scans.push_back(scan);
     if (active) {
+        const auto codec = lib::ProtocolContext::create(protocolIdentity);
         const auto frame =
-            lib::makeDiscoveryFrame(static_cast<std::uint32_t>(localChannel), bootstrapKeyId, bootstrapKey, &error);
-        if (!frame.empty()) {
+            codec ? codec.value().discoveryFrame(lib::DiscoveryKind::Initiate, {},
+                                                 static_cast<std::uint32_t>(localChannel), bootstrapKeyId, bootstrapKey)
+                  : core::Result<Bytes>(codec.error());
+        if (!frame) {
+            error = frame.error().message();
+        } else if (!frame.value().empty()) {
             for (int i = 0; i < 3; ++i) {
-                static_cast<void>(writeUdpDatagram(frame, broadcastAddress, kFlowDiscoveryPort));
+                static_cast<void>(writeUdpDatagram(frame.value(), broadcastAddress, kFlowDiscoveryPort));
                 if (!peerAddress.empty())
-                    static_cast<void>(writeUdpDatagram(frame, peerAddress, kFlowDiscoveryPort));
+                    static_cast<void>(writeUdpDatagram(frame.value(), peerAddress, kFlowDiscoveryPort));
             }
         }
     }
@@ -34,7 +39,6 @@ PendingControlReply ScanRunner::begin(int scanMs, bool active, bool debug, Clock
 
 void ScanRunner::observe(const UdpDatagram& datagram, std::uint16_t port, const lib::DiscoveryObservation& observation,
                          Clock::time_point now) {
-    // The original daemon scan reports only broadcast-discovery observations.
     if (port != kFlowDiscoveryPort || datagram.senderAddress.empty() || localIps.contains(datagram.senderAddress))
         return;
     if (observation.packetClass == "InitiateDiscoveryPacket" && adState.advertisingActive(daemonStart))
@@ -57,4 +61,4 @@ void ScanRunner::observe(const UdpDatagram& datagram, std::uint16_t port, const 
     }
 }
 
-}  // namespace logi::flow::cli
+}

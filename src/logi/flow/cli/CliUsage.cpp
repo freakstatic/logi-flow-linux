@@ -1,4 +1,3 @@
-
 #include "logi/flow/cli/CliUsage.hpp"
 
 #include "logi/flow/cli/CliCommon.hpp"
@@ -146,4 +145,4 @@ std::string jq(std::string_view s) {
     return "\"" + jsonEscape(s) + "\"";
 }
 
-}  // namespace logi::flow::cli
+}

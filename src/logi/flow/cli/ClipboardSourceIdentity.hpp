@@ -25,4 +25,4 @@ inline bool clipboardSourceUnchanged(const lib::FileDescriptor& descriptor, cons
            st.st_ctim.tv_nsec == descriptor.sourceCtimeNanoseconds;
 }
 
-}  // namespace logi::flow::cli
+}

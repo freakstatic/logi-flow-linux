@@ -66,8 +66,8 @@ void testFifoAndBackpressure() {
     for (int i = 0; i < 32; ++i) {
         const std::string clipboard(32768, static_cast<char>(i));
         const std::string heartbeat = "heartbeat-" + std::to_string(i);
-        require(cli::writeAll(sockets.sender.get(), clipboard), "clipboard enqueue failed");
-        require(cli::writeAll(sockets.sender.get(), heartbeat), "heartbeat enqueue failed");
+        require(writer.sendControlFrame(clipboard), "clipboard enqueue failed");
+        require(writer.sendControlFrame(heartbeat), "heartbeat enqueue failed");
         expected += clipboard + heartbeat;
     }
     require(Clock::now() - start < 500ms, "enqueue waited on a slow reader");
@@ -78,13 +78,13 @@ void testFifoAndBackpressure() {
     require(writer.flush(), "initial flush failed");
     drain(sockets.receiver.get(), &received);
     require(received.size() == limits.maxFlushBytes, "flush ignored its byte budget");
-    // With no reader, repeated flushes must stop immediately at backpressure.
+
     const auto blockedStart = Clock::now();
     for (int i = 0; i < 100; ++i)
         require(writer.flush(), "backpressure treated as a transport failure");
     require(Clock::now() - blockedStart < 500ms && writer.pending(), "flush blocked on a slow reader");
     const std::string finalFrame = "final-control-frame";
-    require(cli::writeAll(sockets.sender.get(), finalFrame), "enqueue under backpressure failed");
+    require(writer.sendControlFrame(finalFrame), "enqueue under backpressure failed");
     expected += finalFrame;
 
     const auto deadline = Clock::now() + 5s;
@@ -104,13 +104,13 @@ void testQueueCapFailsClosed() {
     limits.flushOnEnqueue = false;
     limits.maxFlushBytes = 4;
     cli::AsyncSessionWriter writer(sockets.sender.get(), limits);
-    require(cli::writeAll(sockets.sender.get(), "12345678"), "first cap enqueue failed");
-    require(cli::writeAll(sockets.sender.get(), "abcdefgh"), "exact cap enqueue failed");
+    require(writer.sendControlFrame("12345678"), "first cap enqueue failed");
+    require(writer.sendControlFrame("abcdefgh"), "exact cap enqueue failed");
     require(writer.flush(), "partial frame flush failed");
     require(writer.pendingBytes() == 16, "partial frame storage no longer counted against cap");
-    require(!cli::writeAll(sockets.sender.get(), "!"), "queue cap was not enforced");
+    require(!writer.sendControlFrame("!"), "queue cap was not enforced");
     require(writer.failed() && !writer.pending() && !writer.flush(), "overflow did not fail closed");
-    require(!cli::writeAll(sockets.sender.get(), "later"), "failed queue accepted more frames");
+    require(!writer.sendControlFrame("later"), "failed queue accepted more frames");
     std::string received;
     require(drain(sockets.receiver.get(), &received) && received == "1234", "truncated stream not shut down");
 }
@@ -123,7 +123,7 @@ void testPreparedFrameAndControlShareFifo() {
     require(writer.queueFrame(file), "prepared file enqueue failed");
     require(writer.pending(), "slow reader did not leave a pending bulk frame");
     require(writer.sendControlFrame("heartbeat"), "control enqueue behind file failed");
-    require(cli::writeAll(sockets.sender.get(), "legacy-control"), "compatibility control enqueue failed");
+    require(writer.sendControlFrame("second-control"), "second control enqueue behind file failed");
     require(Clock::now() - start < 500ms, "prepared file/control waited for socket writability");
     std::string received;
     const auto deadline = Clock::now() + 5s;
@@ -132,7 +132,7 @@ void testPreparedFrameAndControlShareFifo() {
         require(writer.flush(), "prepared FIFO flush failed");
     }
     drain(sockets.receiver.get(), &received);
-    require(!writer.pending() && received == file + "heartbeatlegacy-control",
+    require(!writer.pending() && received == file + "heartbeatsecond-control",
             "control bytes interleaved into file frame");
 }
 
@@ -141,7 +141,7 @@ void testOversizedFrame() {
     cli::AsyncSessionWriter::Limits limits;
     limits.maxQueuedBytes = 4;
     cli::AsyncSessionWriter writer(sockets.sender.get(), limits);
-    require(!cli::writeAll(sockets.sender.get(), "12345") && writer.failed(), "oversized frame accepted");
+    require(!writer.sendControlFrame("12345") && writer.failed(), "oversized frame accepted");
     std::string received;
     require(drain(sockets.receiver.get(), &received) && received.empty(), "oversized frame partially sent");
 }
@@ -154,15 +154,15 @@ void testAbsoluteFrameDeadline() {
         limits.flushOnEnqueue = false;
         limits.maxFlushBytes = 4;
         cli::AsyncSessionWriter writer(sockets.sender.get(), limits);
-        require(cli::writeAll(sockets.sender.get(), "12345678"), "deadline enqueue failed");
+        require(writer.sendControlFrame("12345678"), "deadline enqueue failed");
         require(writer.flush(), "deadline partial flush failed");
         std::string received;
         drain(sockets.receiver.get(), &received);
         require(received == "1234", "deadline test did not partially write frame");
         std::this_thread::sleep_for(35ms);
-        const bool result = expireDuringEnqueue ? cli::writeAll(sockets.sender.get(), "late") : writer.flush();
+        const bool result = expireDuringEnqueue ? writer.sendControlFrame("late") : writer.flush();
         require(!result && writer.failed(), "partial progress reset the frame's absolute deadline");
-        require(!cli::writeAll(sockets.sender.get(), "later"), "expired queue accepted a frame");
+        require(!writer.sendControlFrame("later"), "expired queue accepted a frame");
         require(drain(sockets.receiver.get(), &received) && received == "1234", "expired stream not shut down");
     }
 }
@@ -187,8 +187,8 @@ void testPeerCloseNoSigpipe() {
         SocketPair sockets;
         cli::AsyncSessionWriter writer(sockets.sender.get());
         sockets.receiver.reset();
-        passed = !cli::writeAll(sockets.sender.get(), "queued") && !writer.flush() && writer.failed() &&
-                 !cli::writeAll(sockets.sender.get(), "later");
+        passed = !writer.sendControlFrame("queued") && !writer.flush() && writer.failed() &&
+                 !writer.sendControlFrame("later");
     }
     {
         SocketPair sockets;
@@ -199,77 +199,13 @@ void testPeerCloseNoSigpipe() {
     require(passed && !pipeSignals, "closed peer did not fail safely without SIGPIPE");
 }
 
-void testScopeAndDescriptorReuse() {
-    SocketPair session;
-    SocketPair control;
-    const int oldFd = session.sender.get();
-    {
-        cli::AsyncSessionWriter writer(oldFd);
-        require(cli::writeAll(control.sender.get(), "control"), "unregistered control write failed");
-        std::string received;
-        drain(control.receiver.get(), &received);
-        require(received == "control", "session registration affected another descriptor");
-        bool duplicateRejected = false;
-        try {
-            cli::AsyncSessionWriter duplicate(oldFd);
-        } catch (const std::logic_error&) {
-            duplicateRejected = true;
-        }
-        require(duplicateRejected, "duplicate registration silently replaced writer");
-        require(cli::writeAll(oldFd, "queued") && writer.flush(), "scoped enqueue failed");
-        received.clear();
-        drain(session.receiver.get(), &received);
-        require(received == "queued", "scoped frame missing");
-    }
-    require(cli::writeAll(oldFd, "direct"), "unregister did not restore direct writes");
-    std::string received;
-    drain(session.receiver.get(), &received);
-    require(received == "direct", "post-scope write still queued");
-    session.sender.reset();
-    SocketPair reused;
-    if (reused.sender.get() != oldFd) {
-        require(dup2(reused.sender.get(), oldFd) == oldFd, "descriptor reuse failed");
-        reused.sender.reset(oldFd);
-    }
-    require(cli::writeAll(reused.sender.get(), "new-session"), "reused descriptor retained stale writer");
-    received.clear();
-    drain(reused.receiver.get(), &received);
-    require(received == "new-session", "reused descriptor write lost");
-}
-
-void testLegacyPreparedFrameBridge() {
-    SocketPair session;
-    SocketPair unrelated;
-    std::string received;
-    {
-        cli::AsyncSessionWriter::Limits limits;
-        limits.flushOnEnqueue = false;
-        cli::AsyncSessionWriter writer(session.sender.get(), limits);
-        require(cli::queueSessionFrame(session.sender.get(), "prepared"), "legacy prepared enqueue failed");
-        require(cli::writeAll(session.sender.get(), "control"), "legacy control enqueue failed");
-        require(writer.pendingBytes() == 15, "legacy bridge bypassed writer accounting");
-        require(!drain(session.receiver.get(), &received) && received.empty(), "legacy bridge bypassed the FIFO");
-        require(cli::queueSessionFrame(unrelated.sender.get(), "direct"), "unregistered bridge write failed");
-        drain(unrelated.receiver.get(), &received);
-        require(received == "direct", "session registration affected an unrelated socket");
-        received.clear();
-        require(writer.flush(), "legacy bridge flush failed");
-        drain(session.receiver.get(), &received);
-        require(received == "preparedcontrol", "legacy bridge reordered prepared/control frames");
-    }
-    received.clear();
-    require(cli::queueSessionFrame(session.sender.get(), "after-scope"), "bridge retained a dead writer");
-    drain(session.receiver.get(), &received);
-    require(received == "after-scope", "post-scope bridge did not use bounded direct writes");
-}
-
 void testAbandonedQueueShutdown() {
     SocketPair sockets;
     {
         cli::AsyncSessionWriter::Limits limits;
         limits.flushOnEnqueue = false;
         cli::AsyncSessionWriter writer(sockets.sender.get(), limits);
-        require(cli::writeAll(sockets.sender.get(), "abandoned"), "abandon enqueue failed");
+        require(writer.sendControlFrame("abandoned"), "abandon enqueue failed");
     }
     require(!cli::writeAll(sockets.sender.get(), "later"), "abandoned frame allowed stream continuation");
     std::string received;
@@ -278,7 +214,7 @@ void testAbandonedQueueShutdown() {
 
 void testDirectWriteTotalDeadline() {
     SocketPair sockets;
-    // The descriptor remains blocking: writeAll itself must use MSG_DONTWAIT.
+
     std::jthread reader([&](std::stop_token stop) {
         char buffer[1024];
         while (!stop.stop_requested()) {
@@ -343,7 +279,7 @@ void testHighDescriptorConnect() {
     drain(accepted.get(), &received);
     require(received == "connected", "high descriptor connection lost data");
 }
-}  // namespace
+}
 
 int main() {
     try {
@@ -353,8 +289,6 @@ int main() {
         testOversizedFrame();
         testAbsoluteFrameDeadline();
         testPeerCloseNoSigpipe();
-        testScopeAndDescriptorReuse();
-        testLegacyPreparedFrameBridge();
         testAbandonedQueueShutdown();
         testDirectWriteTotalDeadline();
         testInterruptedDirectWriteDeadline();

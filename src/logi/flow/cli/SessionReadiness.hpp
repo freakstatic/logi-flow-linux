@@ -5,4 +5,4 @@
 
 namespace logi::flow::cli {
 using session::SessionReadiness;
-}  // namespace logi::flow::cli
+}

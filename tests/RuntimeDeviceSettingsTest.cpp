@@ -53,16 +53,14 @@ struct Fixture {
                           },
                   },
                   out, err) {}
-    ~Fixture() { wire::setConfiguredKeyboardIdentity({}); }
 };
 
 void startupAndReload() {
     Fixture empty;
-    wire::setConfiguredKeyboardIdentity(wire::Bytes(8, 'x'));
     empty.runtime.initialize();
     require(empty.probes == 0 && empty.runtime.keyboardLinkTail().empty() &&
                 empty.runtime.keyboardChannel() == wire::unsetSettingsKeyboardChannel() &&
-                wire::configuredKeyboardIdentity().empty(),
+                empty.runtime.keyboardIdentity().empty(),
             "empty startup retained keyboard metadata");
 
     for (const auto observed : {std::optional<int>{}, std::optional(-1), std::optional(0), std::optional(1),
@@ -105,20 +103,20 @@ void identityLearningAndSaveFailure() {
     const auto identity = wire::hexToBytes("0012345601020304");
     fixture.runtime.observeKeyboardIdentity(wire::hexToBytes("0012345604030201"));
     fixture.runtime.observeKeyboardIdentity("malformed");
-    require(fixture.saved.empty() && wire::configuredKeyboardIdentity().empty(), "unmatched keyboard identity learned");
+    require(fixture.saved.empty() && fixture.runtime.keyboardIdentity().empty(), "unmatched keyboard identity learned");
     fixture.runtime.observeKeyboardIdentity(identity);
     require(fixture.saved.size() == 1 && fixture.runtime.settings().keyboardDevice->protocolDeviceId == 0x123456 &&
-                wire::configuredKeyboardIdentity() == identity,
+                fixture.runtime.keyboardIdentity() == identity,
             "matching serial did not learn native identity");
     fixture.runtime.observeKeyboardIdentity(identity);
     require(fixture.saved.size() == 1, "unchanged keyboard identity was persisted again");
     fixture.loaded = fixture.saved.back();
     static_cast<void>(fixture.runtime.reload());
-    require(wire::configuredKeyboardIdentity() == identity, "reload discarded cached verified identity");
+    require(fixture.runtime.keyboardIdentity() == identity, "reload discarded cached verified identity");
     fixture.saveOk = false;
     const auto replacement = wire::hexToBytes("0065432101020304");
     fixture.runtime.observeKeyboardIdentity(replacement);
-    require(wire::configuredKeyboardIdentity() == replacement &&
+    require(fixture.runtime.keyboardIdentity() == replacement &&
                 fixture.runtime.settings().keyboardDevice->protocolDeviceId == 0x654321 &&
                 fixture.err.str().find("could not persist verified keyboard protocol identity") != std::string::npos,
             "failed persistence discarded the accepted runtime identity or diagnostic");
@@ -129,7 +127,7 @@ void identityLearningAndSaveFailure() {
                 startup.err.str().find("could not persist observed local keyboard host index") != std::string::npos,
             "startup save failure lost observed channel");
 }
-}  // namespace
+}
 
 int main() {
     try {

@@ -71,8 +71,6 @@ void checkInbound(const Fixture& fixture, const cli::SettingsPeerContext& peer, 
     require(plan.reply.counter.value() == std::uint32_t(counter + 1), fixture.name + ": inbound counter changed");
     require(plan.reply.localChannel.value() == peer.localChannel, fixture.name + ": inbound local channel changed");
 
-    // Preserve inbound's row-scan asymmetry and last-row-wins behavior. The
-    // former compact/channel-zero row must not override local configuration.
     auto localKeyboard = peer.localKeyboardChannel;
     auto peerChannel = peer.peerChannel;
     auto peerKeyboard = peer.peerChannel;
@@ -95,8 +93,7 @@ void checkOutbound(const Fixture& fixture, const cli::SettingsPeerContext& peer,
     const auto plan = cli::planOutboundSettings(fixture.rows, peer, counter, mode, alreadyConfirmed, repliesSent);
     const bool confirmed = topology.action == flow::SettingsReplyPlan::Action::Reply && topology.peerRowConfirmed &&
                            !topology.duplicateLocalRows;
-    // Independent transcription of the old branch order, including permissive
-    // confirmed-saved behavior and the post-removal finalization shortcut.
+
     Action expected;
     bool sendReply = false;
     if (topology.action == flow::SettingsReplyPlan::Action::RemoveFromFlow) {
@@ -229,7 +226,7 @@ void testVacantLocalReconciliation() {
         cli::planOutboundSettings(vacant, peer, 16070, Mode::PostRemovePairing, false, 0, {1, 0, false});
     require(!postRemove.sendReply, "vacant-row change broadened the separate post-remove startup policy");
 }
-}  // namespace
+}
 
 int main() {
     try {

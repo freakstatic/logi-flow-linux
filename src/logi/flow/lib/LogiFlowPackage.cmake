@@ -7,8 +7,6 @@ set_target_properties(logi-flow-session PROPERTIES EXPORT_NAME Session)
 install(TARGETS logi-flow-session EXPORT LogiFlowTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 
-# Install the library layout plus forwarding headers for existing consumers.
-# CLI, UI and internal protocol headers remain private.
 set(_logiflow_protocol_headers FlowProtocol GlobalDataReassembler MarconiCrypto PlaintextPacket
     ClipboardInflate ProtocolContext ProtocolIdentity Settings Discovery DevicePackets Channels Packets)
 foreach(_header IN LISTS _logiflow_protocol_headers)

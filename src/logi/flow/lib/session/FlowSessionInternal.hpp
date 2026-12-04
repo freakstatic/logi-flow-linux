@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #pragma once
 
 #include "logi/flow/lib/protocol/GlobalDataReassembler.hpp"
@@ -131,7 +129,6 @@ struct FlowSession::Impl {
         event(SessionEvent::Kind::PairingPhaseComplete);
     }
 
-    // Core session lifecycle & transport framing (FlowSession.cpp)
     void cancelSwitch();
     void stop();
     bool send(const Bytes& bytes, SendFrame::Kind kind, SendFailurePolicy failure = SendFailurePolicy::CloseSession);
@@ -148,7 +145,6 @@ struct FlowSession::Impl {
     [[nodiscard]] std::optional<Clock::time_point> idleDeadline() const;
     [[nodiscard]] std::optional<Clock::time_point> handshakeDeadline() const;
 
-    // Handshake, peer connect, and host switching (FlowSessionHandshake.cpp)
     bool begin(SessionTime now);
     void bootstrap(const wire::PlaintextFarsPacket& packet);
     void connectedDevice(const Bytes& payload, bool serverConnect = false);
@@ -157,7 +153,6 @@ struct FlowSession::Impl {
     void flushSwitch();
     void switchPacket(const wire::FarsPacket& packet);
 
-    // Settings negotiation, horizontal placement, and removal (FlowSessionSettings.cpp)
     [[nodiscard]] std::optional<wire::DecodedSettings> decodedSettingsBody(const Bytes& body) const;
     void rememberSettings(const Bytes& body, bool removal = false);
     void rememberAppliedSettings(const wire::DecodedSettings& value);
@@ -204,4 +199,4 @@ struct FlowSession::Impl {
     }
 };
 
-}  // namespace logi::flow::session
+}

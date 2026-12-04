@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #include "logi/flow/ui/EdgeAutomationState.hpp"
 
 #include "TestSupport.hpp"
@@ -36,7 +34,6 @@ void testSwitchAndReturnLifecycle() {
     require(!state.away && !state.waitingForSwitchAck && state.returning && state.returnGuard,
             "peer return must clear away/ack and arm return guard");
 
-    // Repeated return notification while already returning must preserve returning.
     require(state.onPeerReturn(true, true), "repeated peer return must keep returning active");
 
     auto completion = state.completeUnguardedRecovery();
@@ -58,7 +55,6 @@ void testOwnershipAndMultiPeerRecovery() {
     const auto completion = state.completeUnguardedRecovery();
     require(completion.ownershipRecovered && !state.ownershipWait, "unguarded completion must clear ownershipWait");
 
-    // Multi-peer recovery outcomes
     state.onSwitchDispatched(true);
     require(
         state.beginMultiPeerRecovery(false, false, true) == EdgeAutomationState::RecoveryDisposition::NoPortalAction,
@@ -106,7 +102,7 @@ void testPauseRetryAndFlowEnable() {
             "flow enable success must clear lockout flags and arm returnGuard");
 }
 
-}  // namespace
+}
 
 int main() {
     try {

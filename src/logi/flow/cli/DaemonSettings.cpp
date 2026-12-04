@@ -63,7 +63,7 @@ void saveConfiguredDevice(std::ostream& out, const std::string& prefix, const Co
         out << prefix << "ProtocolDeviceId=" << *device.protocolDeviceId << "\n";
 }
 
-}  // namespace
+}
 
 std::string defaultDaemonSettingsFilePath() {
     if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg)
@@ -131,4 +131,4 @@ std::optional<HidRawDeviceInfo> resolveConfiguredKeyboardDevice(const DaemonSett
     return resolveConfiguredDevice(*settings.keyboardDevice, enumerateHidrawDevices());
 }
 
-}  // namespace logi::flow::cli
+}

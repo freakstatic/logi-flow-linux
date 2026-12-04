@@ -22,4 +22,4 @@ bool looksLikeKeyboardDevice(const HidRawDeviceInfo& device) {
     return device.hasInputKeys;
 }
 
-}  // namespace logi::flow::cli
+}

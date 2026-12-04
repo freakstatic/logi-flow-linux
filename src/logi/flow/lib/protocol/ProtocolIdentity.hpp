@@ -6,19 +6,13 @@
 
 namespace logi::flow::lib {
 
-// One physical Flow device, not a hostname or HID path. Empty keyboard means
-// unknown/disabled. ProtocolContext never consults the legacy global setters.
 struct ProtocolIdentity {
     Bytes device;
     Bytes keyboard;
 };
 
-[[nodiscard]] ProtocolIdentity legacyIdentitySnapshot();
+[[nodiscard]] Bytes defaultDeviceIdentity();
 [[nodiscard]] Bytes makeDeviceIdentityFromUniq(std::string_view uniq);
-void setConfiguredDeviceIdentity(Bytes identity);
-void clearConfiguredDeviceIdentity();
-// Native ID/serial supplied from verified metadata; empty clears it.
-void setConfiguredKeyboardIdentity(Bytes identity);
-[[nodiscard]] Bytes configuredKeyboardIdentity();
+[[nodiscard]] ProtocolIdentity makeProtocolIdentityForUniq(std::string_view uniq);
 
-}  // namespace logi::flow::lib
+}

@@ -129,8 +129,7 @@ inline void removeAll(Args* args, const std::string& name) {
 [[nodiscard]] inline std::optional<double> parseDouble(const std::string& s) {
     if (s.empty())
         return std::nullopt;
-    // Preserve the established strtod grammar (leading whitespace/+ and hex
-    // floats), locale and ERANGE behavior. from_chars is not a drop-in here.
+
     char* end = nullptr;
     errno = 0;
     const double v = std::strtod(s.c_str(), &end);
@@ -194,4 +193,4 @@ inline bool parseDirectionValue(const std::string& value, std::uint32_t* directi
     return std::ranges::all_of(value, [](unsigned char c) { return std::isxdigit(c); });
 }
 
-}  // namespace logi::flow::cli
+}

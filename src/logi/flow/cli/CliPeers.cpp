@@ -1,22 +1,19 @@
-
 #include "logi/flow/cli/CliPeers.hpp"
 
 #include "logi/flow/cli/CliCommon.hpp"
-#include "logi/flow/cli/CliServeConfig.hpp"  // kFlowDiscoveryPort
+#include "logi/flow/cli/CliServeConfig.hpp"
 #include "logi/flow/cli/CliUsage.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
+#include "logi/flow/lib/protocol/ProtocolContext.hpp"
 
 #include <set>
 
 namespace logi::flow::cli {
 
-using logi::flow::lib::makeDiscoveryFrame;
+using logi::flow::lib::DiscoveryKind;
 using logi::flow::lib::parseDiscoveryDatagram;
+using logi::flow::lib::ProtocolContext;
 
-// Local alias — kept so the body of scanPeers() reads as if it still
-// owned a single-port private constant.  The canonical value lives
-// in CliServeConfig.hpp so the FlowCli.cpp session runtime and the cli
-// subcommand implementations can never drift apart.
 constexpr std::uint16_t kDiscoveryPort = kFlowDiscoveryPort;
 
 std::vector<Peer> scanPeers(const std::string& bindAddress, const std::string& broadcastAddress, int timeoutMs,
@@ -29,13 +26,15 @@ std::vector<Peer> scanPeers(const std::string& bindAddress, const std::string& b
     if (!fd)
         return peers;
     if (active) {
-        std::string error;
-        Bytes frame = makeDiscoveryFrame(1, bootstrapKeyId, bootstrapKey, &error);
-        if (frame.empty()) {
-            err << "failed to build discovery packet: " << error << "\n";
+        const auto codec = ProtocolContext::create({lib::defaultDeviceIdentity(), {}});
+        const auto frame =
+            codec ? codec.value().discoveryFrame(DiscoveryKind::Initiate, {}, 1, bootstrapKeyId, bootstrapKey)
+                  : core::Result<Bytes>(codec.error());
+        if (!frame) {
+            err << "failed to build discovery packet: " << frame.error().message() << "\n";
         } else {
             for (int i = 0; i < 3; ++i)
-                static_cast<void>(writeUdpDatagram(frame, broadcastAddress, kDiscoveryPort));
+                static_cast<void>(writeUdpDatagram(frame.value(), broadcastAddress, kDiscoveryPort));
         }
     }
     const auto start = Clock::now();
@@ -132,4 +131,4 @@ int commandScan(const Args& args, std::ostream& out, std::ostream& err) {
     return peers.empty() ? 1 : 0;
 }
 
-}  // namespace logi::flow::cli
+}

@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 #include "logi/flow/ui/TopologyCanvas.hpp"
 
 #include "logi/flow/ui/EdgeDetector.hpp"
@@ -297,4 +295,4 @@ void TopologyCanvas::clearDragCallbacks() {
     }
 }
 
-}  // namespace logi::flow::ui
+}

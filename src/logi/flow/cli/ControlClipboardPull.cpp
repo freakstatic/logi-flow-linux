@@ -139,4 +139,4 @@ int commandClipboardPull(const Bytes& initialReply, const ClipboardControlReques
     return 0;
 }
 
-}  // namespace logi::flow::cli
+}

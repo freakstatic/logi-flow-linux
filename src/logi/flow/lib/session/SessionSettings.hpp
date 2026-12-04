@@ -9,8 +9,6 @@
 
 namespace logi::flow::session {
 
-// Pure session policy over decoded rows. The protocol library remains the
-// authority for topology validation and Windows channel conversions.
 struct SettingsPeerContext {
     std::string localHostName;
     std::uint32_t localChannel = 0;
@@ -65,8 +63,6 @@ struct OutboundSettingsPlan {
     SettingsReplyParameters reply;
 };
 
-// No socket access, persistence, readiness changes, encryption, or side effects.
-// Callers apply these decisions at their existing direction-specific points.
 InboundSettingsPlan planInboundSettings(const std::vector<lib::SettingsRow>& rows, const SettingsPeerContext& peer,
                                         std::uint32_t receivedCounter, bool replyAlreadySent, bool keyboardConfigured);
 OutboundSettingsPlan planOutboundSettings(const std::vector<lib::SettingsRow>& rows, const SettingsPeerContext& peer,
@@ -74,4 +70,4 @@ OutboundSettingsPlan planOutboundSettings(const std::vector<lib::SettingsRow>& r
                                           bool peerAlreadyConfirmed, int repliesSent,
                                           const SettingsReconciliationContext& reconciliation = {});
 
-}  // namespace logi::flow::session
+}

@@ -104,8 +104,6 @@ struct Remote {
             return;
         const auto input = readAvailable(socket.get());
         if (!input.empty()) {
-            // Inspect independent decrypted inner plaintext rather than relying
-            // only on the same receiver planner that consumes the test packet.
             inspectionBuffer += input;
             w::Bytes raw;
             while (w::readOneFrame(&inspectionBuffer, &raw) == w::FrameReadStatus::Complete) {
@@ -157,7 +155,8 @@ struct Harness {
     unsigned dials = 0;
     std::vector<std::string> hid;
 
-    Harness(bool automatic = false, bool oneSaved = false, bool removedSecond = false, bool noSaved = false) {
+    Harness(bool automatic = false, bool oneSaved = false, bool removedSecond = false, bool noSaved = false,
+            bool vacantThirdRow = false) {
         config.localHostName = "linux";
         config.localChannel = 0;
         config.manualAdvertise = true;
@@ -187,7 +186,6 @@ struct Harness {
         persisted.preferredPeerId = "peer-1";
         persisted.preferredPeerChannel = 1;
         auto identity = w::ProtocolIdentity{w::hexToBytes("0102030405060708"), {}};
-        w::setConfiguredDeviceIdentity(identity.device);
         const auto codec = w::ProtocolContext::create(identity).value();
         w::SettingsPacket settings{
             .localHostName = "linux",
@@ -196,7 +194,8 @@ struct Harness {
             .counter = 100,
             .templateRows = {{false, 0, w::unsetSettingsKeyboardChannel(), "linux", 1},
                              {false, 1, 1, "windows-1", 1},
-                             {false, 2, 2, "windows-2", 1}},
+                             vacantThirdRow ? w::SettingsRow{false, 2, w::unsetSettingsKeyboardChannel(), "", 1}
+                                            : w::SettingsRow{false, 2, 2, "windows-2", 1}},
         };
         history = codec.settingsBody(settings).value();
         cli::PeerDaemon::Services services{
@@ -232,12 +231,11 @@ struct Harness {
             .deviceCommand = {},
             .reloadDevices = {},
         };
-        daemon = std::make_unique<cli::PeerDaemon>(config, persisted, std::move(services), output, errors);
+        daemon = std::make_unique<cli::PeerDaemon>(config, persisted, std::move(services), output, errors, identity);
     }
     ~Harness() {
         remote.clear();
         daemon.reset();
-        w::clearConfiguredDeviceIdentity();
     }
     cli::Bytes command(const cli::Args& tokens) { return std::get<cli::Bytes>(daemon->control(tokens)); }
     std::map<std::string, std::string> status() { return cli::parseControlFields(command({"status"})); }
@@ -466,7 +464,7 @@ void additivePairingKeepsFirstPeer() {
     auto failedFirstTransport = sockets();
     require(h.daemon->accept(std::move(failedFirstTransport.first), "192.0.2.2", h.now),
             "candidate's first transport was not admitted");
-    failedFirstTransport.second.reset();  // EOF before DeviceConnect.
+    failedFirstTransport.second.reset();
     h.pump(2);
     const auto afterFailure = h.status();
     require(afterFailure.at("pairing") == "1" && afterFailure.at("pairingPeerId") == fields.at("peer-id") &&
@@ -494,7 +492,7 @@ void silentPeerExpiresWithoutDroppingSurvivor() {
     h.now.unixSeconds += 59;
     h.daemon->advance(h.now);
     require(h.status().at("peer0.ready") == "1", "silent peer expired before deadline");
-    // Only B sends new authenticated traffic. A's TCP socket remains open.
+
     auto& remote = *h.remote[1];
     const auto heartbeat =
         w::makeHeartbeatFrame(100, h.now.unixSeconds, remote.session->sessionKeyId(), remote.session->sessionKey());
@@ -510,7 +508,7 @@ void silentPeerExpiresWithoutDroppingSurvivor() {
 
 void survivorCanReconnectWhenItStillKnowsRemovedHost() {
     Harness h(false, true, true);
-    h.add(0);  // Its Settings still has the third row, as on the live peer.
+    h.add(0);
     h.pump();
     require(h.status().at("peer0.ready") == "1" && h.persisted.peers.size() == 1 &&
                 h.persisted.removedPeers.size() == 1 && h.persisted.removedPeers[0].peerId == "peer-2",
@@ -564,11 +562,67 @@ void sharedTwoPeerPlacement() {
         h.remote[index]->inject(codec.settingsTableBody(table).value(), w::DevicePacketProfile::Settings);
     }
     h.pump();
-    const auto status = h.status();
+    auto status = h.status();
     require(status.at("peer0.horizontalSide") == "right" && status.at("peer1.horizontalSide") == "left",
             "opposite-side Windows placements did not reach Linux status");
+
+    require(h.command({"peer-place", "peer-id=peer-1", "connection=" + status.at("peer0.connection"), "side=left"})
+                .starts_with("ok "),
+            "two-peer horizontal placement edit failed");
+    h.pump();
+    status = h.status();
+    require(status.at("peer0.horizontalSide") == "left" && status.at("peer1.horizontalSide") == "right",
+            "two-peer placement edit did not swap Linux status sides");
+    require(
+        h.remote[0]->session->horizontalPeerOnRight() == true && h.remote[1]->session->horizontalPeerOnRight() == false,
+        "two-peer placement edit did not reach both remote sessions");
+
+    require(h.command({"peer-place", "peer-id=peer-1", "connection=" + status.at("peer0.connection"), "side=right"})
+                .starts_with("ok "),
+            "two-peer horizontal placement revert failed");
+    h.pump();
+    status = h.status();
+    require(status.at("peer0.horizontalSide") == "right" && status.at("peer1.horizontalSide") == "left",
+            "two-peer placement revert did not update Linux status sides");
+    require(
+        h.remote[0]->session->horizontalPeerOnRight() == false && h.remote[1]->session->horizontalPeerOnRight() == true,
+        "two-peer placement revert did not reach both remote sessions");
 }
-}  // namespace
+
+void twoSavedPeersOneOfflineHorizontalPlacement() {
+    Harness h;
+    h.add(0);
+    h.pump();
+    auto status = h.status();
+    require(status.at("peerCount") == "2" && status.at("peer0.ready") == "1" && status.at("peer1.ready") == "0",
+            "expected one ready and one offline saved peer");
+    require(status.at("peer0.horizontalSide") == "right" && !status.contains("peer1.horizontalSide"),
+            "online peer horizontal side was hidden when second peer was offline");
+    require(h.command({"peer-place", "peer-id=peer-1", "connection=" + status.at("peer0.connection"), "side=left"})
+                .starts_with("ok "),
+            "placement edit failed when second saved peer was offline");
+    h.pump();
+    status = h.status();
+    require(status.at("peer0.horizontalSide") == "left", "online peer status did not reflect left placement");
+    require(h.remote[0]->session->horizontalPeerOnRight() == true,
+            "remote session did not receive local-on-right row order");
+}
+
+void staleOfflinePeerAlreadyAbsentFromTopologyCanBeRemoved() {
+    Harness h(false, false, false, false, true);
+    h.add(0);
+    h.pump();
+
+    const auto reply = h.command({"unpair", "peer-id=peer-2"});
+    require(reply.starts_with("ok peer removed") && h.persisted.peers.size() == 1 &&
+                h.persisted.peers[0].peerId == "peer-1" && h.persisted.removedPeers.size() == 1 &&
+                h.persisted.removedPeers[0].peerId == "peer-2",
+            "offline peer absent from device Settings could not be removed");
+    h.daemon->advance(h.now);
+    require(h.status().at("peerCount") == "1" && h.status().at("peer0.ready") == "1",
+            "removing stale offline peer disrupted active survivor");
+}
+}
 
 int main() {
     try {
@@ -597,6 +651,8 @@ int main() {
         survivorCanReconnectWhenItStillKnowsRemovedHost();
         horizontalPlacementSync();
         sharedTwoPeerPlacement();
+        twoSavedPeersOneOfflineHorizontalPlacement();
+        staleOfflinePeerAlreadyAbsentFromTopologyCanBeRemoved();
         nativeSelectiveRemoval();
         incomingRemovalScopeAndFailure();
         std::cout << "two-peer coordinator tests passed\n";

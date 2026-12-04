@@ -20,7 +20,7 @@ std::string controlField(const ControlFields& fields, const std::string& key, co
     return it == fields.end() || it->second.empty() ? fallback : it->second;
 }
 
-}  // namespace
+}
 
 ControlFields parseControlFields(const Bytes& response) {
     ControlFields fields;
@@ -178,4 +178,4 @@ bool isClipboardAckSuccess(const Bytes& response) {
     return tokens.size() >= 3 && tokens[0] == "ok" && tokens[1] == "clipboard" && tokens[2] == "acknowledged";
 }
 
-}  // namespace logi::flow::cli
+}
