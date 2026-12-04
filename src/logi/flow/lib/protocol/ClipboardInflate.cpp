@@ -20,7 +20,10 @@ std::optional<Bytes> inflateWithWindow(const Bytes& input, std::size_t maxOutput
     z_stream stream{};
     if (inflateInit(&stream) != Z_OK)
         return std::nullopt;
-    struct Cleanup { z_stream* stream; ~Cleanup() { inflateEnd(stream); } } cleanup{&stream};
+    struct Cleanup {
+        z_stream* stream;
+        ~Cleanup() { inflateEnd(stream); }
+    } cleanup{&stream};
 
     stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(input.data()));
     stream.avail_in = static_cast<uInt>(input.size());
@@ -70,22 +73,28 @@ Bytes deflateClipboardPayload(const Bytes& data) {
     // deflateInit emits a zlib wrapper, including for empty data.
     if (deflateInit(&stream, Z_DEFAULT_COMPRESSION) != Z_OK)
         return {};
-    struct Cleanup { z_stream* stream; ~Cleanup() { deflateEnd(stream); } } cleanup{&stream};
+    struct Cleanup {
+        z_stream* stream;
+        ~Cleanup() { deflateEnd(stream); }
+    } cleanup{&stream};
 
     stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(data.data()));
     stream.avail_in = static_cast<uInt>(data.size());
 
     Bytes out;
-    out.resize(data.size() + 64);  // initial estimate
+    const auto bound = static_cast<std::size_t>(deflateBound(&stream, static_cast<uLong>(data.size())));
+    out.resize(std::max<std::size_t>(bound, 64));
     std::size_t produced = 0;
     int rc = Z_OK;
+    constexpr std::size_t kMaxChunk = std::numeric_limits<uInt>::max();
     while (rc == Z_OK) {
         if (produced == out.size())
-            out.resize(out.size() * 2);
+            out.resize(out.size() + std::max<std::size_t>(out.size() / 2, 64));
+        const std::size_t available = std::min(out.size() - produced, kMaxChunk);
         stream.next_out = reinterpret_cast<Bytef*>(out.data() + produced);
-        stream.avail_out = static_cast<uInt>(out.size() - produced);
+        stream.avail_out = static_cast<uInt>(available);
         rc = deflate(&stream, Z_FINISH);
-        produced = static_cast<std::size_t>(stream.total_out);
+        produced += available - stream.avail_out;
     }
     if (rc != Z_STREAM_END)
         return {};

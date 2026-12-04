@@ -5,8 +5,8 @@
 #include "logi/flow/cli/CliTypes.hpp"
 #include "logi/flow/cli/OutboundQueue.hpp"
 #include "logi/flow/cli/PeerMatcher.hpp"
-#include "logi/flow/cli/UdpSender.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
+#include "logi/flow/cli/UdpSender.hpp"
 
 #include <cstdint>
 #include <functional>

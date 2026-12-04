@@ -1,13 +1,13 @@
-#include "logi/flow/lib/session/FlowSession.hpp"
-#include "logi/flow/lib/session/ClipboardSession.hpp"
 #include "logi/flow/lib/protocol/PlaintextPacket.hpp"
+#include "logi/flow/lib/session/ClipboardSession.hpp"
+#include "logi/flow/lib/session/FlowSession.hpp"
 
 #include <algorithm>
 #include <future>
 #include <iostream>
 #include <limits>
-#include <stdexcept>
 #include <sstream>
+#include <stdexcept>
 #include <utility>
 
 namespace s = logi::flow::session;
@@ -20,7 +20,8 @@ void require(bool condition, const char* message) {
         throw std::runtime_error(message);
 }
 
-template<class T> void accepted(const logi::core::Result<T>& result) {
+template <class T>
+void accepted(const logi::core::Result<T>& result) {
     require(result && result.value(), "session operation failed");
 }
 
@@ -49,25 +50,27 @@ struct Harness {
         value.peer.peerChannel = 1;
         return value;
     }
-    explicit Harness(s::SessionMode mode = s::SessionMode::Inbound)
-        : Harness(configuration(mode)) {}
+    explicit Harness(s::SessionMode mode = s::SessionMode::Inbound) : Harness(configuration(mode)) {}
     explicit Harness(s::SessionConfig value)
-        : config(std::move(value)), session(config, [&](const s::SessionAction& action) {
-            actions.push_back(action);
-            if (std::holds_alternative<s::SendFrame>(action)) {
-                if (onWrite)
-                    onWrite();
-                if (throwOnWrite)
-                    throw std::runtime_error("sink failure");
-                return writes;
-            }
-            return !std::holds_alternative<s::PersistPeer>(action) || saves;
-        }), codec(w::ProtocolContext::create(config.identity).value()) {}
+        : config(std::move(value)),
+          session(config,
+                  [&](const s::SessionAction& action) {
+                      actions.push_back(action);
+                      if (std::holds_alternative<s::SendFrame>(action)) {
+                          if (onWrite)
+                              onWrite();
+                          if (throwOnWrite)
+                              throw std::runtime_error("sink failure");
+                          return writes;
+                      }
+                      return !std::holds_alternative<s::PersistPeer>(action) || saves;
+                  }),
+          codec(w::ProtocolContext::create(config.identity).value()) {}
 
-    template<class T> std::size_t count() const {
-        return std::count_if(actions.begin(), actions.end(), [](const auto& action) {
-            return std::holds_alternative<T>(action);
-        });
+    template <class T>
+    std::size_t count() const {
+        return std::count_if(actions.begin(), actions.end(),
+                             [](const auto& action) { return std::holds_alternative<T>(action); });
     }
     void boot(bool fragmented = false) {
         accepted(session.start(now));
@@ -88,11 +91,12 @@ struct Harness {
             const auto& sent = std::get<s::SendFrame>(*firstFrame);
             w::Frame frame;
             Bytes plaintext;
-            require(w::parseMarconiFrame(sent.bytes, &frame) && w::decryptAesGcm(frame, config.bootstrapKey, &plaintext),
-                    "cannot decode ClientHello");
+            require(
+                w::parseMarconiFrame(sent.bytes, &frame) && w::decryptAesGcm(frame, config.bootstrapKey, &plaintext),
+                "cannot decode ClientHello");
             auto server = w::makePeerServerHelloMaterial(w::parsePlaintextFarsPacket(plaintext).body, "windows");
-            accepted(session.receive(w::makeServerHelloFrame(server.serverHelloBody, config.bootstrapId,
-                                                             config.bootstrapKey), now));
+            accepted(session.receive(
+                w::makeServerHelloFrame(server.serverHelloBody, config.bootstrapId, config.bootstrapKey), now));
         }
         require(session.snapshot().active && session.sessionKey().size() == 32, "bootstrap did not activate session");
     }
@@ -107,12 +111,14 @@ struct Harness {
         accepted(session.receive(device(body.value(), w::DevicePacketProfile::Connect), now));
     }
     void settings() {
-        w::SettingsPacket value{"windows", 1, w::unsetSettingsKeyboardChannel(), "linux", 0,
-                                w::unsetSettingsKeyboardChannel(), 5, true, true, {}};
+        w::SettingsPacket value{
+            "windows", 1, w::unsetSettingsKeyboardChannel(), "linux", 0, w::unsetSettingsKeyboardChannel(), 5, true,
+            true,      {}};
         accepted(session.receive(device(codec.settingsBody(value).value()), now));
     }
     void owner() {
-        accepted(session.receive(w::makeGlobalSetOwnerFrame("windows", session.sessionKeyId(), session.sessionKey()), now));
+        accepted(
+            session.receive(w::makeGlobalSetOwnerFrame("windows", session.sessionKeyId(), session.sessionKey()), now));
     }
 };
 
@@ -135,8 +141,9 @@ w::DecodedSettings sentSettings(const Harness& h) {
             continue;
         w::Frame frame;
         Bytes plaintext;
-        require(w::parseMarconiFrame(sent->bytes, &frame) &&
-                    w::decryptAesGcm(frame, h.session.sessionKey(), &plaintext), "cannot decode sent Settings frame");
+        require(
+            w::parseMarconiFrame(sent->bytes, &frame) && w::decryptAesGcm(frame, h.session.sessionKey(), &plaintext),
+            "cannot decode sent Settings frame");
         const auto outer = w::parsePlaintextFarsPacket(plaintext);
         const auto packet = h.codec.devicePacket(outer.payload(), h.config.bootstrapId, h.config.bootstrapKey).value();
         return h.codec.settings(packet.payload).value();
@@ -160,7 +167,10 @@ void clipboardClockAndCorrelation() {
     bool writes = true;
     unsigned sent = 0, canceled = 0, failed = 0;
     services.now = [&] { return now; };
-    services.send = [&](const Bytes&) { ++sent; return writes; };
+    services.send = [&](const Bytes&) {
+        ++sent;
+        return writes;
+    };
     services.cancelWork = [&] { ++canceled; };
     services.outputFailed = [&] { ++failed; };
     std::ostringstream errors;
@@ -168,13 +178,17 @@ void clipboardClockAndCorrelation() {
     const auto update = w::parseFarsPacketResult(w::makeClipboardUpdateBody("remote", "clip", {"text/plain"})).value();
     require(s::handleClipboardPacket(id, key, "local", state, services, update.klass, update.payload, errors),
             "library clipboard update unrecognized");
-    require(state.requestActive && sent == 1 && state.requestDeadline == now + 300s, "injected clipboard deadline ignored");
+    require(state.requestActive && sent == 1 && state.requestDeadline == now + 300s,
+            "injected clipboard deadline ignored");
     const auto stale = state.lastRequestedRemoteRequestId;
     now += 300s;
     require(s::serviceClipboardSession(id, key, "local", state, services, errors), "clipboard retry failed");
-    require(state.requestActive && sent == 2 && state.lastRequestedRemoteRequestId != stale, "clipboard retry reused request");
-    const auto reply = w::parseFarsPacketResult(w::makeFormatDataBody("remote", "clip", stale, "text/plain", "stale")).value();
-    require(s::handleClipboardPacket(id, key, "local", state, services, reply.klass, reply.payload, errors), "reply unrecognized");
+    require(state.requestActive && sent == 2 && state.lastRequestedRemoteRequestId != stale,
+            "clipboard retry reused request");
+    const auto reply =
+        w::parseFarsPacketResult(w::makeFormatDataBody("remote", "clip", stale, "text/plain", "stale")).value();
+    require(s::handleClipboardPacket(id, key, "local", state, services, reply.klass, reply.payload, errors),
+            "reply unrecognized");
     require(!state.remotePending && state.requestActive, "stale clipboard reply accepted");
     writes = false;
     now += 300s;
@@ -252,8 +266,10 @@ void packetDiagnostics() {
     require(logged("DeviceConnect rejected: invalid DeviceConnect payload", true), "connect rejection silent");
     const auto other = w::ProtocolContext::create({w::hexToBytes("1112131415161718"), {}}).value();
     const auto body = other.deviceConnectBody(true, "windows", 1).value();
-    const auto wrongIdentity = other.deviceFrame(body, 1, w::DevicePacketProfile::Connect,
-        h.config.bootstrapId, h.config.bootstrapKey, h.session.sessionKeyId(), h.session.sessionKey()).value();
+    const auto wrongIdentity = other
+                                   .deviceFrame(body, 1, w::DevicePacketProfile::Connect, h.config.bootstrapId,
+                                                h.config.bootstrapKey, h.session.sessionKeyId(), h.session.sessionKey())
+                                   .value();
     accepted(h.session.receive(wrongIdentity, h.now));
     require(logged("DeviceData rejected: DeviceData payload identity invalid", true), "DeviceData rejection silent");
     auto damaged = h.device(body);
@@ -274,7 +290,8 @@ void provisionalReconnectNeedsSettings() {
     h.boot();
     h.connect();
     auto echo = [&] {
-        accepted(h.session.receive(w::makeHeartbeatFrame(1, 2, h.session.sessionKeyId(), h.session.sessionKey()), h.now));
+        accepted(
+            h.session.receive(w::makeHeartbeatFrame(1, 2, h.session.sessionKeyId(), h.session.sessionKey()), h.now));
     };
     for (unsigned i = 0; i < 6; ++i) {
         h.now.monotonic += 15s;
@@ -300,10 +317,18 @@ void occupiedThirdSlotSettings() {
         Harness h(std::move(config));
         h.boot();
         h.connect();
-        const w::SettingsPacket incoming{"windows", 1, 1, "linux", 0,
-            w::unsetSettingsKeyboardChannel(), 16018, true, true,
-            {{false, 0, w::unsetSettingsKeyboardChannel(), "linux", 1},
-             {false, 1, 1, "windows", 1}, {false, 2, 2, "third-peer", 1}}};
+        const w::SettingsPacket incoming{"windows",
+                                         1,
+                                         1,
+                                         "linux",
+                                         0,
+                                         w::unsetSettingsKeyboardChannel(),
+                                         16018,
+                                         true,
+                                         true,
+                                         {{false, 0, w::unsetSettingsKeyboardChannel(), "linux", 1},
+                                          {false, 1, 1, "windows", 1},
+                                          {false, 2, 2, "third-peer", 1}}};
         const auto packet = h.device(h.codec.settingsBody(incoming).value());
         const auto replyBegin = h.actions.size();
         accepted(h.session.receive(packet, h.now));
@@ -318,17 +343,19 @@ void occupiedThirdSlotSettings() {
         w::Frame envelope;
         Bytes plaintext;
         require(w::parseMarconiFrame(std::get<s::SendFrame>(*sent).bytes, &envelope) &&
-                    w::decryptAesGcm(envelope, h.session.sessionKey(), &plaintext), "cannot decode Settings reply");
+                    w::decryptAesGcm(envelope, h.session.sessionKey(), &plaintext),
+                "cannot decode Settings reply");
         const auto outer = w::parsePlaintextFarsPacket(plaintext);
         const auto inner = h.codec.devicePacket(outer.payload(), h.config.bootstrapId, h.config.bootstrapKey).value();
         const auto reply = h.codec.settings(inner.payload).value();
-        require(reply.counter == 16018 && reply.rows.size() == 3 &&
-                    reply.rows[0].hostName == "linux" && reply.rows[0].keyboardChannel == 0 &&
-                    reply.rows[2].hostName == "third-peer" && reply.rows[2].channel == 2 &&
-                    reply.rows[2].keyboardChannel == 2, "reply lost counter, local keyboard zero or third peer");
+        require(reply.counter == 16018 && reply.rows.size() == 3 && reply.rows[0].hostName == "linux" &&
+                    reply.rows[0].keyboardChannel == 0 && reply.rows[2].hostName == "third-peer" &&
+                    reply.rows[2].channel == 2 && reply.rows[2].keyboardChannel == 2,
+                "reply lost counter, local keyboard zero or third peer");
         accepted(h.session.receive(packet, h.now));
         require(h.session.snapshot().settingsReplies == 1, "duplicate Settings exceeded one-reply budget");
-        accepted(h.session.receive(w::makeHeartbeatFrame(1, 2, h.session.sessionKeyId(), h.session.sessionKey()), h.now));
+        accepted(
+            h.session.receive(w::makeHeartbeatFrame(1, 2, h.session.sessionKeyId(), h.session.sessionKey()), h.now));
         require(h.session.snapshot().readiness.ready(), "occupied third-slot session never became ready");
         require(h.count<s::SwitchDevice>() == 0, "Settings confirmation triggered HID switching");
     }
@@ -343,10 +370,19 @@ void vacantLocalRowSettings() {
             Harness h(std::move(config));
             h.boot();
             h.connect();
-            const w::SettingsPacket incoming{"windows", 1, 1, "", 0, w::unsetSettingsKeyboardChannel(),
-                16070, true, true, {{false, 0, w::unsetSettingsKeyboardChannel(), "", 1},
-                    {false, 1, 1, "windows", 1}, {false, 2, w::unsetSettingsKeyboardChannel(), "", 1}},
-                w::SettingsPreferences{"vertical", true, true, false, false, true, true}};
+            const w::SettingsPacket incoming{"windows",
+                                             1,
+                                             1,
+                                             "",
+                                             0,
+                                             w::unsetSettingsKeyboardChannel(),
+                                             16070,
+                                             true,
+                                             true,
+                                             {{false, 0, w::unsetSettingsKeyboardChannel(), "", 1},
+                                              {false, 1, 1, "windows", 1},
+                                              {false, 2, w::unsetSettingsKeyboardChannel(), "", 1}},
+                                             w::SettingsPreferences{"vertical", true, true, false, false, true, true}};
             const auto body = h.codec.settingsBody(incoming).value();
             const auto decoded = h.codec.settings(w::parseFarsPacketResult(body).value().payload).value();
             require(decoded.senderChannel == 1, "Settings decoder lost the sender channel");
@@ -366,20 +402,25 @@ void vacantLocalRowSettings() {
             w::Frame envelope;
             Bytes plaintext;
             require(w::parseMarconiFrame(std::get<s::SendFrame>(*sent).bytes, &envelope) &&
-                        w::decryptAesGcm(envelope, h.session.sessionKey(), &plaintext), "cannot decode correction");
+                        w::decryptAesGcm(envelope, h.session.sessionKey(), &plaintext),
+                    "cannot decode correction");
             const auto outer = w::parsePlaintextFarsPacket(plaintext);
-            const auto inner = h.codec.devicePacket(outer.payload(), h.config.bootstrapId, h.config.bootstrapKey).value();
+            const auto inner =
+                h.codec.devicePacket(outer.payload(), h.config.bootstrapId, h.config.bootstrapKey).value();
             const auto reply = h.codec.settings(inner.payload).value();
             require(reply.senderChannel == 0 && reply.counter == 16071 && reply.rows.size() == 3 &&
                         reply.rows[0].hostName == "linux" && reply.rows[0].keyboardChannel == 0 &&
                         reply.rows[1].hostName == "windows" && reply.rows[1].keyboardChannel == 1 &&
-                        reply.rows[2].hostName.empty(), "correction changed native row/channel/revision encoding");
+                        reply.rows[2].hostName.empty(),
+                    "correction changed native row/channel/revision encoding");
             require(reply.preferences.layout == "vertical" && reply.preferences.on && reply.preferences.ctrlKey &&
                         !reply.preferences.copyPaste && !reply.preferences.dragDrop && reply.preferences.hotCorners &&
-                        reply.preferences.keyboardLink, "correction overwrote peer preferences with builder defaults");
+                        reply.preferences.keyboardLink,
+                    "correction overwrote peer preferences with builder defaults");
             accepted(h.session.receive(packet, h.now));
             h.owner();
-            accepted(h.session.receive(w::makeHeartbeatFrame(1, 2, h.session.sessionKeyId(), h.session.sessionKey()), h.now));
+            accepted(h.session.receive(w::makeHeartbeatFrame(1, 2, h.session.sessionKeyId(), h.session.sessionKey()),
+                                       h.now));
             require(h.session.snapshot().settingsReplies == 1 && !h.session.snapshot().peer.confirmed &&
                         !h.session.snapshot().phaseComplete && !h.session.snapshot().readiness.ready() &&
                         !h.session.snapshot().readiness.outboundHandoffCompleted(h.session.snapshot().peer, false),
@@ -395,7 +436,8 @@ void vacantLocalRowSettings() {
                 accepted(h.session.receive(h.device(h.codec.settingsBody(confirmation).value()), h.now));
                 require(h.session.snapshot().peer.confirmed && h.session.snapshot().settingsReplies == 1,
                         "matching peer rows did not confirm or exceeded the reply budget");
-                accepted(h.session.receive(w::makeHeartbeatFrame(1, 3, h.session.sessionKeyId(), h.session.sessionKey()), h.now));
+                accepted(h.session.receive(
+                    w::makeHeartbeatFrame(1, 3, h.session.sessionKeyId(), h.session.sessionKey()), h.now));
                 require(h.session.snapshot().readiness.ready(), "confirmed correction did not become ready");
             } else {
                 h.session.close();
@@ -444,23 +486,34 @@ void initialFreshSettings() {
         w::Frame envelope;
         Bytes plaintext;
         require(w::parseMarconiFrame(sent->bytes, &envelope) &&
-                    w::decryptAesGcm(envelope, h.session.sessionKey(), &plaintext), "invalid startup envelope");
+                    w::decryptAesGcm(envelope, h.session.sessionKey(), &plaintext),
+                "invalid startup envelope");
         const auto outer = w::parsePlaintextFarsPacket(plaintext);
         const auto inner = h.codec.devicePacket(outer.payload(), h.config.bootstrapId, h.config.bootstrapKey).value();
         const auto value = h.codec.settings(inner.payload).value();
         require(value.counter == counter && value.senderChannel == 0 && value.rows.size() == 3 &&
                     value.rows[0].hostName == "linux" && value.rows[1].hostName.empty() &&
-                    value.rows[2].hostName.empty() && value.rows[1].keyboardChannel == w::unsetSettingsKeyboardChannel() &&
+                    value.rows[2].hostName.empty() &&
+                    value.rows[1].keyboardChannel == w::unsetSettingsKeyboardChannel() &&
                     value.rows[2].keyboardChannel == w::unsetSettingsKeyboardChannel(),
                 "startup announcement invented a peer row or revision increment");
         h.connect();
         require(settingsCount() == 1, "duplicate ServerDeviceConnect repeated startup Settings");
         h.owner();
-        accepted(h.session.receive(w::makeHeartbeatFrame(1, 5, h.session.sessionKeyId(), h.session.sessionKey()), h.now));
+        accepted(
+            h.session.receive(w::makeHeartbeatFrame(1, 5, h.session.sessionKeyId(), h.session.sessionKey()), h.now));
         require(!h.session.snapshot().readiness.outboundHandoffCompleted(h.session.snapshot().peer, false),
                 "startup announcement plus owner/heartbeat falsely completed pairing");
-        const w::SettingsPacket confirmation{"windows", 1, w::unsetSettingsKeyboardChannel(), "linux", 0,
-            w::unsetSettingsKeyboardChannel(), std::max(5u, counter), true, true, {}};
+        const w::SettingsPacket confirmation{"windows",
+                                             1,
+                                             w::unsetSettingsKeyboardChannel(),
+                                             "linux",
+                                             0,
+                                             w::unsetSettingsKeyboardChannel(),
+                                             std::max(5u, counter),
+                                             true,
+                                             true,
+                                             {}};
         accepted(h.session.receive(h.device(h.codec.settingsBody(confirmation).value()), h.now));
         require(h.session.snapshot().peer.confirmed && h.session.snapshot().settingsReplies == 1,
                 "startup announcement consumed the negotiation reply budget");
@@ -496,8 +549,8 @@ void deviceSettingsSurviveRemoval() {
     const auto removedBody = retainedSettings(paired);
     const auto removed = decodeSettings(paired, removedBody);
     require(removed.counter == 6 && removed.senderChannel == 0 && !removed.keyboardIdentity &&
-                !removed.preferences.keyboardLink && removed.rows.size() == 3 &&
-                removed.rows[0].hostName == "linux" && removed.rows[0].keyboardChannel == w::unsetSettingsKeyboardChannel() &&
+                !removed.preferences.keyboardLink && removed.rows.size() == 3 && removed.rows[0].hostName == "linux" &&
+                removed.rows[0].keyboardChannel == w::unsetSettingsKeyboardChannel() &&
                 removed.rows[1].hostName.empty() && removed.rows[2].hostName.empty(),
             "removal erased the device revision or retained peer/keyboard authorization");
     require(!paired.session.snapshot().peer.valid && paired.count<s::ForgetPeer>() == 1,
@@ -518,13 +571,13 @@ void deviceSettingsSurviveRemoval() {
         fresh.boot();
         fresh.connect();
         const auto announced = decodeSettings(fresh, retainedSettings(fresh));
-        require(announced.counter == (restoreKeyboard ? 7u : 6u) &&
-                    announced.rows[0].hostName == "linux" && announced.rows[1].hostName.empty() &&
-                    announced.rows[2].hostName.empty() && !announced.preferences.keyboardLink,
+        require(announced.counter == (restoreKeyboard ? 7u : 6u) && announced.rows[0].hostName == "linux" &&
+                    announced.rows[1].hostName.empty() && announced.rows[2].hostName.empty() &&
+                    !announced.preferences.keyboardLink,
                 "fresh announcement reset removal history, invented peers, or changed retained preferences");
         require(restoreKeyboard ? announced.keyboardIdentity == keyboard && announced.rows[0].keyboardChannel == 0
                                 : !announced.keyboardIdentity &&
-                                    announced.rows[0].keyboardChannel == w::unsetSettingsKeyboardChannel(),
+                                      announced.rows[0].keyboardChannel == w::unsetSettingsKeyboardChannel(),
                 "device keyboard restoration did not follow available identity/channel knowledge");
         require(!fresh.session.snapshot().peer.confirmed && fresh.session.snapshot().peer.settingsCounter == 0 &&
                     fresh.session.snapshot().lastSettingsCounter == 0 && !fresh.session.snapshot().settingsReceived &&
@@ -553,7 +606,8 @@ void deviceSettingsSurviveRemoval() {
         const auto snapshot = decodeSettings(incoming, retainedSettings(incoming));
         require(snapshot.counter == 99 && snapshot.senderChannel == 0 && snapshot.rows[0].hostName == "linux" &&
                     snapshot.rows[1].hostName.empty() && snapshot.rows[2].hostName.empty() &&
-                    !incoming.session.snapshot().peer.valid, "received removal lost device history or retained pairing");
+                    !incoming.session.snapshot().peer.valid,
+                "received removal lost device history or retained pairing");
     }
 }
 
@@ -580,10 +634,19 @@ void deviceSettingsValidationAndOutputBoundary() {
 
     auto protocol = w::ProtocolContext::create(writer.config.identity).value();
     w::SettingsPacket retained{
-        .localHostName = "linux", .localChannel = 0, .peerHostName = {}, .counter = 123,
-        .localEnabled = false, .templateRows = {},
-        .preferences = w::SettingsPreferences{.layout = "vertical", .on = false, .ctrlKey = true,
-            .copyPaste = false, .dragDrop = false, .hotCorners = true, .keyboardLink = false},
+        .localHostName = "linux",
+        .localChannel = 0,
+        .peerHostName = {},
+        .counter = 123,
+        .localEnabled = false,
+        .templateRows = {},
+        .preferences = w::SettingsPreferences{.layout = "vertical",
+                                              .on = false,
+                                              .ctrlKey = true,
+                                              .copyPaste = false,
+                                              .dragDrop = false,
+                                              .hotCorners = true,
+                                              .keyboardLink = false},
     };
     const auto body = protocol.settingsBody(retained).value();
     auto config = Harness::configuration(s::SessionMode::FreshPairing);
@@ -596,8 +659,8 @@ void deviceSettingsValidationAndOutputBoundary() {
             "unchanged startup lost exact preferences/row enable state or confirmed a peer");
 
     const auto packet = w::parseFarsPacketResult(body).value();
-    for (const auto& invalid : {Bytes("invalid"), body + "trailing",
-                               w::makeFarsPacket("SettingsPacket", 2, packet.payload)}) {
+    for (const auto& invalid :
+         {Bytes("invalid"), body + "trailing", w::makeFarsPacket("SettingsPacket", 2, packet.payload)}) {
         config.localSettingsBody = invalid;
         Harness rejected(config);
         rejected.boot();
@@ -616,7 +679,8 @@ void deviceSettingsValidationAndOutputBoundary() {
         Harness mismatch(config);
         mismatch.boot();
         const auto connect = mismatch.codec.deviceConnectBody(true, "windows", 1).value();
-        const auto result = mismatch.session.receive(mismatch.device(connect, w::DevicePacketProfile::Connect), mismatch.now);
+        const auto result =
+            mismatch.session.receive(mismatch.device(connect, w::DevicePacketProfile::Connect), mismatch.now);
         require(result && !result.value() && mismatch.count<s::LocalSettingsUpdated>() == 0 &&
                     !mismatch.session.snapshot().peer.confirmed,
                 "incompatible local role silently transplanted retained topology");
@@ -626,17 +690,23 @@ void deviceSettingsValidationAndOutputBoundary() {
     reconciled.boot();
     reconciled.connect();
     w::SettingsPacket confirmation{
-        .localHostName = "windows", .localChannel = 1, .peerHostName = {}, .counter = 9,
-        .templateRows = {}, .preferences = retained.preferences,
+        .localHostName = "windows",
+        .localChannel = 1,
+        .peerHostName = {},
+        .counter = 9,
+        .templateRows = {},
+        .preferences = retained.preferences,
     };
     confirmation.preferences->on = true;
-    accepted(reconciled.session.receive(reconciled.device(reconciled.codec.settingsBody(confirmation).value()), reconciled.now));
+    accepted(reconciled.session.receive(reconciled.device(reconciled.codec.settingsBody(confirmation).value()),
+                                        reconciled.now));
     require(decodeSettings(reconciled, retainedSettings(reconciled)).counter == 10,
             "local row correction was not retained");
     const auto frames = reconciled.count<s::SendFrame>();
     confirmation.peerHostName = "linux";
     confirmation.counter = 11;
-    accepted(reconciled.session.receive(reconciled.device(reconciled.codec.settingsBody(confirmation).value()), reconciled.now));
+    accepted(reconciled.session.receive(reconciled.device(reconciled.codec.settingsBody(confirmation).value()),
+                                        reconciled.now));
     const auto applied = decodeSettings(reconciled, retainedSettings(reconciled));
     require(applied.counter == 11 && applied.senderChannel == 0 && applied.preferences.layout == "vertical" &&
                 reconciled.session.snapshot().peer.confirmed && reconciled.count<s::SendFrame>() == frames,
@@ -651,8 +721,8 @@ void vacantLocalRowFailures() {
             Harness h(std::move(config));
             h.boot();
             h.connect();
-            w::SettingsPacket incoming{"windows", 1, 1, "", 0, w::unsetSettingsKeyboardChannel(),
-                                       16070, true, true, {}};
+            w::SettingsPacket incoming{"windows", 1,    1,    "", 0, w::unsetSettingsKeyboardChannel(),
+                                       16070,     true, true, {}};
             h.writes = !failWrite;
             accepted(h.session.receive(h.device(h.codec.settingsBody(incoming).value()), h.now));
             require(h.session.snapshot().settingsReplies == (failWrite ? 0u : 1u),
@@ -665,7 +735,8 @@ void vacantLocalRowFailures() {
                 accepted(h.session.receive(h.device(h.codec.settingsBody(incoming).value()), h.now));
             }
             h.owner();
-            accepted(h.session.receive(w::makeHeartbeatFrame(1, 4, h.session.sessionKeyId(), h.session.sessionKey()), h.now));
+            accepted(h.session.receive(w::makeHeartbeatFrame(1, 4, h.session.sessionKeyId(), h.session.sessionKey()),
+                                       h.now));
             const auto snapshot = h.session.snapshot();
             require(!snapshot.peer.confirmed && !snapshot.phaseComplete && !snapshot.readiness.ready() &&
                         !snapshot.readiness.outboundHandoffCompleted(snapshot.peer, false),
@@ -724,12 +795,17 @@ void explicitSettingsPreserveTopology() {
             h.connect();
             const unsigned thirdChannel = localChannel == 2 ? 0 : 2;
             w::SettingsPacket incoming{
-                .localHostName = "windows", .localChannel = 1, .localKeyboardChannel = 1,
-                .peerHostName = "linux", .peerChannel = localChannel, .peerKeyboardChannel = 0,
-                .counter = 100, .peerEnabled = false, .templateRows = {
-                    {false, thirdChannel, 2, "third-host", 0},
-                    {false, 1, 1, "windows", 1},
-                    {false, localChannel, 0, "linux", 0}},
+                .localHostName = "windows",
+                .localChannel = 1,
+                .localKeyboardChannel = 1,
+                .peerHostName = "linux",
+                .peerChannel = localChannel,
+                .peerKeyboardChannel = 0,
+                .counter = 100,
+                .peerEnabled = false,
+                .templateRows = {{false, thirdChannel, 2, "third-host", 0},
+                                 {false, 1, 1, "windows", 1},
+                                 {false, localChannel, 0, "linux", 0}},
                 .preferences = w::SettingsPreferences{"vertical", true, true, false, false, true, true},
             };
             accepted(h.session.receive(h.device(h.codec.settingsBody(incoming).value()), h.now));
@@ -761,8 +837,9 @@ void explicitSettingsPreserveTopology() {
             const auto next = h.session.snapshot().lastSettingsCounter + 1;
             const auto before = retainedSettings(h);
             h.writes = false;
-            require(!h.session.refreshSettings() && !h.session.updatePeerSettings(false) &&
-                        retainedSettings(h) == before, "rejected edits replaced retained Settings");
+            require(
+                !h.session.refreshSettings() && !h.session.updatePeerSettings(false) && retainedSettings(h) == before,
+                "rejected edits replaced retained Settings");
             h.writes = true;
             const auto disabled = h.session.updatePeerSettings(false);
             require(disabled && disabled.value() == s::PeerSettingsOutcome::Applied, "peer disable failed");
@@ -829,19 +906,22 @@ void explicitSettingsPreserveTopology() {
         auto config = Harness::configuration(s::SessionMode::Inbound);
         const auto codec = w::ProtocolContext::create(config.identity).value();
         w::SettingsPacket retained{
-            .localHostName = "linux", .localChannel = 0, .peerHostName = {},
-            .counter = 100, .templateRows = {
-                {false, 0, 0, "linux", 1}, {false, 1, 1, duplicateHost ? "windows" : "unknown-peer", 1},
-                {false, 2, 2, duplicateHost ? "linux" : "third-host", 1}},
+            .localHostName = "linux",
+            .localChannel = 0,
+            .peerHostName = {},
+            .counter = 100,
+            .templateRows = {{false, 0, 0, "linux", 1},
+                             {false, 1, 1, duplicateHost ? "windows" : "unknown-peer", 1},
+                             {false, 2, 2, duplicateHost ? "linux" : "third-host", 1}},
         };
         config.localSettingsBody = codec.settingsBody(retained).value();
         Harness h(config);
         h.boot();
         h.connect();
         const auto frames = h.count<s::SendFrame>();
-        require(!h.session.refreshSettings() && !h.session.updatePeerSettings(false) &&
-                    h.count<s::SendFrame>() == frames,
-                "ambiguous or wrong-peer retained topology authorized an explicit replacement");
+        require(
+            !h.session.refreshSettings() && !h.session.updatePeerSettings(false) && h.count<s::SendFrame>() == frames,
+            "ambiguous or wrong-peer retained topology authorized an explicit replacement");
     }
 }
 
@@ -893,7 +973,8 @@ void peerReturnPreservesLocalSwitching() {
         require(optimistic.toPeer && optimistic.source == s::SwitchDevice::Source::Optimistic &&
                     optimistic.channel == 1 && optimistic.requestTag == 17,
                 "departure optimistic switch changed");
-        accepted(h.session.receive(h.device(w::makeSetCurrentHostBody(1), w::DevicePacketProfile::SetCurrentHost), h.now));
+        accepted(
+            h.session.receive(h.device(w::makeSetCurrentHostBody(1), w::DevicePacketProfile::SetCurrentHost), h.now));
         require(h.count<s::SwitchAcknowledged>() == 1 && h.count<s::SwitchDevice>() == 2,
                 "departure acknowledgement lost HID switching");
         const auto acknowledged = std::get<s::SwitchDevice>(h.actions.back());
@@ -904,17 +985,17 @@ void peerReturnPreservesLocalSwitching() {
         accepted(h.session.requestSwitch({.adaptiveRetry = true, .notBefore = {}, .tag = 18}, h.now));
         for (unsigned direction : {0u, 1u}) {
             h.actions.clear();
-            accepted(h.session.receive(h.device(w::makeInitiateFlowBody(direction, 0.5f),
-                                                w::DevicePacketProfile::InitiateReverse), h.now));
+            accepted(h.session.receive(
+                h.device(w::makeInitiateFlowBody(direction, 0.5f), w::DevicePacketProfile::InitiateReverse), h.now));
             require(!h.session.snapshot().localSwitchPending, "peer return retained a pending departure");
             require(h.count<s::PeerFlowMove>() == 1 && h.count<s::PeerSwitchSignal>() == 1 &&
                         h.count<s::CancelDeviceSwitches>() == 1 && h.count<s::SendFrame>() == 1,
                     "peer return lost move notification, cancellation or ACK");
             require(h.count<s::SwitchDevice>() == 1, "peer return lost local HID switching");
             const auto returned = std::get<s::SwitchDevice>(h.actions.back());
-            require(!returned.toPeer && returned.source == s::SwitchDevice::Source::PeerInitiate &&
-                        returned.channel == 1,
-                    "peer return changed local HID destination or source");
+            require(
+                !returned.toPeer && returned.source == s::SwitchDevice::Source::PeerInitiate && returned.channel == 1,
+                "peer return changed local HID destination or source");
             const auto cancel = std::find_if(h.actions.begin(), h.actions.end(), [](const auto& action) {
                 return std::holds_alternative<s::CancelDeviceSwitches>(action);
             });
@@ -927,8 +1008,9 @@ void peerReturnPreservesLocalSwitching() {
             require(ack.kind == s::SendFrame::Kind::SetCurrentHost, "return sent the wrong ACK kind");
             w::Frame frame;
             Bytes plaintext;
-            require(w::parseMarconiFrame(ack.bytes, &frame) &&
-                        w::decryptAesGcm(frame, h.session.sessionKey(), &plaintext), "cannot decode return ACK");
+            require(
+                w::parseMarconiFrame(ack.bytes, &frame) && w::decryptAesGcm(frame, h.session.sessionKey(), &plaintext),
+                "cannot decode return ACK");
             const auto outer = w::parsePlaintextFarsPacket(plaintext);
             const auto inner = h.codec.devicePacket(outer.payload(), h.config.bootstrapId, h.config.bootstrapKey);
             require(inner && inner.value().klass == "SetCurrentHostPacket" && inner.value().payload == Bytes(4, '\0'),
@@ -946,7 +1028,8 @@ void peerReturnPreservesLocalSwitching() {
 }
 
 void timersAndModes() {
-    for (auto mode : {s::SessionMode::SavedReconnect, s::SessionMode::FreshPairing, s::SessionMode::PostRemovePairing}) {
+    for (auto mode :
+         {s::SessionMode::SavedReconnect, s::SessionMode::FreshPairing, s::SessionMode::PostRemovePairing}) {
         Harness h(mode);
         h.boot();
         h.connect();
@@ -958,7 +1041,8 @@ void timersAndModes() {
         accepted(h.session.requestSwitch({}, h.now));
         require(!h.session.snapshot().localSwitchPending, "switch sent before owner");
         h.owner();
-        require(h.session.snapshot().localSwitchPending && h.session.snapshot().readiness.ready(), "owner did not flush switch");
+        require(h.session.snapshot().localSwitchPending && h.session.snapshot().readiness.ready(),
+                "owner did not flush switch");
         const auto sent = h.count<s::SendFrame>();
         h.now.monotonic += 75ms;
         accepted(h.session.tick(h.now, s::TickMode::TransportBusy));
@@ -1072,7 +1156,8 @@ void selectiveRemovalPreservesNativeTable() {
         for (std::size_t i = 0; i < table.rows.size(); ++i)
             require(table.rows[i].channel == expected.rows[i].channel &&
                         table.rows[i].keyboardChannel == expected.rows[i].keyboardChannel &&
-                        table.rows[i].enabled == expected.rows[i].enabled, "selective removal rewrote non-host row fields");
+                        table.rows[i].enabled == expected.rows[i].enabled,
+                    "selective removal rewrote non-host row fields");
     };
     for (const unsigned target : {1u, 2u}) {
         const auto bodies = codec.hostRemovalBodies(base, "linux", 0, base.rows[target].hostName, target).value();
@@ -1082,8 +1167,8 @@ void selectiveRemovalPreservesNativeTable() {
         assertFields(local, base);
         require(wire.rows[target].hostName == "--remove-from-flow" && local.rows[target].hostName.empty() &&
                     wire.rows[3 - target].hostName == base.rows[3 - target].hostName &&
-                    local.rows[3 - target].hostName == wire.rows[3 - target].hostName &&
-                    wire.counter == 101 && local.counter == 101 && wire.rows[0].hostName == "linux",
+                    local.rows[3 - target].hostName == wire.rows[3 - target].hostName && wire.counter == 101 &&
+                    local.counter == 101 && wire.rows[0].hostName == "linux",
                 "outgoing native removal corrupted target, survivor or revision");
     }
     auto invalid = base;
@@ -1108,10 +1193,9 @@ void selectiveRemovalPreservesNativeTable() {
             incoming.counter = stale ? 99 : 101;
             incoming.rows[own ? 0 : 2].hostName = "--remove-from-flow";
             if (stale)
-                incoming.rows[1].keyboardChannel = 2; // Must retain current zero mapping.
+                incoming.rows[1].keyboardChannel = 2;  // Must retain current zero mapping.
             accepted(h.session.receive(h.device(codec.settingsTableBody(incoming).value()), h.now));
-            require(!h.count<s::SendFrame>() && !h.count<s::ForgetPeer>() &&
-                        h.session.snapshot().removed == own,
+            require(!h.count<s::SendFrame>() && !h.count<s::ForgetPeer>() && h.session.snapshot().removed == own,
                     "received marker replied or closed the wrong connection");
             require(h.count<s::SettingsRemovalApplied>() == (own || !stale ? 1 : 0),
                     "stale/own marker produced the wrong removal event");
@@ -1147,8 +1231,8 @@ void savedReconnectWaitsForFirstPeerHeartbeat() {
         require(h.count<s::SendFrame>() == sent && !h.session.snapshot().readiness.ready(),
                 "saved reconnect injected a heartbeat or assumed readiness");
         if (heartbeatArrives) {
-            accepted(h.session.receive(w::makeHeartbeatFrame(100, 123, h.session.sessionKeyId(),
-                                                              h.session.sessionKey()), h.now));
+            accepted(h.session.receive(
+                w::makeHeartbeatFrame(100, 123, h.session.sessionKeyId(), h.session.sessionKey()), h.now));
             require(h.session.snapshot().readiness.ready() && h.count<s::SendFrame>() == sent + 1,
                     "first heartbeat after old deadline did not produce an echo and readiness");
         } else {

@@ -15,8 +15,8 @@ namespace logi::flow::cli {
 
 // Host-side recovery bound, not a new wire heartbeat or protocol message.
 inline constexpr std::int64_t kFreshPairingSettingsWaitMs = 60000;
-[[nodiscard]] bool freshPairingSettingsWaitExpired(session::SessionMode mode,
-    const session::SessionSnapshot& state, std::int64_t elapsedMs);
+[[nodiscard]] bool freshPairingSettingsWaitExpired(session::SessionMode mode, const session::SessionSnapshot& state,
+                                                   std::int64_t elapsedMs);
 
 // Daemon policy after an outbound attempt that began in a pairing window.
 // Borrows daemon state; does not own a connection, send frames or perform HID I/O.

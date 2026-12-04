@@ -20,8 +20,8 @@ enum class SetupDeviceRole {
 [[nodiscard]] std::optional<std::size_t> configuredSetupDeviceIndex(
     const std::vector<HidRawDeviceInfo>& devices, const std::vector<std::size_t>& roleIndices,
     const std::optional<ConfiguredFlowDevice>& configured);
-[[nodiscard]] std::optional<std::size_t> setupDeviceIndex(
-    int roleIndex, const std::vector<HidRawDeviceInfo>& devices, const std::vector<std::size_t>& roleIndices,
-    SetupDeviceRole expectedRole);
+[[nodiscard]] std::optional<std::size_t> setupDeviceIndex(int roleIndex, const std::vector<HidRawDeviceInfo>& devices,
+                                                          const std::vector<std::size_t>& roleIndices,
+                                                          SetupDeviceRole expectedRole);
 
 }  // namespace logi::flow::cli

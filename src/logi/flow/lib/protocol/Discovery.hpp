@@ -6,7 +6,11 @@
 
 namespace logi::flow::lib {
 
-enum class DiscoveryKind { Initiate, Beacon, Ping };
+enum class DiscoveryKind {
+    Initiate,
+    Beacon,
+    Ping
+};
 
 inline constexpr int kDiscoveryPad = 95;
 inline constexpr int kBeaconPad = 79;
@@ -29,19 +33,23 @@ struct DiscoveryObservation {
 
 [[nodiscard]] std::optional<std::uint32_t> extractDiscoveryFlowChannel(const Bytes& payload);
 [[nodiscard]] std::optional<DiscoveryObservation> parseDiscoveryDatagram(const Bytes& datagram,
-    const Bytes& bootstrapKeyId, const Bytes& bootstrapKey);
+                                                                         const Bytes& bootstrapKeyId,
+                                                                         const Bytes& bootstrapKey);
 [[nodiscard]] Bytes buildDiscoveryBody(std::uint32_t channel, std::uint8_t presenceFlag = 0);
 [[nodiscard]] Bytes buildDiscoveryPlaintext(std::uint32_t channel, std::string* error = nullptr,
-    std::uint8_t presenceFlag = 0, int randomLength = kDiscoveryPad);
+                                            std::uint8_t presenceFlag = 0, int randomLength = kDiscoveryPad);
 [[nodiscard]] Bytes makeDiscoveryFrame(std::uint32_t channel, const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
-    std::string* error = nullptr, std::uint8_t presenceFlag = 0, int randomLength = kDiscoveryPad);
+                                       std::string* error = nullptr, std::uint8_t presenceFlag = 0,
+                                       int randomLength = kDiscoveryPad);
 [[nodiscard]] Bytes buildBeaconBody(const std::string& hostName, std::uint32_t channel, std::uint8_t presenceFlag = 0,
-    const Bytes& tail = hexToBytes("e9de"));
+                                    const Bytes& tail = hexToBytes("e9de"));
 [[nodiscard]] Bytes buildPingBody(const std::string& hostName, std::uint32_t channel, std::uint8_t presenceFlag = 0);
 [[nodiscard]] Bytes makeBeaconFrame(const std::string& hostName, std::uint32_t channel, const Bytes& bootstrapKeyId,
-    const Bytes& bootstrapKey, std::string* error = nullptr, std::uint8_t presenceFlag = 0,
-    int randomLength = kBeaconPad, const Bytes& tail = hexToBytes("e9de"));
+                                    const Bytes& bootstrapKey, std::string* error = nullptr,
+                                    std::uint8_t presenceFlag = 0, int randomLength = kBeaconPad,
+                                    const Bytes& tail = hexToBytes("e9de"));
 [[nodiscard]] Bytes makePingFrame(const std::string& hostName, std::uint32_t channel, const Bytes& bootstrapKeyId,
-    const Bytes& bootstrapKey, std::string* error = nullptr, std::uint8_t presenceFlag = 0, int randomLength = kPingPad);
+                                  const Bytes& bootstrapKey, std::string* error = nullptr,
+                                  std::uint8_t presenceFlag = 0, int randomLength = kPingPad);
 
 }  // namespace logi::flow::lib

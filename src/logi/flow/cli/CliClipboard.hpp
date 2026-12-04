@@ -36,8 +36,8 @@ Bytes sendClipboardFileControlFrames(int sock, const Bytes& sessionKeyId, const 
 [[nodiscard]] std::optional<std::string> preferredClipboardFormat(const std::vector<std::string>& formats);
 [[nodiscard]] Bytes sendClipboardGetFormatDataFrame(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
                                                     const std::string& localHostName, const std::string& clipboardId,
-                                                     const std::string& formatName, std::string* message,
-                                                     std::string* requestIdOut = nullptr);
+                                                    const std::string& formatName, std::string* message,
+                                                    std::string* requestIdOut = nullptr);
 [[nodiscard]] Bytes sendClipboardFormatDataReply(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
                                                  const std::string& localHostName, ClipboardSyncState& clipboardState,
                                                  const std::string& clipboardId, const std::string& requestId,
@@ -46,7 +46,7 @@ Bytes sendClipboardFileControlFrames(int sock, const Bytes& sessionKeyId, const 
 /// Send a GetFileDescriptorsPacket to request file metadata from the peer.
 Bytes sendGetFileDescriptorsFrame(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
                                   const std::string& localHostName, const std::string& clipboardId,
-                                   std::string* message, std::string* requestIdOut = nullptr);
+                                  std::string* message, std::string* requestIdOut = nullptr);
 
 /// Send a GetFileDataPacket to request file content from the peer.
 Bytes sendGetFileDataFrame(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
@@ -62,7 +62,7 @@ Bytes sendFileDescriptorsReply(int sock, const Bytes& sessionKeyId, const Bytes&
 /// Reply to a GetFileDataPacket with local file data.
 Bytes sendFileDataReply(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey, const std::string& localHostName,
                         const std::string& clipboardId, const std::string& requestId, const std::string& filePath,
-                         const logi::flow::lib::FileDescriptor& descriptor, std::string* message,
-                         std::uint64_t offset = 0, std::optional<std::uint32_t> requestedCount = std::nullopt);
+                        const logi::flow::lib::FileDescriptor& descriptor, std::string* message,
+                        std::uint64_t offset = 0, std::optional<std::uint32_t> requestedCount = std::nullopt);
 
 }  // namespace logi::flow::cli

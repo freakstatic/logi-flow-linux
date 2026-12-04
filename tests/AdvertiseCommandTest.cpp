@@ -23,26 +23,41 @@ void require(bool condition, const char* message) {
 }
 
 bool samePeer(const cli::PersistedPeerState& a, const cli::PersistedPeerState& b) {
-    return std::tie(a.valid, a.confirmed, a.peerAddress, a.peerHostName, a.localHostName, a.localChannel,
-                    a.peerChannel, a.settingsCounter, a.enabled) ==
-           std::tie(b.valid, b.confirmed, b.peerAddress, b.peerHostName, b.localHostName, b.localChannel,
-                    b.peerChannel, b.settingsCounter, b.enabled);
+    return std::tie(a.valid, a.confirmed, a.peerAddress, a.peerHostName, a.localHostName, a.localChannel, a.peerChannel,
+                    a.settingsCounter, a.enabled) == std::tie(b.valid, b.confirmed, b.peerAddress, b.peerHostName,
+                                                              b.localHostName, b.localChannel, b.peerChannel,
+                                                              b.settingsCounter, b.enabled);
 }
 
 void parserCases() {
-    struct Case { cli::Args tokens; int duration; const char* error; };
+    struct Case {
+        cli::Args tokens;
+        int duration;
+        const char* error;
+    };
     const std::vector<Case> cases{
-        {{"advertise"}, 30000, ""}, {{"advertise", "seconds=1.2349"}, 1234, ""},
-        {{"advertise", "seconds", "0.001"}, 1, ""}, {{"advertise", "ms=600000"}, 600000, ""},
-        {{"advertise", "seconds=600"}, 600000, ""}, {{"advertise", "seconds=+2"}, 2000, ""},
-        {{"advertise", "seconds=0x1p1"}, 2000, ""}, {{"advertise", "ms=", "seconds=2"}, 2000, ""},
-        {{"advertise", "ms=10", "seconds=nan"}, 10, ""}, {{"advertise", "ms=5", "ms=10"}, 5, ""},
-        {{"advertise", "peer=::", "ignored"}, 30000, ""}, {{"advertise", "peer=0.0.0.0"}, 30000, ""},
-        {{"advertise", "seconds=nan"}, 0, "duration"}, {{"advertise", "seconds=inf"}, 0, "duration"},
-        {{"advertise", "seconds=1e308"}, 0, "duration"}, {{"advertise", "seconds=600.001"}, 0, "duration"},
-        {{"advertise", "seconds=0.0001"}, 0, "duration"}, {{"advertise", "seconds=-1"}, 0, "duration"},
-        {{"advertise", "ms=0"}, 0, "duration"}, {{"advertise", "ms=600001"}, 0, "duration"},
-        {{"advertise", "ms=2147483648"}, 0, "duration"}, {{"advertise", "ms=+1"}, 0, "duration"},
+        {{"advertise"}, 30000, ""},
+        {{"advertise", "seconds=1.2349"}, 1234, ""},
+        {{"advertise", "seconds", "0.001"}, 1, ""},
+        {{"advertise", "ms=600000"}, 600000, ""},
+        {{"advertise", "seconds=600"}, 600000, ""},
+        {{"advertise", "seconds=+2"}, 2000, ""},
+        {{"advertise", "seconds=0x1p1"}, 2000, ""},
+        {{"advertise", "ms=", "seconds=2"}, 2000, ""},
+        {{"advertise", "ms=10", "seconds=nan"}, 10, ""},
+        {{"advertise", "ms=5", "ms=10"}, 5, ""},
+        {{"advertise", "peer=::", "ignored"}, 30000, ""},
+        {{"advertise", "peer=0.0.0.0"}, 30000, ""},
+        {{"advertise", "seconds=nan"}, 0, "duration"},
+        {{"advertise", "seconds=inf"}, 0, "duration"},
+        {{"advertise", "seconds=1e308"}, 0, "duration"},
+        {{"advertise", "seconds=600.001"}, 0, "duration"},
+        {{"advertise", "seconds=0.0001"}, 0, "duration"},
+        {{"advertise", "seconds=-1"}, 0, "duration"},
+        {{"advertise", "ms=0"}, 0, "duration"},
+        {{"advertise", "ms=600001"}, 0, "duration"},
+        {{"advertise", "ms=2147483648"}, 0, "duration"},
+        {{"advertise", "ms=+1"}, 0, "duration"},
         {{"advertise", "ms=bad", "seconds=2"}, 0, "duration"},
         {{"advertise", "peer=hostname"}, 0, "peer address"},
         {{"advertise", "peer=hostname", "ms=bad"}, 0, "peer address"},
@@ -51,13 +66,16 @@ void parserCases() {
         cli::Bytes error = "stale error";
         const auto parsed = cli::parseAdvertiseRequest(c.tokens, &error);
         const std::string expected = std::string(c.error).empty() ? ""
-            : std::string(c.error) == "duration" ? "error invalid advertise duration; use seconds/ms up to 600s\n"
-                                               : "error invalid advertise peer address\n";
-        require(error == expected && parsed.has_value() == expected.empty(), "advertise parse outcome/diagnostic changed");
+                                     : std::string(c.error) == "duration"
+                                         ? "error invalid advertise duration; use seconds/ms up to 600s\n"
+                                         : "error invalid advertise peer address\n";
+        require(error == expected && parsed.has_value() == expected.empty(),
+                "advertise parse outcome/diagnostic changed");
         if (parsed)
             require(parsed->durationMs == c.duration && parsed->mode == cli::AdvertiseMode::Start,
                     "duration grammar, conversion, precedence or defaults changed");
-        require(cli::parseAdvertiseRequest(c.tokens, nullptr).has_value() == expected.empty(), "null error output changed parsing");
+        require(cli::parseAdvertiseRequest(c.tokens, nullptr).has_value() == expected.empty(),
+                "null error output changed parsing");
     }
     for (const auto* alias : {"after-remove", "post-remove"}) {
         const auto request = cli::parseAdvertiseRequest({"advertise", "pair", alias, "peer", "192.0.2.2"}, nullptr);
@@ -85,26 +103,38 @@ struct Fixture {
     std::function<void()> onRemove, onSend;
     cli::AdvertiseCommandPolicy policy;
 
-    Fixture() : policy{
-        .peerState = peer, .adState = ad, .connection = connection, .daemonStart = start,
-        .localChannel = channel, .removeGuardFile = guard, .stateFile = primary, .lastPeerFile = mirror,
-        .peerAddress = startupPeer, .broadcastAddress = broadcast, .noReconnect = noReconnect, .out = output,
-        .removeStateFile = [&](const std::string& path) {
-            require(!ad.pairOutboundAttempted && ad.pingedBeaconSources.empty() &&
-                        ad.pairAfterRemoveDiscoveryOnlyUntilMs == 0,
-                    "file removal ran before common advertising/guard updates");
-            events.push_back("remove:" + path);
-            removedPeers.push_back(peer);
-            if (onRemove)
-                onRemove();
-            return path == primary ? primaryOk : mirrorOk;
-        },
-        .sendPresence = [&](const std::string& address) {
-            events.push_back("send:" + address);
-            if (onSend)
-                onSend();
-        },
-    } {
+    Fixture()
+        : policy{
+              .peerState = peer,
+              .adState = ad,
+              .connection = connection,
+              .daemonStart = start,
+              .localChannel = channel,
+              .removeGuardFile = guard,
+              .stateFile = primary,
+              .lastPeerFile = mirror,
+              .peerAddress = startupPeer,
+              .broadcastAddress = broadcast,
+              .noReconnect = noReconnect,
+              .out = output,
+              .removeStateFile =
+                  [&](const std::string& path) {
+                      require(!ad.pairOutboundAttempted && ad.pingedBeaconSources.empty() &&
+                                  ad.pairAfterRemoveDiscoveryOnlyUntilMs == 0,
+                              "file removal ran before common advertising/guard updates");
+                      events.push_back("remove:" + path);
+                      removedPeers.push_back(peer);
+                      if (onRemove)
+                          onRemove();
+                      return path == primary ? primaryOk : mirrorOk;
+                  },
+              .sendPresence =
+                  [&](const std::string& address) {
+                      events.push_back("send:" + address);
+                      if (onSend)
+                          onSend();
+                  },
+          } {
         peer.valid = true;
         peer.confirmed = false;
         peer.enabled = false;
@@ -170,21 +200,27 @@ void startMatrix() {
             if (forced) {
                 expectedEvents = {"remove:" + f.primary, "remove:" + f.mirror};
                 require(f.removedPeers.size() == 2 && samePeer(f.removedPeers[0], beforePeer) &&
-                            samePeer(f.removedPeers[1], beforePeer), "forced pairing did not delete both snapshots before reset");
+                            samePeer(f.removedPeers[1], beforePeer),
+                        "forced pairing did not delete both snapshots before reset");
                 cli::PersistedPeerState reset;
                 reset.localHostName = beforePeer.localHostName;
                 reset.localChannel = static_cast<std::uint32_t>(f.channel);
-                require(samePeer(f.peer, reset), "forced pairing changed the local reset identity or retained remote metadata");
+                require(samePeer(f.peer, reset),
+                        "forced pairing changed the local reset identity or retained remote metadata");
                 if (beforePeer.valid)
                     expectedLog = std::string(request.forcePair ? "forcing" : "starting") +
-                        " pairing advertise; clearing saved peer windows-fixture@" + beforePeer.peerAddress + "\n";
+                                  " pairing advertise; clearing saved peer windows-fixture@" + beforePeer.peerAddress +
+                                  "\n";
                 if (request.postRemove && pairingTarget.empty())
-                    expectedLog += "pairing advertise is using post-remove handshake mode from control flag\n"
-                                   "pairing advertise after remove will briefly prefer InitiateDiscovery before beacon fallback\n";
+                    expectedLog +=
+                        "pairing advertise is using post-remove handshake mode from control flag\n"
+                        "pairing advertise after remove will briefly prefer InitiateDiscovery before beacon fallback\n";
             } else {
-                require(samePeer(f.peer, beforePeer) && f.removedPeers.empty(), "ordinary advertise removed or reset peer metadata");
+                require(samePeer(f.peer, beforePeer) && f.removedPeers.empty(),
+                        "ordinary advertise removed or reset peer metadata");
             }
-            const bool queueSaved = saved && !beforePeer.peerAddress.empty() && beforeConnection.pendingOutboundPeer.empty();
+            const bool queueSaved =
+                saved && !beforePeer.peerAddress.empty() && beforeConnection.pendingOutboundPeer.empty();
             if (queueSaved)
                 expectedLog += "queued saved-peer reconnect to " + beforePeer.peerAddress + " after advertise\n";
             if (!f.startupPeer.empty())
@@ -192,14 +228,18 @@ void startMatrix() {
             if (!saved && !request.peerAddress.empty())
                 expectedEvents.push_back("send:" + request.peerAddress);
             expectedEvents.push_back("send:" + f.broadcast);
-            require(f.events == expectedEvents && f.output.str() == expectedLog, "advertise effect order or diagnostics changed");
+            require(f.events == expectedEvents && f.output.str() == expectedLog,
+                    "advertise effect order or diagnostics changed");
             require(f.connection.reconnectEnabled == (saved && beforeConnection.reconnectEnabled) &&
-                        f.connection.savedPeerPresenceEnabled == saved && f.connection.savedPeerReconnectEnabled == saved,
+                        f.connection.savedPeerPresenceEnabled == saved &&
+                        f.connection.savedPeerReconnectEnabled == saved,
                     "advertise merged or incorrectly restored reconnect gates");
-            const auto target = saved ? (queueSaved ? beforePeer.peerAddress : beforeConnection.pendingOutboundPeer) : pairingTarget;
+            const auto target =
+                saved ? (queueSaved ? beforePeer.peerAddress : beforeConnection.pendingOutboundPeer) : pairingTarget;
             require(f.connection.pendingOutboundPeer == target &&
                         f.connection.advertisePeerAddress == (saved ? "" : request.peerAddress) &&
-                        f.connection.queuedSavedPeerOutbound == (saved && (queueSaved || beforeConnection.queuedSavedPeerOutbound)),
+                        f.connection.queuedSavedPeerOutbound ==
+                            (saved && (queueSaved || beforeConnection.queuedSavedPeerOutbound)),
                     "advertise overwrote pending saved work or retained stale pairing work");
             require(f.ad.untilMs >= began + request.durationMs && f.ad.untilMs <= ended + request.durationMs &&
                         !f.ad.pairOutboundAttempted && f.ad.pingedBeaconSources.empty() &&
@@ -211,12 +251,15 @@ void startMatrix() {
                             f.ad.pairAdvertiseDiscoveryOnlyUntilMs <= std::min(f.ad.untilMs, ended + 3000),
                         "post-remove discovery preference deadline changed");
             else
-                require(f.ad.pairAdvertiseDiscoveryOnlyUntilMs == 0, "ordinary advertise retained post-remove preference");
+                require(f.ad.pairAdvertiseDiscoveryOnlyUntilMs == 0,
+                        "ordinary advertise retained post-remove preference");
             const auto peerSuffix = request.peerAddress.empty() ? "\n" : " peer=" + request.peerAddress + "\n";
-            const auto expectedReply = forced
-                ? "ok advertising=1 pairing=1 forcePair=" + std::string(request.forcePair ? "1" : "0") +
-                    " postRemove=" + std::string(request.postRemove ? "1" : "0") + " advertiseRemainingMs=#" + peerSuffix
-                : saved ? "ok advertising=1 pairing=0 presence=1 reconnect=1 advertiseRemainingMs=# peer=" + beforePeer.peerAddress + "\n"
+            const auto expectedReply =
+                forced ? "ok advertising=1 pairing=1 forcePair=" + std::string(request.forcePair ? "1" : "0") +
+                             " postRemove=" + std::string(request.postRemove ? "1" : "0") + " advertiseRemainingMs=#" +
+                             peerSuffix
+                : saved ? "ok advertising=1 pairing=0 presence=1 reconnect=1 advertiseRemainingMs=# peer=" +
+                              beforePeer.peerAddress + "\n"
                         : "ok advertising=1 pairing=1 postRemove=0 advertiseRemainingMs=#" + peerSuffix;
             require(reply == expectedReply, "advertise success reply shape changed");
         }
@@ -251,7 +294,8 @@ void stopAndEffectFailures() {
         const auto reply = f.policy.apply({.forcePair = true});
         require(reply.starts_with("ok ") && !f.peer.valid && f.events.size() == 4,
                 "file deletion failure prevented pairing reset or presence effects");
-        const auto expected = std::string("forcing pairing advertise; clearing saved peer windows-fixture@192.0.2.2\n") +
+        const auto expected =
+            std::string("forcing pairing advertise; clearing saved peer windows-fixture@192.0.2.2\n") +
             (f.primaryOk ? "" : "warning: failed to remove peer state /synthetic/peers\n") +
             (f.mirrorOk ? "" : "warning: failed to remove last-peer state /synthetic/peers.last\n");
         require(f.output.str() == expected, "independent primary/mirror failure diagnostics changed");
@@ -264,9 +308,9 @@ void stopAndEffectFailures() {
     Fixture duplicate;
     duplicate.onSend = [&] { duplicate.ad.untilMs = 0; };
     const auto duplicateReply = duplicate.policy.apply({.peerAddress = duplicate.startupPeer, .forcePair = true});
-    require(duplicateReply.find("advertiseRemainingMs=0") != std::string::npos && duplicate.events ==
-                std::vector<std::string>{"remove:/synthetic/peers", "remove:/synthetic/peers.last",
-                    "send:192.0.2.3", "send:192.0.2.3", "send:192.0.2.255"},
+    require(duplicateReply.find("advertiseRemainingMs=0") != std::string::npos &&
+                duplicate.events == std::vector<std::string>{"remove:/synthetic/peers", "remove:/synthetic/peers.last",
+                                                             "send:192.0.2.3", "send:192.0.2.3", "send:192.0.2.255"},
             "presence was deduplicated, reordered or rechecked between sends");
 }
 
@@ -278,10 +322,13 @@ void guardFileLifecycle() {
     close(fd);
     struct GuardCleanup {
         std::string path;
-        ~GuardCleanup() { std::error_code ignored; fs::remove(path, ignored); }
+        ~GuardCleanup() {
+            std::error_code ignored;
+            fs::remove(path, ignored);
+        }
     } cleanup{pattern};
     Fixture f;
-    f.startupPeer.clear(); // Exercise the discovery-only, untargeted removal path.
+    f.startupPeer.clear();  // Exercise the discovery-only, untargeted removal path.
     f.guard = pattern;
     f.ad.pairAfterRemoveDiscoveryOnlyUntilMs = cli::AdvertisingState::kForever;
     f.ad.loggedPairAfterRemoveWait = true;

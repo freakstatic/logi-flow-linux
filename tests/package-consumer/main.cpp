@@ -1,7 +1,8 @@
+#include "logi/flow/lib/ClipboardInflate.hpp"
 #include "logi/flow/lib/FlowProtocol.hpp"
 #include "logi/flow/lib/GlobalDataReassembler.hpp"
 #include "logi/flow/lib/PlaintextPacket.hpp"
-#include "logi/flow/lib/ClipboardInflate.hpp"
+
 #include <openssl/evp.h>
 
 #include <atomic>
@@ -33,7 +34,7 @@ bool roundTrip(char identity) {
         return false;
     const auto assembled = reassembler.accept(global.value().payload);
     return observation && observation->keyId == keyId && observation->flowChannel == 2 &&
-            observation->packetClass == "InitiateDiscoveryPacket" &&
+           observation->packetClass == "InitiateDiscoveryPacket" &&
            flow::inflateClipboardPayload(compressed) == "clipboard" && assembled && assembled.value() &&
            assembled.value()->inner.klass == "SetOwnerPacket";
 }

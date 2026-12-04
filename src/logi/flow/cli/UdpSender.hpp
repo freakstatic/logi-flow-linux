@@ -1,8 +1,8 @@
 
 #pragma once
 
-#include "logi/flow/cli/CliTypes.hpp"
 #include "logi/flow/cli/CliServeConfig.hpp"  // kFlowDiscoveryPort, kFlowPeerDiscoveryPort
+#include "logi/flow/cli/CliTypes.hpp"
 #include "logi/flow/lib/FlowProtocol.hpp"
 
 #include <cstdint>
@@ -36,10 +36,10 @@ struct UdpSender {
                          std::uint8_t presenceFlag = 0, int randomLength = logi::flow::lib::kDiscoveryPad);
 
     // Send a Beacon-shaped packet.
-    void sendBeaconTo(const std::string& address, std::uint16_t port = cli::kFlowDiscoveryPort,
-                      std::uint8_t presenceFlag = 0, int randomLength = logi::flow::lib::kBeaconPad,
-                      const Bytes& tail =
-                          logi::flow::lib::hexToBytes(std::string(logi::flow::lib::kBeaconTailBroadcast)));
+    void sendBeaconTo(
+        const std::string& address, std::uint16_t port = cli::kFlowDiscoveryPort, std::uint8_t presenceFlag = 0,
+        int randomLength = logi::flow::lib::kBeaconPad,
+        const Bytes& tail = logi::flow::lib::hexToBytes(std::string(logi::flow::lib::kBeaconTailBroadcast)));
 
     // Send a Ping-shaped packet.
     void sendPingTo(const std::string& address, std::uint16_t port = cli::kFlowDiscoveryPort,

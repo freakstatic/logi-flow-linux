@@ -7,16 +7,16 @@ namespace logi::flow::ui {
 class ClipboardStartupPolicy {
 public:
     bool takeRequest(bool eligible, bool pointerApprovalPending) {
-        if (m_attempted || !eligible || pointerApprovalPending)
+        if (_attempted || !eligible || pointerApprovalPending)
             return false;
-        m_attempted = true; // Set before starting an asynchronous request.
+        _attempted = true;  // Set before starting an asynchronous request.
         return true;
     }
-    void manualAction() { m_attempted = true; }
-    bool attempted() const { return m_attempted; }
+    void manualAction() { _attempted = true; }
+    bool attempted() const { return _attempted; }
 
 private:
-    bool m_attempted = false;
+    bool _attempted = false;
 };
 
-} // namespace logi::flow::ui
+}  // namespace logi::flow::ui

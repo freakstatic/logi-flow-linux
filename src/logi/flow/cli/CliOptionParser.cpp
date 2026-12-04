@@ -18,8 +18,7 @@ std::optional<std::string> ParsedCliOptions::value(std::string_view name) const 
     return it->second;
 }
 
-std::optional<ParsedCliOptions> parseCliOptions(const Args& args,
-                                                const std::vector<CliOptionDefinition>& definitions,
+std::optional<ParsedCliOptions> parseCliOptions(const Args& args, const std::vector<CliOptionDefinition>& definitions,
                                                 bool allowPositionals, std::string_view commandName,
                                                 std::string* error) {
     const auto fail = [error](std::string message) -> std::optional<ParsedCliOptions> {
@@ -40,9 +39,7 @@ std::optional<ParsedCliOptions> parseCliOptions(const Args& args,
 
         const auto equals = token.find('=');
         const std::string name = token.substr(0, equals);
-        const auto definition = std::ranges::find_if(definitions, [&](const auto& item) {
-            return item.name == name;
-        });
+        const auto definition = std::ranges::find_if(definitions, [&](const auto& item) { return item.name == name; });
         if (definition == definitions.end())
             return fail("unexpected " + std::string(commandName) + " argument: " + token);
 

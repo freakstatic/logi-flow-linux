@@ -39,9 +39,16 @@ enum class PeerSettingsOutcome {
 
 // Progress says whether the protocol connection remains usable, not whether
 // pairing/Settings/ownership are ready. Inspect SessionReadiness separately.
-enum class SessionProgress { Connected, Closed };
+enum class SessionProgress {
+    Connected,
+    Closed
+};
 // FramesAccepted is local sink acceptance, never proof of delivery or a switch.
-enum class SwitchSubmission { Deferred, FramesAccepted, TransportRejected };
+enum class SwitchSubmission {
+    Deferred,
+    FramesAccepted,
+    TransportRejected
+};
 
 struct SessionConfig {
     SessionMode mode = SessionMode::Inbound;
@@ -159,8 +166,8 @@ struct SessionEvent {
 };
 using SessionAction = std::variant<SendFrame, PersistPeer, ForgetPeer, Diagnostic, DeviceConnected, KeyboardMapping,
                                    KeyboardIdentityLearned, PeerFlowMove, SwitchAcknowledged, SwitchDevice,
-                                    CancelDeviceSwitches, PeerSwitchSignal, ClipboardPacket, SessionEvent,
-                                     LocalSettingsUpdated, SettingsRemovalApplied, CheckSettingsTopology>;
+                                   CancelDeviceSwitches, PeerSwitchSignal, ClipboardPacket, SessionEvent,
+                                   LocalSettingsUpdated, SettingsRemovalApplied, CheckSettingsTopology>;
 
 // A sink is an application adapter, not a transport owned by this library.
 // SendFrame returns local FIFO acceptance, NOT remote acknowledgement.
@@ -250,6 +257,8 @@ public:
     // Host-coordinated full-table broadcast. Enqueues using this connection's
     // keys but does not replace device history or initiate peer teardown.
     [[nodiscard]] core::Result<bool> sendSettingsSnapshot(const Bytes& body);
+    [[nodiscard]] std::optional<bool> horizontalPeerOnRight() const;
+    [[nodiscard]] core::Result<bool> setHorizontalPeerOnRight(bool right);
     void holdSettingsEdits(bool hold);
     [[nodiscard]] core::Result<bool> removePeer();
     [[nodiscard]] core::Result<bool> sendClipboard(const Bytes& innerBody);
@@ -273,7 +282,7 @@ public:
 
 private:
     struct Impl;
-    std::unique_ptr<Impl> impl_;
+    std::unique_ptr<Impl> _impl;
 };
 
 }  // namespace logi::flow::session

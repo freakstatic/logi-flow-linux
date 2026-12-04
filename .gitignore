@@ -21,6 +21,7 @@ dist/
 
 # Local caches and editor state
 .cache/
+.vscode/
 *.swp
 *.swo
 *~
@@ -29,7 +30,13 @@ dist/
 *.pcap
 *.pcapng
 *.log
+captures/
+decrypted/
 dump/
+dumps/
+
+# Local documentation
+docs/
 
 # Python caches
 __pycache__/

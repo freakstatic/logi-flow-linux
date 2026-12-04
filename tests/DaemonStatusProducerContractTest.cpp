@@ -65,7 +65,7 @@ void testDaemonStatusProducerContract() {
     };
     const auto produce = [&](bool connected, bool ready) {
         const auto response = dispatcher.handleServerControl({"status"}, connected, ready, peer.peerHostName, true,
-                                                              peer.peerChannel, 37, cli::Bytes(16, 'i'), {}, {});
+                                                             peer.peerChannel, 37, cli::Bytes(16, 'i'), {}, {});
         const auto parsed = ui::parseDaemonStatus(QString::fromStdString(std::get<cli::Bytes>(response)));
         if (!parsed)
             throw std::runtime_error("real daemon status response did not reach the UI model");
@@ -75,10 +75,10 @@ void testDaemonStatusProducerContract() {
     const auto topology = ui::peerTopology(status);
     if (!status.connected || !status.ready || !status.paired || status.flowEnabled || status.peerEnabled ||
         status.localChannel != 0 || status.peer.channel != 2 || status.sessionFrames != 37 ||
-        status.peer.hostName != "windows-fixture" || status.peer.address != "192.0.2.2" ||
-        !status.clipboard.pending || status.clipboard.id != "text-fixture" || status.clipboard.format != "text/plain" ||
-        !status.flow.move || status.flow.move->sequence != 7 || status.flow.move->direction != 1 ||
-        status.flow.move->position != 0.25 || !status.flow.acknowledgement || status.flow.acknowledgement->sequence != 8 ||
+        status.peer.hostName != "windows-fixture" || status.peer.address != "192.0.2.2" || !status.clipboard.pending ||
+        status.clipboard.id != "text-fixture" || status.clipboard.format != "text/plain" || !status.flow.move ||
+        status.flow.move->sequence != 7 || status.flow.move->direction != 1 || status.flow.move->position != 0.25 ||
+        !status.flow.acknowledgement || status.flow.acknowledgement->sequence != 8 ||
         status.flow.acknowledgement->target != 2 || !topology.primary || topology.primary->channel != 2) {
         throw std::runtime_error("daemon producer and typed UI status contract disagree");
     }

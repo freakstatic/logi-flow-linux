@@ -1,6 +1,5 @@
-#include "logi/flow/cli/HidSwitch.hpp"
-
 #include "logi/flow/cli/CliCommon.hpp"
+#include "logi/flow/cli/HidSwitch.hpp"
 
 namespace logi::flow::cli {
 

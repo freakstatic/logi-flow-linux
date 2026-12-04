@@ -1,6 +1,6 @@
 #pragma once
 
-#include "logi/flow/cli/ClipboardSession.hpp"
+#include "logi/flow/cli/CliClipboardAdapter.hpp"
 #include "logi/flow/cli/HIDHostSwitcher.hpp"
 #include "logi/flow/cli/PeerFlowState.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"

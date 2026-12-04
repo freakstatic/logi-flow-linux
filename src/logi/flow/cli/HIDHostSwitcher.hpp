@@ -11,10 +11,10 @@
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
-#include <future>
 #include <mutex>
 #include <optional>
 #include <ostream>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
@@ -46,12 +46,12 @@ struct HIDHostSwitcher {
                                                               bool switchToPeerSlot) const;
 
     void switchLocalHidFromSetCurrentHost(const std::string& innerPayload, const char* prefix, bool switchToPeerSlot,
-                                        HidSwitchPolicy policy = {});
+                                          HidSwitchPolicy policy = {});
 
     void switchLocalHidToFlowChannel(std::uint32_t remoteFlowChannel, const char* prefix, bool switchToPeerSlot,
-                                    HidSwitchPolicy policy = {});
-    void switchForPeer(const HidPeerTarget& target, std::uint32_t remoteFlowChannel, const char* prefix,
-                       bool toPeer, HidSwitchPolicy policy = {});
+                                     HidSwitchPolicy policy = {});
+    void switchForPeer(const HidPeerTarget& target, std::uint32_t remoteFlowChannel, const char* prefix, bool toPeer,
+                       HidSwitchPolicy policy = {});
     void cancelPeerSwitches(const std::string& peerId, std::uint64_t connection);
     void resetPeerDedupState(const std::string& peerId, std::uint64_t connection);
     void refreshDeviceSettings();
@@ -63,15 +63,11 @@ struct HIDHostSwitcher {
     void resetDedupState();
 
     // Nonblocking on the Flow loop. Poll only the configured mouse's ChangeHost
-    // currentHost on a worker, then publish native SetOwner after a positive
-    // local observation. Never infer a peer owner from a timeout or switch ACK.
-    // Legacy fd-based publication helper. Active runners use pollOwnership and
-    // let FlowSession publish native owner actions through the explicit writer.
-    bool serviceOwnership(FlowOwnership& ownership, bool canPublish, std::uint32_t localSlot,
-                          int socket, const std::string& localHost, const Bytes& keyId, const Bytes& key,
-                          bool* announced, std::ostream& err);
+    // currentHost on the persistent worker, then let FlowSession publish native
+    // SetOwner after a positive local observation.
     void pollOwnership(FlowOwnership& ownership, std::uint32_t localSlot, std::ostream& err);
-    int ownershipPollMs() const { return ownerProbe.valid() ? 50 : 1000; }
+    [[nodiscard]] int ownershipPollMs() const;
+    [[nodiscard]] std::shared_ptr<std::mutex> ioMutex() const noexcept { return _hid_io_mutex; }
 
     // Cancel pending jobs, stop/join the worker and finish the bounded probe.
     // Idempotent; also called by the destructor.
@@ -80,22 +76,22 @@ struct HIDHostSwitcher {
     ~HIDHostSwitcher();
 
 private:
-    const logi::flow::cli::PersistedPeerState& peerState;
-    const logi::flow::cli::DaemonSettings& daemonSettings;
-    std::ostream& out;
-    int perDeviceTimeoutMs;
-    int dedupeMs;
+    const logi::flow::cli::PersistedPeerState& _peer_state;
+    const logi::flow::cli::DaemonSettings& _daemon_settings;
+    std::ostream& _out;
+    int _per_device_timeout_ms;
+    int _dedupe_ms;
 
-    std::string cachedFlowDevicePath;
-    std::string cachedKeyboardDevicePath;
+    std::string _cached_flow_device_path;
+    std::string _cached_keyboard_device_path;
 
-    std::optional<std::uint32_t> lastHidSwitchTarget;
-    HidSwitchPolicy lastHidSwitchPolicy;
-    logi::flow::cli::Clock::time_point lastHidSwitchAt;
-    std::uint32_t peerKeyboardChannel = lib::unsetSettingsKeyboardChannel();
-    bool enabled = true;
-    bool allowFallback = true;
-    bool hadConfiguredMouse = false;
+    std::optional<std::uint32_t> _last_hid_switch_target;
+    HidSwitchPolicy _last_hid_switch_policy;
+    logi::flow::cli::Clock::time_point _last_hid_switch_at;
+    std::uint32_t _peer_keyboard_channel = lib::unsetSettingsKeyboardChannel();
+    bool _enabled = true;
+    bool _allow_fallback = true;
+    bool _had_configured_mouse = false;
     struct SwitchOrigin {
         std::string peerId;
         std::uint64_t connection = 0;
@@ -103,8 +99,8 @@ private:
     };
     // Only the latest physical dispatch can be a duplicate. Keeping one entry
     // also bounds state independently of reconnect count.
-    std::optional<SwitchOrigin> lastHidSwitchOrigin;
-    std::uint32_t lastKeyboardSwitchTarget = lib::unsetSettingsKeyboardChannel();
+    std::optional<SwitchOrigin> _last_hid_switch_origin;
+    std::uint32_t _last_keyboard_switch_target = lib::unsetSettingsKeyboardChannel();
     struct SwitchJob {
         std::uint64_t generation = 0;
         std::optional<SwitchOrigin> origin;
@@ -117,32 +113,42 @@ private:
         HidSwitchPolicy policy;
         bool allowFallback = false;
     };
-    std::mutex workMutex;
-    std::condition_variable workReady;
-    std::optional<SwitchJob> pendingJob;
-    std::optional<SwitchOrigin> currentGenerationOrigin;
-    std::vector<std::string> completedLogs;
-    std::atomic<std::uint64_t> switchGeneration{0};
-    bool stopping = false;
-    std::thread worker;
+    std::mutex _work_mutex;
+    std::condition_variable_any _work_ready;
+    std::optional<SwitchJob> _pending_job;
+    std::optional<SwitchOrigin> _current_generation_origin;
+    std::vector<std::string> _completed_logs;
+    std::atomic<std::uint64_t> _switch_generation{0};
+    struct OwnerProbeRequest {
+        std::string path;
+        DaemonSettings settings;
+        std::uint64_t revision = 0;
+        std::uint64_t configuration = 0;
+    };
     struct OwnerProbe {
         std::optional<int> host;
         std::uint64_t revision = 0;
         std::uint64_t configuration = 0;
     };
-    std::shared_ptr<std::mutex> hidIoMutex = std::make_shared<std::mutex>();
-    std::shared_ptr<HidppDiscoveryCache> ownerDiscoveryCache = std::make_shared<HidppDiscoveryCache>();
-    std::future<OwnerProbe> ownerProbe;
-    Clock::time_point nextOwnerProbe{};
+    std::shared_ptr<std::mutex> _hid_io_mutex = std::make_shared<std::mutex>();
+    std::shared_ptr<HidppDiscoveryCache> _owner_discovery_cache = std::make_shared<HidppDiscoveryCache>();
+    std::optional<OwnerProbeRequest> _pending_owner_probe;
+    std::optional<OwnerProbe> _completed_owner_probe;
+    bool _owner_probe_in_flight = false;
+    Clock::time_point _next_owner_probe{};
+    // Declared last so the worker thread stops and joins before shared state tears down.
+    std::jthread _worker;
 
+    [[nodiscard]] bool workerStopped() const noexcept {
+        return !_worker.joinable() || _worker.get_stop_token().stop_requested();
+    }
     void resolveDevicePaths();
     void queueAsyncHidSwitch(std::uint32_t remoteFlowChannel, const char* prefix, bool switchToPeerSlot,
                              HidSwitchPolicy policy);
-    void queueSwitch(std::optional<SwitchOrigin> origin, std::uint32_t remoteFlowChannel,
-                     std::uint32_t mouseTarget, std::uint32_t keyboardTarget, const char* prefix,
-                     HidSwitchPolicy policy);
+    void queueSwitch(std::optional<SwitchOrigin> origin, std::uint32_t remoteFlowChannel, std::uint32_t mouseTarget,
+                     std::uint32_t keyboardTarget, const char* prefix, HidSwitchPolicy policy);
     void resetDedupStateLocked();
-    void runWorker();
+    void runWorker(const std::stop_token& stopToken);
     void drainLogs();
 };
 

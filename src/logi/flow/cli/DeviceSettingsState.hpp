@@ -17,29 +17,29 @@ public:
                         lib::ProtocolIdentity identity, std::ostream& err);
 
     [[nodiscard]] static std::optional<std::string> physicalKey(const ConfiguredFlowDevice& device);
-    void load(); // Startup only; never reload over newer in-memory history.
+    void load();  // Startup only; never reload over newer in-memory history.
     // Exact engine-selected snapshot, not a counter maximum. A disk failure
     // returns false but retains the accepted body in memory.
     bool update(const lib::Bytes& body);
     // Explicit offline unpair bookkeeping. Already-local-only engine removal
     // snapshots are unchanged, including their revision and preferences.
     bool clearPeerTopology(const std::string& localHost, std::uint32_t localChannel);
-    [[nodiscard]] const lib::Bytes& body() const { return body_; }
-    [[nodiscard]] const std::string& path() const { return path_; }
-    [[nodiscard]] bool enabled() const { return !path_.empty(); }
+    [[nodiscard]] const lib::Bytes& body() const { return _body; }
+    [[nodiscard]] const std::string& path() const { return _path; }
+    [[nodiscard]] bool enabled() const { return !_path.empty(); }
 
 private:
     bool validate(const lib::Bytes& body) const;
     bool save() const;
     void diagnose(const std::string& reason) const;
 
-    std::string directory_;
-    std::string key_;
-    std::string path_;
-    std::optional<lib::ProtocolContext> protocol_;
-    std::ostream& err_;
-    lib::Bytes body_;
-    bool loaded_ = false;
+    std::string _directory;
+    std::string _key;
+    std::string _path;
+    std::optional<lib::ProtocolContext> _protocol;
+    std::ostream& _err;
+    lib::Bytes _body;
+    bool _loaded = false;
 };
 
 }  // namespace logi::flow::cli

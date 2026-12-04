@@ -2,24 +2,54 @@
 #pragma once
 
 #include "logi/flow/cli/AdvertisingState.hpp"
-#include "logi/flow/cli/ClipboardSyncState.hpp"
 #include "logi/flow/cli/CliDevice.hpp"
+#include "logi/flow/cli/CliPeers.hpp"  // Peer
 #include "logi/flow/cli/CliTypes.hpp"
-#include "logi/flow/cli/CliPeers.hpp"   // Peer
-#include "logi/flow/cli/PeerFlowState.hpp"
+#include "logi/flow/cli/ClipboardSyncState.hpp"
+#include "logi/flow/cli/ControlAction.hpp"
+#include "logi/flow/cli/ControlReply.hpp"
+#include "logi/flow/cli/ControlSwitchRequest.hpp"
 #include "logi/flow/cli/PeerConnectionState.hpp"
+#include "logi/flow/cli/PeerFlowState.hpp"
 #include "logi/flow/cli/PeerState.hpp"  // PersistedPeerState
 #include "logi/flow/cli/UdpSender.hpp"
-#include "logi/flow/cli/ControlReply.hpp"
-#include "logi/flow/cli/ControlAction.hpp"
-#include "logi/flow/cli/ControlSwitchRequest.hpp"
 
 #include <cstdint>
 #include <functional>
 #include <iosfwd>
 #include <string>
+#include <string_view>
 
 namespace logi::flow::cli {
+
+struct ControlStatusView {
+    const PersistedPeerState& peerState;
+    const AdvertisingState& adState;
+    const PeerFlowState& peerFlow;
+    const ClipboardSyncState& clipboardState;
+    Clock::time_point daemonStart{};
+    int localChannel = 0;
+    bool flowServiceEnabled = false;
+    bool isConnected = false;
+    bool sessionReadyForUnpair = false;
+    std::string_view peerHostName;
+    bool peerChannelKnown = false;
+    std::uint32_t peerChannel = 0;
+    int sessionFrames = 0;
+    const Bytes& sessionKeyId;
+};
+
+// Appends session/clipboard/peerFlow status fields directly to an output stream
+// with an optional per-peer key prefix (e.g., "peer0.").
+void appendPeerSessionStatusFields(std::ostream& out, std::string_view prefix, int sessionFrames,
+                                   const Bytes& sessionKeyId, const ClipboardSyncState& clipboardState,
+                                   const PeerFlowState& peerFlow);
+
+// Formats the standard single-line "ok ..." control status payload (without a trailing newline).
+Bytes formatControlStatusBody(const ControlStatusView& view);
+
+// Stateless dispatcher for "clipboard" / "clip" control commands (pull, ack, advertise).
+ControlDispatchResult handleClipboardControl(const Args& tokens, ClipboardSyncState& clipboardState, std::ostream& out);
 
 // Control-plane command dispatcher for status, advertise, scan,
 // switch, unpair, disable, enable, and clipboard commands.
@@ -65,11 +95,12 @@ struct ControlDispatcher {
     //
     // Return a response, a nonblocking operation, or typed session work.
     // Switch options are parsed here once, before delegating execution.
-    ControlDispatchResult handleServerControl(const logi::flow::cli::Args& tokens, bool isConnected, bool sessionReadyForUnpair,
-                              const std::string& peerHostName, bool peerChannelKnown, std::uint32_t peerChannel,
-                              int sessionFrames,
-                               const Bytes& sessionKeyId, const std::function<Bytes(const ControlSwitchRequest&)>& sendSwitch,
-                              const std::function<bool(std::string*)>& sendUnpair);
+    ControlDispatchResult handleServerControl(const logi::flow::cli::Args& tokens, bool isConnected,
+                                              bool sessionReadyForUnpair, const std::string& peerHostName,
+                                              bool peerChannelKnown, std::uint32_t peerChannel, int sessionFrames,
+                                              const Bytes& sessionKeyId,
+                                              const std::function<Bytes(const ControlSwitchRequest&)>& sendSwitch,
+                                              const std::function<bool(std::string*)>& sendUnpair);
 };
 
 }  // namespace logi::flow::cli

@@ -1,9 +1,9 @@
 #include "logi/flow/cli/SocketUtil.hpp"
 
-#include <sys/socket.h>
-#include <sys/resource.h>
-#include <sys/time.h>
 #include <fcntl.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/time.h>
 
 #include <cerrno>
 #include <chrono>
@@ -132,7 +132,8 @@ void testPreparedFrameAndControlShareFifo() {
         require(writer.flush(), "prepared FIFO flush failed");
     }
     drain(sockets.receiver.get(), &received);
-    require(!writer.pending() && received == file + "heartbeatlegacy-control", "control bytes interleaved into file frame");
+    require(!writer.pending() && received == file + "heartbeatlegacy-control",
+            "control bytes interleaved into file frame");
 }
 
 void testOversizedFrame() {
@@ -168,8 +169,12 @@ void testAbsoluteFrameDeadline() {
 
 volatile std::sig_atomic_t pipeSignals = 0;
 volatile std::sig_atomic_t alarmSignals = 0;
-void pipeHandler(int) { pipeSignals = 1; }
-void alarmHandler(int) { alarmSignals = 1; }
+void pipeHandler(int) {
+    pipeSignals = 1;
+}
+void alarmHandler(int) {
+    alarmSignals = 1;
+}
 
 void testPeerCloseNoSigpipe() {
     struct sigaction action{};

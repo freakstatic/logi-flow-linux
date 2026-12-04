@@ -5,6 +5,7 @@
 
 namespace logi::flow::cli {
 
+using logi::flow::lib::flowSlotFromLocalChannel;
 using logi::flow::lib::hexToBytes;
 using logi::flow::lib::kBeaconPad;
 using logi::flow::lib::kBeaconTailBroadcast;
@@ -17,7 +18,6 @@ using logi::flow::lib::kDiscoveryReplyDirectedPingPad;
 using logi::flow::lib::kDiscoveryReplyPeerBeaconPad;
 using logi::flow::lib::kDiscoveryReplyPeerDiscoveryPad;
 using logi::flow::lib::kPingPad;
-using logi::flow::lib::flowSlotFromLocalChannel;
 using logi::flow::lib::makeBeaconFrame;
 using logi::flow::lib::makeDiscoveryFrame;
 using logi::flow::lib::makePingFrame;

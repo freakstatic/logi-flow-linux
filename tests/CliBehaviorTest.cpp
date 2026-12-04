@@ -1,26 +1,28 @@
+#include "logi/flow/cli/AdvertisingState.hpp"
+#include "logi/flow/cli/CliClipboard.hpp"
 #include "logi/flow/cli/CliCommandOptions.hpp"
 #include "logi/flow/cli/CliCommon.hpp"
 #include "logi/flow/cli/CliControlProtocol.hpp"
-#include "logi/flow/cli/CliClipboard.hpp"
 #include "logi/flow/cli/CliOptionParser.hpp"
 #include "logi/flow/cli/CliSetup.hpp"
 #include "logi/flow/cli/CliUsage.hpp"
-#include "logi/flow/cli/AdvertisingState.hpp"
 #include "logi/flow/cli/ControlDispatcher.hpp"
 #include "logi/flow/cli/DeviceIdentity.hpp"
-#include "logi/flow/cli/PeerState.hpp"
 #include "logi/flow/cli/PeerFlowState.hpp"
+#include "logi/flow/cli/PeerState.hpp"
 #include "logi/flow/cli/PreSessionControlHandler.hpp"
+#include "logi/flow/cli/ScanRunner.hpp"
 #include "logi/flow/cli/SessionControlHandler.hpp"
 #include "logi/flow/cli/SessionReadiness.hpp"
-#include "logi/flow/cli/ScanRunner.hpp"
 #include "logi/flow/cli/SetupDeviceSelection.hpp"
 #include "logi/flow/cli/UdpSender.hpp"
 #include "logi/flow/lib/PlaintextPacket.hpp"
 
-#include <chrono>
+#include <sys/socket.h>
+
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -28,8 +30,6 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-
-#include <sys/socket.h>
 
 namespace logi::flow::cli {
 
@@ -40,7 +40,8 @@ std::vector<HidRawDeviceInfo> enumerateHidrawDevices() {
     return {};
 }
 
-std::optional<int> inferFlowChannelFromHidDevice(const std::string&, int, std::ostream*, std::string*, HidppDiscoveryCache*) {
+std::optional<int> inferFlowChannelFromHidDevice(const std::string&, int, std::ostream*, std::string*,
+                                                 HidppDiscoveryCache*) {
     return std::nullopt;
 }
 
@@ -56,13 +57,12 @@ void require(bool condition, const std::string& message) {
 }
 
 void testFiniteNumericInput() {
-    for (const auto& invalid : {std::string("nan"), std::string("inf"), std::string("-infinity"),
-                                std::string("0.5\0junk", 8), std::string(" "), std::string("1e9999"),
-                                std::string("1e-9999"), std::string("0.5 ")}) {
+    for (const auto& invalid :
+         {std::string("nan"), std::string("inf"), std::string("-infinity"), std::string("0.5\0junk", 8),
+          std::string(" "), std::string("1e9999"), std::string("1e-9999"), std::string("0.5 ")}) {
         require(!cli::parseDouble(invalid), "invalid numeric input accepted: " + invalid);
     }
-    require(cli::parseDouble("0.5") == 0.5 && cli::parseDouble("-1") == -1.0,
-            "valid numeric input changed");
+    require(cli::parseDouble("0.5") == 0.5 && cli::parseDouble("-1") == -1.0, "valid numeric input changed");
     require(cli::parseDouble("\t+0.5") == 0.5 && cli::parseDouble(" +0x1.8p+1") == 3.0,
             "established leading-whitespace/sign/hex float grammar changed");
     in_addr address{};
@@ -80,8 +80,7 @@ void testFiniteNumericInput() {
 void testJsonEscaping() {
     require(cli::jsonEscape(std::string("\0\x01\x1f", 3)) == "\\u0000\\u0001\\u001f",
             "JSON control bytes lost zero padding or lowercase hex");
-    require(cli::jsonEscape("\"\\\b\f\n\r\t") == "\\\"\\\\\\b\\f\\n\\r\\t",
-            "JSON short escape spelling changed");
+    require(cli::jsonEscape("\"\\\b\f\n\r\t") == "\\\"\\\\\\b\\f\\n\\r\\t", "JSON short escape spelling changed");
     const std::string nonAscii("\x7f\x80\xff", 3);
     require(cli::jsonEscape(nonAscii) == nonAscii, "JSON escaping changed non-control bytes");
     require(cli::jq("value") == "\"value\"", "JSON quoting changed");
@@ -139,12 +138,14 @@ void testDeferredControlAndScans() {
         if (request == "status")
             return cli::Bytes("ok status\n");
         return cli::PendingControlReply{now + 32s, [now](cli::Clock::time_point time) -> std::optional<cli::Bytes> {
-            return time < now + 30s ? std::nullopt : std::optional<cli::Bytes>("ok scan\n");
-        }};
+                                            return time < now + 30s ? std::nullopt
+                                                                    : std::optional<cli::Bytes>("ok scan\n");
+                                        }};
     };
     input.process(-1, dispatch, now);
     require(input.hasPendingReplies() && readAvailable(delayed[1].get()).empty() &&
-                readAvailable(status[1].get()) == "ok status\n", "pending scan blocked status");
+                readAvailable(status[1].get()) == "ok status\n",
+            "pending scan blocked status");
     input.process(-1, dispatch, now + 29s);
     require(readAvailable(delayed[1].get()).empty(), "scan completed early");
     input.process(-1, dispatch, now + 30s);
@@ -170,7 +171,7 @@ void testDeferredControlAndScans() {
     const logi::flow::lib::DiscoveryObservation observation{
         .keyId = "synthetic", .packetClass = "BeaconPacket", .hostName = "fixture", .flowChannel = 1};
     cli::UdpDatagram datagram{.data = "fixture", .senderAddress = "192.0.2.1", .senderPort = 59870};
-    scanner.observe(datagram, 59871, observation, now); // Directed discovery is not a scan result.
+    scanner.observe(datagram, 59871, observation, now);  // Directed discovery is not a scan result.
     require(shorter.poll(now + 100ms) == cli::peersControlReply({}, false), "directed discovery leaked into scan");
     scanner.observe(datagram, 59870, observation, now + 101ms);
     scanner.observe(datagram, 59870, observation, now + 101ms);
@@ -181,7 +182,7 @@ void testDeferredControlAndScans() {
     require(shorter.poll(now + 1000ms) == cli::peersControlReply({}, false), "expired scan kept collecting");
     scan.poll = {};
     shorter.poll = {};
-    scanner.begin(100, false, false, now); // Dropped reply must not keep its results alive.
+    scanner.begin(100, false, false, now);  // Dropped reply must not keep its results alive.
     require(scanner.scans.size() == 1 && scanner.scans.front().expired(), "runner owns abandoned scan results");
 }
 
@@ -197,8 +198,7 @@ void testNonblockingControlInput() {
     require(input.addClient(std::move(fragmented[0]), now), "failed to add fragmented client");
     require(cli::writeAll(fragmented[1].get(), "clipboard hex=68"), "failed to write first fragment");
     input.process(-1, dispatch, now);
-    require(commands.empty() && readAvailable(fragmented[1].get()).empty(),
-            "partial control command was dispatched");
+    require(commands.empty() && readAvailable(fragmented[1].get()).empty(), "partial control command was dispatched");
 
     // A stalled client must not hold up a different client's complete request.
     auto complete = socketPair();
@@ -278,19 +278,20 @@ void testClipboardAdvertisementCommitAndRequests() {
             "clipboard accepted an inactive session");
     unchanged();
     auto sockets = socketPair();
-    require(cli::sendClipboardControlFrames(sockets[0].get(), keyId, cli::Bytes(1, 'x'), "test-host", state,
-                                             command, &message).starts_with("error"),
+    require(cli::sendClipboardControlFrames(sockets[0].get(), keyId, cli::Bytes(1, 'x'), "test-host", state, command,
+                                            &message)
+                .starts_with("error"),
             "clipboard advertisement accepted an invalid encryption key");
     unchanged();
     auto failed = socketPair();
     failed[1].reset();
-    require(cli::sendClipboardControlFrames(failed[0].get(), keyId, key, "test-host", state, command,
-                                             &message).starts_with("error"),
+    require(cli::sendClipboardControlFrames(failed[0].get(), keyId, key, "test-host", state, command, &message)
+                .starts_with("error"),
             "clipboard advertisement accepted a failed write");
     unchanged();
 
-    const auto reply = cli::sendClipboardControlFrames(sockets[0].get(), keyId, key, "test-host", state, command,
-                                                        &message);
+    const auto reply =
+        cli::sendClipboardControlFrames(sockets[0].get(), keyId, key, "test-host", state, command, &message);
     require(reply.starts_with("ok") && state.localData == "secret" && state.localClipboardId.starts_with("test-host"),
             "successful advertisement did not commit local text: " + reply);
     require(state.localFileClipboardId.empty() && state.localFileDescriptors.empty(),
@@ -307,7 +308,8 @@ void testClipboardAdvertisementCommitAndRequests() {
     for (const auto& [id, format] : std::vector<std::pair<std::string, std::string>>{
              {"wrong-id", "text/plain"}, {state.localClipboardId, "text/html"}, {state.localClipboardId, ""}}) {
         require(cli::sendClipboardFormatDataReply(sockets[0].get(), keyId, key, "test-host", state, id, "request",
-                                                  format, &message).starts_with("error"),
+                                                  format, &message)
+                    .starts_with("error"),
                 "unadvertised clipboard ID or format received local text");
         require(readAvailable(sockets[1].get()).empty(), "unadvertised request wrote a response frame");
     }
@@ -323,29 +325,35 @@ void testClipboardAdvertisementCommitAndRequests() {
             "valid format response frame had incorrect text or clipboard ID");
 
     std::string requestId = "stale";
-    require(cli::sendClipboardGetFormatDataFrame(-1, keyId, key, "test-host", "remote", "text/plain", &message,
-                                                 &requestId).starts_with("error") && requestId.empty(),
-            "failed text request left an output request ID");
+    require(
+        cli::sendClipboardGetFormatDataFrame(-1, keyId, key, "test-host", "remote", "text/plain", &message, &requestId)
+                .starts_with("error") &&
+            requestId.empty(),
+        "failed text request left an output request ID");
     require(cli::sendClipboardGetFormatDataFrame(sockets[0].get(), keyId, key, "test-host", "remote", "text/plain",
-                                                 &message, &requestId).starts_with("ok") && requestId.size() == 32,
+                                                 &message, &requestId)
+                    .starts_with("ok") &&
+                requestId.size() == 32,
             "successful text request did not return its request ID");
     logi::flow::lib::GetFormatDataPayload request;
     require(logi::flow::lib::parseGetFormatDataPayload(
                 clipboardPayload(readAvailable(sockets[1].get()), key, "GetFormatDataPacket"), &request) &&
                 request.requestId == requestId,
             "output text request ID did not match the wire request ID");
-    require(cli::sendGetFileDescriptorsFrame(-1, keyId, key, "test-host", "remote", &message,
-                                             &requestId).starts_with("error") && requestId.empty(),
+    require(cli::sendGetFileDescriptorsFrame(-1, keyId, key, "test-host", "remote", &message, &requestId)
+                    .starts_with("error") &&
+                requestId.empty(),
             "failed descriptor request left an output request ID");
-    require(cli::sendGetFileDescriptorsFrame(sockets[0].get(), keyId, key, "test-host", "remote", &message,
-                                             &requestId).starts_with("ok") && requestId.size() == 32,
+    require(cli::sendGetFileDescriptorsFrame(sockets[0].get(), keyId, key, "test-host", "remote", &message, &requestId)
+                    .starts_with("ok") &&
+                requestId.size() == 32,
             "successful descriptor request did not return its request ID");
 }
 
 void testSessionReadinessTransitions() {
     using Readiness = cli::SessionReadiness;
-    for (const auto mode : {Readiness::Mode::Inbound, Readiness::Mode::OutboundSaved,
-                            Readiness::Mode::OutboundPairing}) {
+    for (const auto mode :
+         {Readiness::Mode::Inbound, Readiness::Mode::OutboundSaved, Readiness::Mode::OutboundPairing}) {
         // Compare every prerequisite combination with the pre-refactor rules.
         for (unsigned mask = 0; mask < 128; ++mask) {
             const bool connected = mask & 1;
@@ -364,16 +372,15 @@ void testSessionReadinessTransitions() {
                 readiness.remove();
             readiness.refresh(connected, peer, channelKnown);
             const bool expected = connected && peer.valid && peer.confirmed && ownerHandshake && !removed &&
-                (mode == Readiness::Mode::OutboundSaved || settingsFinalized) &&
-                (mode != Readiness::Mode::Inbound || channelKnown);
+                                  (mode == Readiness::Mode::OutboundSaved || settingsFinalized) &&
+                                  (mode != Readiness::Mode::Inbound || channelKnown);
             require(readiness.ready() == expected, "readiness prerequisite rule changed");
             const std::string fields = std::string("ready=") + (expected ? "1" : "0") +
-                " paired=" + (peer.valid && peer.confirmed ? "1" : "0");
+                                       " paired=" + (peer.valid && peer.confirmed ? "1" : "0");
             require(readiness.describe(connected, peer) == fields, "readiness log disagrees with control flags");
             const bool handoff = mode != Readiness::Mode::Inbound && ownerHandshake && peer.valid &&
-                (mode != Readiness::Mode::OutboundSaved || peer.confirmed) && !removed;
-            require(readiness.outboundHandoffCompleted(peer, false) == handoff,
-                    "outbound handoff result changed");
+                                 (mode != Readiness::Mode::OutboundSaved || peer.confirmed) && !removed;
+            require(readiness.outboundHandoffCompleted(peer, false) == handoff, "outbound handoff result changed");
             require(!readiness.outboundHandoffCompleted(peer, true), "unpair retained outbound handoff result");
         }
     }
@@ -427,22 +434,23 @@ void testOptionParsing() {
     std::string switchError;
     const auto automatic = cli::parseControlSwitchRequest({"switch", "direction=forward"}, &switchError);
     require(automatic && automatic->direction == 1 && automatic->position == 0.55 && automatic->count == 1 &&
-                automatic->adaptiveRetry && automatic->hid.enabled, "switch defaults changed");
+                automatic->adaptiveRetry && automatic->hid.enabled,
+            "switch defaults changed");
     const auto explicitSwitch = cli::parseControlSwitchRequest(
         {"switch", "direction=reverse", "pos=1", "count=10", "no-hid", "hid-index=0", "hid-timeout-ms=60000"},
         &switchError);
     require(explicitSwitch && !explicitSwitch->adaptiveRetry && explicitSwitch->count == 10 &&
                 explicitSwitch->position == 1 && !explicitSwitch->hid.enabled && explicitSwitch->hid.index == 0 &&
-                explicitSwitch->hid.timeoutMs == 60000, "typed switch options changed");
+                explicitSwitch->hid.timeoutMs == 60000,
+            "typed switch options changed");
     for (const auto* invalid : {"pos=nan", "pos=-0.1", "pos=1.1", "count=0", "count=11", "hid-index=-1",
-                               "hid-timeout-ms=0", "hid-timeout-ms=60001"}) {
+                                "hid-timeout-ms=0", "hid-timeout-ms=60001"}) {
         require(!cli::parseControlSwitchRequest({"switch", "direction=1", invalid}, &switchError),
                 "invalid switch option accepted");
     }
     cli::SetupOptions setup;
     std::string error;
-    require(cli::parseSetupOptions({"--mouse=0", "--keyboard", "2", "--channel", "7", "--dry-run"}, &setup,
-                                   &error),
+    require(cli::parseSetupOptions({"--mouse=0", "--keyboard", "2", "--channel", "7", "--dry-run"}, &setup, &error),
             "valid setup options did not parse: " + error);
     require(setup.mouseIndex == "0" && setup.keyboardIndex == "2" && setup.channel == 7 && setup.dryRun,
             "setup options were not mapped to typed values");
@@ -450,8 +458,7 @@ void testOptionParsing() {
     require(!cli::parseSetupOptions({"--mouse", "0", "--mouse", "1"}, &setup, &error),
             "duplicate setup option was accepted");
     require(error == "duplicate option: --mouse", "duplicate setup option error mismatch");
-    require(!cli::parseSetupOptions({"--channel", "256"}, &setup, &error),
-            "out-of-range setup channel was accepted");
+    require(!cli::parseSetupOptions({"--channel", "256"}, &setup, &error), "out-of-range setup channel was accepted");
     require(!cli::parseSetupOptions({"--keyboard", "0", "--no-link-device"}, &setup, &error),
             "conflicting keyboard setup options were accepted");
     require(!cli::parseSetupOptions({"--dry-run", "--start"}, &setup, &error),
@@ -460,13 +467,12 @@ void testOptionParsing() {
             "setup help should take precedence over other arguments");
 
     cli::StatusOptions status;
-    require(cli::parseStatusOptions({"--host=192.168.1.9", "--port", "59901", "--watch", "--interval-ms=500",
-                                     "--raw"},
+    require(cli::parseStatusOptions({"--host=192.168.1.9", "--port", "59901", "--watch", "--interval-ms=500", "--raw"},
                                     &status, &error),
             "valid status options did not parse: " + error);
-    require(status.host == "192.168.1.9" && status.port == 59901 && status.watch && status.raw &&
-                status.intervalMs == 500,
-            "status options were not mapped to typed values");
+    require(
+        status.host == "192.168.1.9" && status.port == 59901 && status.watch && status.raw && status.intervalMs == 500,
+        "status options were not mapped to typed values");
     require(!cli::parseStatusOptions({"--interval-ms", "500"}, &status, &error),
             "status interval without watch was accepted");
     require(!cli::parseStatusOptions({"--port", "65536"}, &status, &error), "out-of-range port was accepted");
@@ -477,8 +483,8 @@ void testOptionParsing() {
     require(cli::parseLinkDeviceChoice("", true) == true, "empty link-device choice did not keep its default");
     require(!cli::parseLinkDeviceChoice("maybe", false), "invalid link-device choice was accepted");
 
-    const auto generic = cli::parseCliOptions({"--flag", "item", "--value=one"},
-                                               {{"--flag", false}, {"--value", true}}, true, "test", &error);
+    const auto generic = cli::parseCliOptions({"--flag", "item", "--value=one"}, {{"--flag", false}, {"--value", true}},
+                                              true, "test", &error);
     require(generic && generic->has("--flag") && generic->value("--value") == "one" &&
                 generic->positionals == std::vector<std::string>{"item"},
             "generic CLI option parsing failed");
@@ -557,13 +563,13 @@ void testSetupDeviceSelectionAndIdentity() {
                 other.vendorId ^= 1;
             else
                 other.productId ^= 1;
-            require(!cli::configuredDeviceMatches(configured, other) &&
-                        !cli::resolveConfiguredDevice(configured, {other}),
-                    "path fallback accepted conflicting hardware IDs without serials");
+            require(
+                !cli::configuredDeviceMatches(configured, other) && !cli::resolveConfiguredDevice(configured, {other}),
+                "path fallback accepted conflicting hardware IDs without serials");
             other.uniq = configuredMouse.uniq;
-            require(!cli::configuredDeviceMatches(configured, other) &&
-                        !cli::resolveConfiguredDevice(configured, {other}),
-                    "matching serial or path bypassed conflicting hardware IDs");
+            require(
+                !cli::configuredDeviceMatches(configured, other) && !cli::resolveConfiguredDevice(configured, {other}),
+                "matching serial or path bypassed conflicting hardware IDs");
         }
     }
     auto legacy = configuredMouse;
@@ -709,7 +715,8 @@ void testControlProtocolHelpers() {
         "Clipboard: pending text/plain (id clip-1)\n"
         "Session: 12 frame(s), key key-1\n";
     const auto human = cli::formatHumanStatus(
-        "ok connected=1 ready=1 paired=true peer=desktop peerAddress=192.168.1.20 flowChannel=2 flowSlot=3 peerChannel=1 "
+        "ok connected=1 ready=1 paired=true peer=desktop peerAddress=192.168.1.20 flowChannel=2 flowSlot=3 "
+        "peerChannel=1 "
         "advertising=1 pairing=1 clipboardPending=1 clipboardFormat=text/plain clipboardId=clip-1 "
         "sessionFrames=12 sessionKeyId=key-1\n");
     require(human == expectedStatus, "human-readable status formatting mismatch");
@@ -728,8 +735,8 @@ void testControlProtocolHelpers() {
 
     cli::Bytes chunk;
     std::string error;
-    require(cli::parseClipboardChunk("ok type=text-chunk clipboardId=clip-1 offset=0 totalSize=2 hex=6869\n", "text-chunk",
-                                     "clip-1", 0, 2, &chunk, &error),
+    require(cli::parseClipboardChunk("ok type=text-chunk clipboardId=clip-1 offset=0 totalSize=2 hex=6869\n",
+                                     "text-chunk", "clip-1", 0, 2, &chunk, &error),
             "valid clipboard chunk failed validation: " + error);
     require(chunk == "hi", "clipboard chunk payload decode mismatch");
     require(cli::makeClipboardAckRequest("clip-1") == "clipboard ack clipboardId=clip-1\n",
@@ -756,16 +763,15 @@ void testControlProtocolHelpers() {
             "clipboard transfer above 64 MiB was accepted");
 
     const std::string oversizedHex(256 * 1024 * 2 + 2, 'a');
-    const std::string oversizedResponse = "ok type=text-chunk clipboardId=clip-1 offset=0 totalSize=300000 hex=" +
-                                          oversizedHex + "\n";
+    const std::string oversizedResponse =
+        "ok type=text-chunk clipboardId=clip-1 offset=0 totalSize=300000 hex=" + oversizedHex + "\n";
     require(!cli::parseClipboardChunk(oversizedResponse, "text-chunk", "clip-1", 0, 300000, &chunk, &error),
             "clipboard chunk larger than the chunk bound was accepted");
 }
 
 void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
     const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
-    const auto root = std::filesystem::temp_directory_path() /
-                      ("logi-flow-cli-unpair-test-" + std::to_string(unique));
+    const auto root = std::filesystem::temp_directory_path() / ("logi-flow-cli-unpair-test-" + std::to_string(unique));
     std::filesystem::create_directories(root);
     const auto stateFile = (root / "paired-peer.conf").string();
     const auto lastPeerFile = stateFile + ".last";
@@ -853,7 +859,8 @@ void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
 
     for (const auto& tokens : {cli::Args{"advertise", "seconds=1e308"}, cli::Args{"scan", "seconds=1e308"},
                                cli::Args{"advertise", "seconds=nan"}, cli::Args{"scan", "seconds=inf"}}) {
-        require(std::get<cli::Bytes>(dispatcher.handleServerControl(tokens, false, false, {}, false, 0, 0, {}, {}, {})).starts_with("error"),
+        require(std::get<cli::Bytes>(dispatcher.handleServerControl(tokens, false, false, {}, false, 0, 0, {}, {}, {}))
+                    .starts_with("error"),
                 "invalid control duration accepted");
     }
 
@@ -890,10 +897,13 @@ void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
     wire::Frame hello;
     cli::Bytes plaintext;
     require(wire::parseMarconiFrame(sent.front(), &hello) &&
-                wire::decryptAesGcm(hello, sessionConfig.bootstrapKey, &plaintext), "cannot decode control test hello");
-    const auto server = wire::makePeerServerHelloMaterial(wire::parsePlaintextFarsPacket(plaintext).body, peer.peerHostName);
-    const auto received = protocol.receive(wire::makeServerHelloFrame(server.serverHelloBody, sessionConfig.bootstrapId,
-        sessionConfig.bootstrapKey), session::SessionTime::now());
+                wire::decryptAesGcm(hello, sessionConfig.bootstrapKey, &plaintext),
+            "cannot decode control test hello");
+    const auto server =
+        wire::makePeerServerHelloMaterial(wire::parsePlaintextFarsPacket(plaintext).body, peer.peerHostName);
+    const auto received = protocol.receive(
+        wire::makeServerHelloFrame(server.serverHelloBody, sessionConfig.bootstrapId, sessionConfig.bootstrapKey),
+        session::SessionTime::now());
     require(received && received.value(), "control test session did not establish keys");
     const auto& sessionKey = protocol.sessionKey();
     cli::ControlInput controlInput;
@@ -916,8 +926,8 @@ void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
     };
     auto fileControl = socketPair();
     require(handler.controlInput.addClient(std::move(fileControl[0])), "failed to add outbound control client");
-    const std::string fileCommand = "clipboard format=file file-hex=" +
-                                    logi::flow::lib::bytesToHex(clipboardPath.string());
+    const std::string fileCommand =
+        "clipboard format=file file-hex=" + logi::flow::lib::bytesToHex(clipboardPath.string());
     require(cli::writeAll(fileControl[1].get(), fileCommand), "failed to write outbound file control");
     handler.process();
     require(clipboardState.localFileDescriptors.empty(), "outbound partial command changed advertised files");
@@ -930,7 +940,8 @@ void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
     logi::flow::lib::ClipboardUpdatePayload fileAdvertisement;
     require(logi::flow::lib::parseClipboardUpdatePayload(
                 clipboardPayload(readAvailable(flowSockets[1].get()), sessionKey, "ClipboardUpdatePacket"),
-                &fileAdvertisement) && fileAdvertisement.formats == std::vector<std::string>{"file"} &&
+                &fileAdvertisement) &&
+                fileAdvertisement.formats == std::vector<std::string>{"file"} &&
                 fileAdvertisement.clipboardId == clipboardState.localFileClipboardId,
             "outbound file control advertised the wrong wire format or clipboard ID");
 
@@ -946,24 +957,24 @@ void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
     require(!readAvailable(flowSockets[1].get()).empty(), "outbound text control sent no Flow frame");
 
     bool removalSent = false;
-    const auto response = dispatcher.handleServerControl(
-        {"unpair"}, true, true, peer.peerHostName, true, peer.peerChannel, 3, {}, {},
-        [&](std::string* message) {
-            removalSent = true;
-            if (message)
-                *message = "sent test removal frame";
-            return true;
-        });
+    const auto response = dispatcher.handleServerControl({"unpair"}, true, true, peer.peerHostName, true,
+                                                         peer.peerChannel, 3, {}, {}, [&](std::string* message) {
+                                                             removalSent = true;
+                                                             if (message)
+                                                                 *message = "sent test removal frame";
+                                                             return true;
+                                                         });
 
     require(removalSent, "active unpair did not invoke the removal sender");
     require(std::get<cli::ControlAction>(response) == cli::ControlAction::Unpair,
             "active unpair did not request session teardown");
     require(!peer.valid, "unpair retained the active peer state");
-    require(!connection.savedPeerPresenceEnabled && !connection.savedPeerReconnectEnabled && !connection.reconnectEnabled,
-            "unpair left saved-peer discovery/reconnect enabled");
-    require(advertising.untilMs == 0 && !advertising.pairAdvertise,
-            "unpair left the advertisement window active");
-    require(connection.advertisePeerAddress.empty() && connection.pendingOutboundPeer.empty() && !connection.queuedSavedPeerOutbound,
+    require(
+        !connection.savedPeerPresenceEnabled && !connection.savedPeerReconnectEnabled && !connection.reconnectEnabled,
+        "unpair left saved-peer discovery/reconnect enabled");
+    require(advertising.untilMs == 0 && !advertising.pairAdvertise, "unpair left the advertisement window active");
+    require(connection.advertisePeerAddress.empty() && connection.pendingOutboundPeer.empty() &&
+                !connection.queuedSavedPeerOutbound,
             "unpair did not cancel queued outbound reconnect work");
     require(!std::filesystem::exists(stateFile) && !std::filesystem::exists(lastPeerFile),
             "unpair retained a persisted or forensic peer snapshot");

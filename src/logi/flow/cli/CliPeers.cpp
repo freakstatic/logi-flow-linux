@@ -120,7 +120,7 @@ int commandScan(const Args& args, std::ostream& out, std::ostream& err) {
     const auto timeoutValue = argValue(args, "--timeout-ms");
     if (!timeoutValue.empty()) {
         auto v = parseInt(timeoutValue);
-        if (!v) {
+        if (!v || *v <= 0) {
             err << "invalid --timeout-ms\n";
             return 2;
         }

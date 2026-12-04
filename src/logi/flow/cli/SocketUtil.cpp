@@ -25,18 +25,19 @@ thread_local std::unordered_map<int, AsyncSessionWriter*> sessionWriters;
 constexpr int sendFlags = MSG_DONTWAIT | MSG_NOSIGNAL;
 }  // namespace
 
-AsyncSessionWriter::AsyncSessionWriter(int fd) : AsyncSessionWriter(fd, Limits{}) {}
+AsyncSessionWriter::AsyncSessionWriter(int fd) : AsyncSessionWriter(fd, Limits{}) {
+}
 
-AsyncSessionWriter::AsyncSessionWriter(int fd, Limits limits) : fd_(fd), limits_(limits) {
-    if (fd < 0 || limits.maxQueuedBytes == 0 || limits.frameTimeout.count() <= 0 ||
-        limits.maxFlushBytes == 0 || limits.maxFlushTime.count() <= 0)
+AsyncSessionWriter::AsyncSessionWriter(int fd, Limits limits) : _fd(fd), _limits(limits) {
+    if (fd < 0 || limits.maxQueuedBytes == 0 || limits.frameTimeout.count() <= 0 || limits.maxFlushBytes == 0 ||
+        limits.maxFlushTime.count() <= 0)
         throw std::invalid_argument("invalid session writer descriptor or limits");
     if (!sessionWriters.emplace(fd, this).second)
         throw std::logic_error("session writer already registered for descriptor");
 }
 
 AsyncSessionWriter::~AsyncSessionWriter() {
-    sessionWriters.erase(fd_);
+    sessionWriters.erase(_fd);
     // Abandoning a queued (possibly partially transmitted) frame must never
     // allow subsequent direct writes to continue the corrupted stream.
     if (pending())
@@ -44,60 +45,59 @@ AsyncSessionWriter::~AsyncSessionWriter() {
 }
 
 bool AsyncSessionWriter::fail() noexcept {
-    failed_ = true;
-    shutdown(fd_, SHUT_RDWR);
-    frames_.clear();
-    queuedBytes_ = 0;
-    offset_ = 0;
+    _failed = true;
+    shutdown(_fd, SHUT_RDWR);
+    _frames.clear();
+    _queued_bytes = 0;
+    _offset = 0;
     return false;
 }
 
 bool AsyncSessionWriter::enqueue(const Bytes& data) {
-    if (failed_)
+    if (_failed)
         return false;
     const auto now = Clock::now();
-    if ((!frames_.empty() && now >= frames_.front().deadline) ||
-        data.size() > limits_.maxQueuedBytes - queuedBytes_)
+    if ((!_frames.empty() && now >= _frames.front().deadline) || data.size() > _limits.maxQueuedBytes - _queued_bytes)
         return fail();
     if (data.empty())
         return true;
     try {
-        frames_.push_back({data, now + limits_.frameTimeout});
+        _frames.push_back({data, now + _limits.frameTimeout});
     } catch (const std::bad_alloc&) {
         return fail();
     }
-    queuedBytes_ += data.size();
+    _queued_bytes += data.size();
     // Small control/handshake writes retain immediate error reporting. Larger
     // frames get only the same bounded nonblocking flush as an event-loop tick.
-    return !limits_.flushOnEnqueue || flush();
+    return !_limits.flushOnEnqueue || flush();
 }
 
 bool AsyncSessionWriter::flush() {
-    if (failed_)
+    if (_failed)
         return false;
-    const auto end = Clock::now() + limits_.maxFlushTime;
+    const auto end = Clock::now() + _limits.maxFlushTime;
     std::size_t sent = 0;
-    while (!frames_.empty()) {
+    while (!_frames.empty()) {
         const auto now = Clock::now();
-        auto& frame = frames_.front();
+        auto& frame = _frames.front();
         if (now >= frame.deadline)
             return fail();
-        if (sent >= limits_.maxFlushBytes || now >= end)
+        if (sent >= _limits.maxFlushBytes || now >= end)
             break;
-        const auto count = std::min(frame.bytes.size() - offset_, limits_.maxFlushBytes - sent);
-        const auto n = send(fd_, frame.bytes.data() + offset_, count, sendFlags);
+        const auto count = std::min(frame.bytes.size() - _offset, _limits.maxFlushBytes - sent);
+        const auto n = send(_fd, frame.bytes.data() + _offset, count, sendFlags);
         if (n < 0 && errno == EINTR)
             continue;  // Time and frame deadline are checked on every retry.
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
             break;
         if (n <= 0)
             return fail();
-        offset_ += static_cast<std::size_t>(n);
+        _offset += static_cast<std::size_t>(n);
         sent += static_cast<std::size_t>(n);
-        if (offset_ == frame.bytes.size()) {
-            queuedBytes_ -= frame.bytes.size();
-            frames_.pop_front();
-            offset_ = 0;
+        if (_offset == frame.bytes.size()) {
+            _queued_bytes -= frame.bytes.size();
+            _frames.pop_front();
+            _offset = 0;
         }
     }
     return true;
@@ -176,7 +176,11 @@ sockaddr_in makeSockaddr(const std::string& address, std::uint16_t port) {
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
-    inet_pton(AF_INET, address.c_str(), &addr.sin_addr);
+    if (isAnyAddress(address)) {
+        addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    } else if (inet_pton(AF_INET, address.c_str(), &addr.sin_addr) != 1) {
+        addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    }
     return addr;
 }
 
@@ -193,7 +197,7 @@ void setNonblock(int fd, bool on) {
 
 int createUdpBind(const std::string& bindAddress, std::uint16_t port, std::ostream& err, const std::string& label,
                   bool warnOnly) {
-    UniqueFd fd(socket(AF_INET, SOCK_DGRAM, 0));
+    UniqueFd fd(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0));
     if (!fd) {
         const std::error_code error(errno, std::generic_category());
         if (!warnOnly)
@@ -215,7 +219,7 @@ int createUdpBind(const std::string& bindAddress, std::uint16_t port, std::ostre
 }
 
 int createTcpServer(const std::string& bindAddress, std::uint16_t port, std::ostream& err, const std::string& label) {
-    UniqueFd fd(socket(AF_INET, SOCK_STREAM, 0));
+    UniqueFd fd(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
     if (!fd) {
         const std::error_code error(errno, std::generic_category());
         err << "socket failed for " << label << ": " << error.message() << "\n";
@@ -239,21 +243,27 @@ int createTcpServer(const std::string& bindAddress, std::uint16_t port, std::ost
 }
 
 bool writeUdpDatagram(const Bytes& frame, const std::string& address, std::uint16_t port) {
-    UniqueFd fd(socket(AF_INET, SOCK_DGRAM, 0));
+    UniqueFd fd(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0));
     if (!fd)
         return false;
     int one = 1;
     setsockopt(fd.get(), SOL_SOCKET, SO_BROADCAST, &one, sizeof(one));
     auto addr = makeSockaddr(address, port);
-    ssize_t n = sendto(fd.get(), frame.data(), frame.size(), 0, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    ssize_t n = 0;
+    do {
+        n = sendto(fd.get(), frame.data(), frame.size(), 0, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    } while (n < 0 && errno == EINTR);
     return n == static_cast<ssize_t>(frame.size());
 }
 
 bool recvUdpDatagram(int fd, UdpDatagram* d) {
-    std::array<char, 65536> buf{};
+    std::array<char, 65536> buf;
     sockaddr_in from{};
     socklen_t len = sizeof(from);
-    ssize_t n = recvfrom(fd, buf.data(), buf.size(), MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&from), &len);
+    ssize_t n = 0;
+    do {
+        n = recvfrom(fd, buf.data(), buf.size(), MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&from), &len);
+    } while (n < 0 && errno == EINTR);
     if (n <= 0)
         return false;
     if (d) {
@@ -270,7 +280,18 @@ bool fdReadable(int fd, int timeoutMs) {
     pollfd pfd{};
     pfd.fd = fd;
     pfd.events = POLLIN;
-    return poll(&pfd, 1, timeoutMs) > 0 && (pfd.revents & POLLIN) != 0;
+    const auto deadline = Clock::now() + std::chrono::milliseconds(std::max(0, timeoutMs));
+    for (;;) {
+        const int wait = timeoutMs <= 0
+                             ? timeoutMs
+                             : static_cast<int>(std::chrono::ceil<std::chrono::milliseconds>(
+                                                    std::max(Clock::duration::zero(), deadline - Clock::now()))
+                                                    .count());
+        const int rc = poll(&pfd, 1, wait);
+        if (rc < 0 && errno == EINTR && (timeoutMs < 0 || Clock::now() < deadline))
+            continue;
+        return rc > 0 && (pfd.revents & POLLIN) != 0;
+    }
 }
 
 bool fdWritable(int fd, int timeoutMs) {
@@ -279,7 +300,18 @@ bool fdWritable(int fd, int timeoutMs) {
     pollfd pfd{};
     pfd.fd = fd;
     pfd.events = POLLOUT;
-    return poll(&pfd, 1, timeoutMs) > 0 && (pfd.revents & POLLOUT) != 0;
+    const auto deadline = Clock::now() + std::chrono::milliseconds(std::max(0, timeoutMs));
+    for (;;) {
+        const int wait = timeoutMs <= 0
+                             ? timeoutMs
+                             : static_cast<int>(std::chrono::ceil<std::chrono::milliseconds>(
+                                                    std::max(Clock::duration::zero(), deadline - Clock::now()))
+                                                    .count());
+        const int rc = poll(&pfd, 1, wait);
+        if (rc < 0 && errno == EINTR && (timeoutMs < 0 || Clock::now() < deadline))
+            continue;
+        return rc > 0 && (pfd.revents & POLLOUT) != 0;
+    }
 }
 
 bool queueSessionFrame(int fd, const Bytes& data) {
@@ -325,14 +357,14 @@ bool writeSocketBytes(int fd, const Bytes& data, int timeoutMs) {
 }  // namespace
 
 bool AsyncSessionWriter::sendControlFrame(const Bytes& data, int timeoutMs) {
-    if (failed_)
+    if (_failed)
         return false;
-    if (data.size() > limits_.maxQueuedBytes)
+    if (data.size() > _limits.maxQueuedBytes)
         return fail();
     // Never interleave a control frame into a partially transmitted bulk frame.
-    if (pending() || !limits_.flushOnEnqueue)
+    if (pending() || !_limits.flushOnEnqueue)
         return enqueue(data);
-    return writeSocketBytes(fd_, data, timeoutMs) || fail();
+    return writeSocketBytes(_fd, data, timeoutMs) || fail();
 }
 
 bool AsyncSessionWriter::queueFrame(const Bytes& data) {
@@ -350,9 +382,11 @@ bool writeAll(int fd, const Bytes& data, int timeoutMs) {
 int acceptPending(int fd, std::string* ip, std::uint16_t* port) {
     sockaddr_in addr{};
     socklen_t len = sizeof(addr);
-    int c = accept(fd, reinterpret_cast<sockaddr*>(&addr), &len);
+    int c = -1;
+    do {
+        c = accept4(fd, reinterpret_cast<sockaddr*>(&addr), &len, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    } while (c < 0 && errno == EINTR);
     if (c >= 0) {
-        setNonblock(c);
         if (ip)
             *ip = sockaddrToIp(addr);
         if (port)
@@ -362,10 +396,9 @@ int acceptPending(int fd, std::string* ip, std::uint16_t* port) {
 }
 
 int connectTcp(const std::string& host, std::uint16_t port, int timeoutMs, std::ostream& err) {
-    UniqueFd fd(socket(AF_INET, SOCK_STREAM, 0));
+    UniqueFd fd(socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
     if (!fd)
         return -1;
-    setNonblock(fd.get());
     auto addr = makeSockaddr(host, port);
     int rc = connect(fd.get(), reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
     if (rc < 0 && errno != EINPROGRESS) {
@@ -379,7 +412,11 @@ int connectTcp(const std::string& host, std::uint16_t port, int timeoutMs, std::
             rc = poll(&pending, 1, static_cast<int>(std::chrono::ceil<std::chrono::milliseconds>(remaining).count()));
             if (rc < 0 && errno == EINTR && Clock::now() < deadline)
                 continue;
-            if (rc <= 0 || (pending.revents & POLLNVAL) != 0)
+            if (rc == 0) {
+                errno = ETIMEDOUT;
+                return -1;
+            }
+            if (rc < 0 || (pending.revents & POLLNVAL) != 0)
                 return -1;
             break;
         }

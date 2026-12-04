@@ -1,31 +1,18 @@
-#include "core/Log.hpp"
 #include "logi/flow/lib/protocol/FlowProtocolInternal.hpp"
 #include "logi/flow/lib/protocol/GlobalDataReassembler.hpp"
-#include "thekogans/packet/PlaintextHeader.h"
-#include "thekogans/packet/Session.h"
-#include "thekogans/util/Buffer.h"
-#include "thekogans/util/GUID.h"
-#include "thekogans/util/SerializableHeader.h"
-
-#include <fcntl.h>
-#include <unistd.h>
+#include "logi/flow/lib/protocol/WireReader.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <bit>
-#include <charconv>
+#include <cctype>
 #include <cmath>
 #include <exception>
-#include <filesystem>
-#include <fstream>
+#include <limits>
 #include <mutex>
 #include <span>
-#include <sstream>
 #include <string_view>
 
 namespace logi::flow::lib {
-namespace tpacket = thekogans::packet;
-namespace tutil = thekogans::util;
 
 namespace {
 
@@ -52,10 +39,9 @@ Bytes& configuredKeyboardIdentityStorage() {
 }  // namespace
 
 Bytes encodeSizeT(std::uint64_t value) {
-    tutil::SizeT size(value);
-    tutil::NetworkBuffer buffer(size.Size());
-    buffer << size;
-    return bytesFromBuffer(buffer);
+    WireWriter writer(encodedSizeTWidth(value));
+    writer.sizeT(value);
+    return std::move(writer).take();
 }
 
 std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength) {
@@ -65,82 +51,55 @@ std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength
         return 0;
     }
 
-    const std::size_t length = tutil::SizeT::Size(byteAt(data, offset));
+    const std::size_t length = decodedSizeTWidth(byteAt(data, static_cast<std::size_t>(offset)));
     if (length > data.size() - static_cast<std::size_t>(offset)) {
         if (encodedLength)
             *encodedLength = 0;
         return 0;
     }
-    try {
-        tutil::TenantReadBuffer buffer(tutil::NetworkEndian,
-                                       data.data() + static_cast<std::size_t>(offset), length);
-        tutil::SizeT size;
-        buffer >> size;
-        if (encodedLength)
-            *encodedLength = static_cast<int>(length);
-        return size.value;
-    } catch (...) {
+    WireCursor cursor(std::string_view(data).substr(static_cast<std::size_t>(offset), length));
+    const std::uint64_t value = cursor.sizeT();
+    if (!cursor.ok()) {
         if (encodedLength)
             *encodedLength = 0;
         return 0;
     }
+    if (encodedLength)
+        *encodedLength = static_cast<int>(length);
+    return value;
 }
 
 std::uint32_t readU32BeAt(const Bytes& data, int offset) noexcept {
-    return readNetworkValue<tutil::ui32>(data, offset).value_or(0);
+    return readNetworkValue<std::uint32_t>(data, offset).value_or(0);
 }
 
 Bytes wrapPlaintextWithFlags(const Bytes& body, int randomLength, std::uint8_t flags, std::string* error) {
-    if (randomLength < 0 || randomLength > tpacket::PlaintextHeader::MAX_RANDOM_LENGTH) {
+    if (randomLength < 0 || randomLength > kPlaintextMaxRandomLength) {
         setFlowProtocolError(error, "random length out of range");
         return {};
     }
 
-    Bytes random = randomBytes(randomLength, error);
-    if (static_cast<int>(random.size()) != randomLength)
-        return {};
-
-    Bytes sessionHeaderBytes;
-    Bytes headerBytes;
-    try {
-        if ((flags & tpacket::PlaintextHeader::FLAGS_SESSION_HEADER) != 0) {
-            const Bytes sequenceBytes = randomBytes(sizeof(std::uint64_t), error);
-            if (sequenceBytes.size() != sizeof(std::uint64_t))
-                return {};
-
-            std::uint64_t sequenceNumber = 0;
-            for (unsigned char byte : std::span<const unsigned char>(
-                     reinterpret_cast<const unsigned char*>(sequenceBytes.data()), sequenceBytes.size())) {
-                sequenceNumber = (sequenceNumber << 8) | byte;
-            }
-
-            tpacket::Session::Header sessionHeader(tutil::GUID::FromRandom(), sequenceNumber);
-            tutil::NetworkBuffer sessionHeaderBuffer(tpacket::Session::Header::SIZE);
-            sessionHeaderBuffer << sessionHeader;
-            sessionHeaderBytes.assign(reinterpret_cast<const char*>(sessionHeaderBuffer.GetReadPtr()),
-                                      sessionHeaderBuffer.GetDataAvailableForReading());
-        }
-
-        tpacket::PlaintextHeader plaintextHeader(static_cast<tutil::ui8>(randomLength), flags);
-        tutil::NetworkBuffer headerBuffer(tpacket::PlaintextHeader::SIZE);
-        headerBuffer << plaintextHeader;
-        headerBytes.assign(reinterpret_cast<const char*>(headerBuffer.GetReadPtr()),
-                           headerBuffer.GetDataAvailableForReading());
-    } catch (const std::exception& ex) {
-        setFlowProtocolError(error, ex.what());
-        return {};
-    } catch (...) {
-        captureCurrentException(error, "failed to build packet headers");
-        return {};
+    Bytes random;
+    if (randomLength > 0) {
+        random = randomBytes(randomLength, error);
+        if (static_cast<int>(random.size()) != randomLength)
+            return {};
     }
 
-    Bytes plaintext;
-    plaintext.reserve(tpacket::PlaintextHeader::SIZE + random.size() + sessionHeaderBytes.size() + body.size());
-    plaintext.append(headerBytes);
-    plaintext.append(random);
-    plaintext.append(sessionHeaderBytes);
-    plaintext.append(body);
-    return plaintext;
+    Bytes sessionHeaderBytes;
+    if ((flags & kPlaintextFlagSessionHeader) != 0) {
+        sessionHeaderBytes = randomBytes(static_cast<int>(kSessionHeaderSize), error);
+        if (sessionHeaderBytes.size() != kSessionHeaderSize)
+            return {};
+    }
+
+    WireWriter writer(kPlaintextHeaderSize + random.size() + sessionHeaderBytes.size() + body.size());
+    writer.byte(static_cast<std::uint8_t>(randomLength));
+    writer.byte(flags);
+    writer.raw(random);
+    writer.raw(sessionHeaderBytes);
+    writer.raw(body);
+    return std::move(writer).take();
 }
 
 Bytes wrapPlaintext(const Bytes& body, int randomLength, std::string* error) {
@@ -182,7 +141,7 @@ core::Result<FarsPacket> parseFarsPacketResult(const Bytes& body) {
             return core::Error(core::ErrorCode::Protocol, "FARS packet class missing");
         if (body.size() - cursor < 3)
             return core::Error(core::ErrorCode::Protocol, "FARS packet header truncated");
-        cursor += 2; // Preserve existing version handling.
+        cursor += 2;  // Preserve existing version handling.
         int width = 0;
         const auto length = readEncodedSizeT(body, static_cast<int>(cursor), &width);
         if (width <= 0)
@@ -191,7 +150,8 @@ core::Result<FarsPacket> parseFarsPacketResult(const Bytes& body) {
         if (length > body.size() - cursor)
             return core::Error(core::ErrorCode::Protocol, "FARS packet payload truncated");
         return FarsPacket{
-            std::move(klass), body.substr(cursor, static_cast<std::size_t>(length)),
+            std::move(klass),
+            body.substr(cursor, static_cast<std::size_t>(length)),
         };
     } catch (const std::exception& ex) {
         return core::Error(core::ErrorCode::Protocol, ex.what());
@@ -210,9 +170,9 @@ FrameReadStatus readOneFrame(Bytes* buffer, Bytes* frameBytes) {
     if (frameLength <= overhead || frameLength > kMaxMarconiFrameBytes - 36)
         return FrameReadStatus::Invalid;
     if (buffer->size() >= 44) {
-        const auto iv = readNetworkValue<tutil::ui16>(*buffer, 36);
+        const auto iv = readNetworkValue<std::uint16_t>(*buffer, 36);
         const auto ciphertext = readU32BeAt(*buffer, 38);
-        const auto mac = readNetworkValue<tutil::ui16>(*buffer, 42);
+        const auto mac = readNetworkValue<std::uint16_t>(*buffer, 42);
         if (iv != kAesGcmNonceBytes || mac != kAesGcmTagBytes || ciphertext != frameLength - overhead)
             return FrameReadStatus::Invalid;
     }
@@ -265,9 +225,9 @@ std::optional<std::uint32_t> extractDiscoveryFlowChannel(const Bytes& payload) {
     if (payload.size() < 12)
         return std::nullopt;
     const auto identity = deviceIdentity();
-    if (payload.size() < identity.size() + sizeof(tutil::ui32))
+    if (payload.size() < identity.size() + sizeof(std::uint32_t))
         return std::nullopt;
-    return readNetworkValue<tutil::ui32>(payload, static_cast<int>(identity.size()));
+    return readNetworkValue<std::uint32_t>(payload, static_cast<int>(identity.size()));
 }
 
 std::optional<DiscoveryObservation> parseDiscoveryDatagram(const Bytes& datagram, const Bytes& bootstrapKeyId,
@@ -316,28 +276,32 @@ Bytes makeDiscoveryFrame(std::uint32_t channel, const Bytes& bootstrapKeyId, con
 
 Bytes buildBeaconBody(const std::string& hostName, std::uint32_t channel, std::uint8_t presenceFlag,
                       const Bytes& tail) {
-    return discoveryBodyWithIdentity(legacyProtocolIdentity(), DiscoveryKind::Beacon, hostName, channel, presenceFlag, tail);
+    return discoveryBodyWithIdentity(legacyProtocolIdentity(), DiscoveryKind::Beacon, hostName, channel, presenceFlag,
+                                     tail);
 }
 
 Bytes buildPingBody(const std::string& hostName, std::uint32_t channel, std::uint8_t presenceFlag) {
-    return discoveryBodyWithIdentity(legacyProtocolIdentity(), DiscoveryKind::Ping, hostName, channel, presenceFlag, {});
+    return discoveryBodyWithIdentity(legacyProtocolIdentity(), DiscoveryKind::Ping, hostName, channel, presenceFlag,
+                                     {});
 }
 
 Bytes discoveryBodyWithIdentity(const ProtocolIdentity& identity, DiscoveryKind kind, const std::string& host,
-                                  std::uint32_t channel, std::uint8_t presence, const Bytes& beaconTail) {
+                                std::uint32_t channel, std::uint8_t presence, const Bytes& beaconTail) {
     const bool initiate = kind == DiscoveryKind::Initiate;
     const auto tail = kind == DiscoveryKind::Ping ? hexToBytes("e9dd") : beaconTail;
-    tutil::NetworkBuffer payload(identity.device.size() + sizeof(tutil::ui32) + sizeof(tutil::ui8) +
-                                  (initiate ? 0 : tutil::Serializer::Size(host) + tail.size()));
-    payload.Write(identity.device.data(), identity.device.size());
-    payload << static_cast<tutil::ui32>(channel);
+    WireWriter payload(identity.device.size() + sizeof(std::uint32_t) + sizeof(std::uint8_t) +
+                       (initiate ? 0 : encodedSizeTWidth(host.size()) + host.size() + tail.size()));
+    payload.raw(identity.device);
+    payload.be32(channel);
     if (!initiate)
-        payload << host;
-    payload << static_cast<tutil::ui8>(presence);
+        payload.string(host);
+    payload.byte(presence);
     if (!initiate && !tail.empty())
-        payload.Write(tail.data(), tail.size());
-    return makeFarsPacket(initiate ? "InitiateDiscoveryPacket" : kind == DiscoveryKind::Beacon ? "BeaconPacket" : "PingPacket",
-                           initiate ? 1 : 2, bytesFromBuffer(payload));
+        payload.raw(tail);
+    return makeFarsPacket(initiate                        ? "InitiateDiscoveryPacket"
+                          : kind == DiscoveryKind::Beacon ? "BeaconPacket"
+                                                          : "PingPacket",
+                          initiate ? 1 : 2, std::move(payload).take());
 }
 
 Bytes makeBeaconFrame(const std::string& hostName, std::uint32_t channel, const Bytes& bootstrapKeyId,
@@ -361,8 +325,6 @@ void setFlowProtocolError(std::string* error, std::string message) {
 std::string currentExceptionMessage() {
     try {
         throw;
-    } catch (const tutil::Exception& ex) {
-        return ex.what();
     } catch (const std::exception& ex) {
         return ex.what();
     } catch (...) {
@@ -397,7 +359,10 @@ Bytes makeDeviceIdentityFromUniq(std::string_view uniq) {
 
 void setConfiguredDeviceIdentity(Bytes identity) {
     std::lock_guard lock(deviceIdentityMutex());
-    configuredDeviceIdentityStorage() = std::move(identity);
+    if (identity.size() == 8)
+        configuredDeviceIdentityStorage() = std::move(identity);
+    else
+        configuredDeviceIdentityStorage().reset();
 }
 
 void clearConfiguredDeviceIdentity() {
@@ -407,9 +372,10 @@ void clearConfiguredDeviceIdentity() {
 
 void setConfiguredKeyboardIdentity(Bytes identity) {
     std::lock_guard lock(deviceIdentityMutex());
-    configuredKeyboardIdentityStorage() = identity.size() == 8 &&
-        readU32BeAt(identity, 0) != 0xffffffffu && readU32BeAt(identity, 4) != 0xffffffffu
-        ? std::move(identity) : Bytes{};
+    configuredKeyboardIdentityStorage() =
+        identity.size() == 8 && readU32BeAt(identity, 0) != 0xffffffffu && readU32BeAt(identity, 4) != 0xffffffffu
+            ? std::move(identity)
+            : Bytes{};
 }
 
 Bytes configuredKeyboardIdentity() {
@@ -422,7 +388,9 @@ ProtocolIdentity legacyProtocolIdentity() {
     return {configuredDeviceIdentityStorage().value_or(fallbackDeviceIdentity()), configuredKeyboardIdentityStorage()};
 }
 
-ProtocolIdentity legacyIdentitySnapshot() { return legacyProtocolIdentity(); }
+ProtocolIdentity legacyIdentitySnapshot() {
+    return legacyProtocolIdentity();
+}
 
 // --- deviceIdentity() is in the logi::flow::lib namespace (not anonymous) so that
 //     all functions in this TU, including those in the anonymous namespace
@@ -437,13 +405,14 @@ Bytes deviceIdentity() {
 }
 
 Bytes makeFarsPacket(std::string_view packetClass, std::uint16_t version, const Bytes& payload) {
-    tutil::SerializableHeader header(std::string(packetClass), static_cast<tutil::ui16>(version), payload.size());
-    tutil::NetworkBuffer buffer(4 + header.Size(true) + payload.size());
-    buffer.Write("FARS", 4);
-    buffer << header;
-    if (!payload.empty())
-        buffer.Write(payload.data(), payload.size());
-    return Bytes(reinterpret_cast<const char*>(buffer.GetReadPtr()), buffer.GetDataAvailableForReading());
+    WireWriter buffer(4 + encodedSizeTWidth(packetClass.size()) + packetClass.size() + sizeof(std::uint16_t) +
+                      encodedSizeTWidth(payload.size()) + payload.size());
+    buffer.raw("FARS");
+    buffer.string(packetClass);
+    buffer.be16(version);
+    buffer.sizeT(payload.size());
+    buffer.raw(payload);
+    return std::move(buffer).take();
 }
 
 bool replacePacketHostAndResize(Bytes* body, const std::string& hostName, std::string* error) {
@@ -460,36 +429,48 @@ bool replacePacketHostAndResize(Bytes* body, const std::string& hostName, std::s
 
     int classLengthSize = 0;
     const auto classLength = readEncodedSizeT(*body, 4, &classLengthSize);
-    int cursor = 4 + classLengthSize + static_cast<int>(classLength);
-    if (classLengthSize <= 0 || cursor + 2 >= static_cast<int>(body->size())) {
+    const std::size_t classPrefix = 4 + static_cast<std::size_t>(classLengthSize);
+    if (classLengthSize <= 0 || classPrefix > body->size() || classLength > body->size() - classPrefix) {
+        setFlowProtocolError(error, "packet class prefix invalid");
+        return false;
+    }
+    const std::size_t cursor = classPrefix + static_cast<std::size_t>(classLength);
+    if (body->size() - cursor <= 2) {
         setFlowProtocolError(error, "packet class prefix invalid");
         return false;
     }
 
-    if (body->substr(static_cast<std::size_t>(cursor), 2) != Bytes("\0\1", 2)) {
+    if (body->substr(cursor, 2) != Bytes("\0\1", 2)) {
         setFlowProtocolError(error, "packet version marker not found");
         return false;
     }
 
-    const int sizeOffset = cursor;
+    const std::size_t sizeOffset = cursor;
     int oldPacketSizeLength = 0;
-    readEncodedSizeT(*body, sizeOffset + 2, &oldPacketSizeLength);
-    if (oldPacketSizeLength <= 0) {
+    if (sizeOffset + 2 > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        setFlowProtocolError(error, "packet size offset overflow");
+        return false;
+    }
+    readEncodedSizeT(*body, static_cast<int>(sizeOffset + 2), &oldPacketSizeLength);
+    if (oldPacketSizeLength <= 0 || static_cast<std::size_t>(oldPacketSizeLength) > body->size() - (sizeOffset + 2)) {
         setFlowProtocolError(error, "packet size prefix invalid");
         return false;
     }
 
-    const int payloadOffset = sizeOffset + 2 + oldPacketSizeLength;
+    const std::size_t payloadOffset = sizeOffset + 2 + static_cast<std::size_t>(oldPacketSizeLength);
     int oldHostLengthSize = 0;
-    const auto oldHostLength = readEncodedSizeT(*body, payloadOffset, &oldHostLengthSize);
-    if (oldHostLengthSize <= 0 ||
-        payloadOffset + oldHostLengthSize + static_cast<int>(oldHostLength) > static_cast<int>(body->size())) {
+    if (payloadOffset > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        setFlowProtocolError(error, "packet hostname offset overflow");
+        return false;
+    }
+    const auto oldHostLength = readEncodedSizeT(*body, static_cast<int>(payloadOffset), &oldHostLengthSize);
+    if (oldHostLengthSize <= 0 || static_cast<std::size_t>(oldHostLengthSize) > body->size() - payloadOffset ||
+        oldHostLength > body->size() - payloadOffset - static_cast<std::size_t>(oldHostLengthSize)) {
         setFlowProtocolError(error, "packet hostname prefix invalid");
         return false;
     }
 
-    body->replace(static_cast<std::size_t>(payloadOffset),
-                  static_cast<std::size_t>(oldHostLengthSize) + static_cast<std::size_t>(oldHostLength),
+    body->replace(payloadOffset, static_cast<std::size_t>(oldHostLengthSize) + static_cast<std::size_t>(oldHostLength),
                   encodeSizeT(newHost.size()) + newHost);
 
     // The body still contains the OLD size prefix. Compute the payload from
@@ -519,12 +500,13 @@ Bytes makeDeviceConnectBody(const char* packetClass, const std::string& hostName
 }
 
 Bytes deviceConnectBodyWithIdentity(const ProtocolIdentity& identity, const char* packetClass,
-                                     const std::string& hostName, std::uint32_t channel) {
-    logi::log::info("flowproto ", packetClass, " host=", hostName, " channel=", channel);
-    tutil::NetworkBuffer payload(identity.device.size() + sizeof(tutil::ui32) + tutil::Serializer::Size(hostName));
-    payload.Write(identity.device.data(), identity.device.size());
-    payload << static_cast<tutil::ui32>(channel) << hostName;
-    return makeFarsPacket(packetClass, 1, bytesFromBuffer(payload));
+                                    const std::string& hostName, std::uint32_t channel) {
+    WireWriter payload(identity.device.size() + sizeof(std::uint32_t) + encodedSizeTWidth(hostName.size()) +
+                       hostName.size());
+    payload.raw(identity.device);
+    payload.be32(channel);
+    payload.string(hostName);
+    return makeFarsPacket(packetClass, 1, std::move(payload).take());
 }
 
 Bytes makeClientDeviceConnectBody(const std::string& hostName, std::uint32_t channel) {
@@ -558,25 +540,26 @@ std::optional<DeviceConnectInfo> deviceConnectWithIdentity(const ProtocolIdentit
 }
 
 Bytes buildHeartbeatBody(std::int64_t lastReceivedPacketTime, std::int64_t currentTime) {
-    tutil::NetworkBuffer payload(2 * sizeof(tutil::i64));
-    payload << static_cast<tutil::i64>(lastReceivedPacketTime) << static_cast<tutil::i64>(currentTime);
-    return makeFarsPacket("HeartbeatPacket", 1, bytesFromBuffer(payload));
+    WireWriter payload(2 * sizeof(std::uint64_t));
+    payload.be64(static_cast<std::uint64_t>(lastReceivedPacketTime));
+    payload.be64(static_cast<std::uint64_t>(currentTime));
+    return makeFarsPacket("HeartbeatPacket", 1, std::move(payload).take());
 }
 
 Bytes makeInitiateFlowBody(std::uint32_t direction, float normalizedPosition) {
     if (!std::isfinite(normalizedPosition))
         return {};
     normalizedPosition = std::clamp(normalizedPosition, 0.0f, 1.0f);
-    tutil::NetworkBuffer payload(sizeof(tutil::ui32) + sizeof(float));
-    payload << static_cast<tutil::ui32>(direction) << std::bit_cast<tutil::ui32>(normalizedPosition);
-    return makeFarsPacket("InitiateFlowPacket", 1, bytesFromBuffer(payload));
+    WireWriter payload(sizeof(std::uint32_t) + sizeof(float));
+    payload.be32(direction);
+    payload.be32(std::bit_cast<std::uint32_t>(normalizedPosition));
+    return makeFarsPacket("InitiateFlowPacket", 1, std::move(payload).take());
 }
 
 Bytes makeSetCurrentHostBody(std::uint32_t channel) {
-    logi::log::info("flowproto SetCurrentHostPacket hostIndex=", channel);
-    tutil::NetworkBuffer payload(sizeof(tutil::ui32));
-    payload << static_cast<tutil::ui32>(channel);
-    return makeFarsPacket("SetCurrentHostPacket", 1, bytesFromBuffer(payload));
+    WireWriter payload(sizeof(std::uint32_t));
+    payload.be32(channel);
+    return makeFarsPacket("SetCurrentHostPacket", 1, std::move(payload).take());
 }
 
 Bytes makeSetOwnerBody(const std::string& localHostName) {
@@ -587,77 +570,57 @@ Bytes makeSetOwnerBody(const SetOwnerPayload& owner) {
     if (owner.previousHostName.size() > 1024 || owner.currentHostName.size() > 1024 ||
         owner.previousHostName.find('\0') != std::string::npos || owner.currentHostName.find('\0') != std::string::npos)
         return {};
-    tutil::NetworkBuffer payload(tutil::Serializer::Size(owner.previousHostName) + sizeof(tutil::ui8) +
-                                 tutil::Serializer::Size(owner.currentHostName) + sizeof(tutil::ui8));
-    payload << owner.previousHostName << owner.previousOs << owner.currentHostName << owner.currentOs;
-    return makeFarsPacket("SetOwnerPacket", 1, bytesFromBuffer(payload));
+    WireWriter payload(encodedSizeTWidth(owner.previousHostName.size()) + owner.previousHostName.size() + 1 +
+                       encodedSizeTWidth(owner.currentHostName.size()) + owner.currentHostName.size() + 1);
+    payload.string(owner.previousHostName);
+    payload.byte(owner.previousOs);
+    payload.string(owner.currentHostName);
+    payload.byte(owner.currentOs);
+    return makeFarsPacket("SetOwnerPacket", 1, std::move(payload).take());
 }
 
 core::Result<SetOwnerPayload> parseSetOwnerPayloadResult(const Bytes& payload) {
-    try {
-        if (payload.size() > 4096)
-            return core::Error(core::ErrorCode::Protocol, "SetOwnerPacket exceeds limit");
-        // Native SetOwnerPacket::Read: S(previousHost), u8, S(currentHost), u8.
-        // OnConnected supplies SystemInfo's OS byte, not an enabled boolean.
-        // Preserve unknown OS values; this parser does not decide ownership.
-        // Bound strings before allocating; upstream Serializer string reads
-        // trust a peer-declared SizeT length.
-        std::size_t cursor = 0;
-        auto byte = [&]() -> std::uint8_t {
-            if (cursor >= payload.size())
-                throw std::runtime_error("SetOwnerPacket truncated");
-            return static_cast<std::uint8_t>(payload[cursor++]);
-        };
-        auto readString = [&]() {
-            int lengthBytes = 0;
-            const auto length = readEncodedSizeT(payload, static_cast<int>(cursor), &lengthBytes);
-            if (lengthBytes <= 0 || length > 1024)
-                throw std::runtime_error("SetOwnerPacket host length invalid");
-            cursor += static_cast<std::size_t>(lengthBytes);
-            if (cursor > payload.size() || length > payload.size() - cursor)
-                throw std::runtime_error("SetOwnerPacket host truncated");
-            std::string result(payload.data() + cursor, static_cast<std::size_t>(length));
-            cursor += static_cast<std::size_t>(length);
-            if (result.find('\0') != std::string::npos)
-                throw std::runtime_error("SetOwnerPacket host contains NUL");
-            return result;
-        };
-        SetOwnerPayload parsed;
-        parsed.previousHostName = readString();
-        parsed.previousOs = byte();
-        parsed.currentHostName = readString();
-        parsed.currentOs = byte();
-        if (cursor != payload.size())
-            throw std::runtime_error("SetOwnerPacket trailing bytes invalid");
-        return parsed;
-    } catch (const std::exception& ex) {
-        return core::Error(core::ErrorCode::Protocol, ex.what());
-    } catch (...) {
-        return core::Error(core::ErrorCode::Protocol, "SetOwnerPacket parse failed");
-    }
+    if (payload.size() > 4096)
+        return core::Error(core::ErrorCode::Protocol, "SetOwnerPacket exceeds limit");
+    // Native SetOwnerPacket::Read: S(previousHost), u8, S(currentHost), u8.
+    // OnConnected supplies SystemInfo's OS byte, not an enabled boolean.
+    // Preserve unknown OS values; this parser does not decide ownership.
+    // Bound strings before allocating; upstream Serializer string reads
+    // trust a peer-declared SizeT length.
+    WireCursor cursor(payload);
+    auto readHost = [&]() -> std::string {
+        auto host = cursor.string(1024, "SetOwnerPacket host length invalid", "SetOwnerPacket host truncated");
+        cursor.check(host.find('\0') == std::string::npos, "SetOwnerPacket host contains NUL");
+        return host;
+    };
+    SetOwnerPayload parsed;
+    parsed.previousHostName = readHost();
+    parsed.previousOs = cursor.byte("SetOwnerPacket truncated");
+    parsed.currentHostName = readHost();
+    parsed.currentOs = cursor.byte("SetOwnerPacket truncated");
+    cursor.requireEnd("SetOwnerPacket trailing bytes invalid");
+    return cursor.finish(std::move(parsed));
 }
 
 Bytes makeGlobalDataBody(const std::string& hostName, const Bytes& innerBody) {
     const Bytes marker = hexToBytes("030302");
-    tutil::NetworkBuffer payload(tutil::Serializer::Size(hostName) + marker.size() +
-                                 tutil::SizeT(innerBody.size()).Size() + sizeof(tutil::ui8) +
-                                 tutil::SizeT(innerBody.size()).Size() + tutil::SizeT(kDefaultAllocator.size()).Size() +
-                                 kDefaultAllocator.size() + innerBody.size());
-    payload << hostName;
-    payload.Write(marker.data(), marker.size());
-    payload << tutil::SizeT(innerBody.size()) << static_cast<tutil::ui8>(1) << tutil::SizeT(innerBody.size())
-            << tutil::SizeT(kDefaultAllocator.size());
-    payload.Write(kDefaultAllocator.data(), kDefaultAllocator.size());
-    payload.Write(innerBody.data(), innerBody.size());
-    return makeFarsPacket("GlobalDataPacket", 1, bytesFromBuffer(payload));
+    WireWriter payload(encodedSizeTWidth(hostName.size()) + hostName.size() + marker.size() +
+                       encodedSizeTWidth(innerBody.size()) * 2 + 1 + encodedSizeTWidth(kDefaultAllocator.size()) +
+                       kDefaultAllocator.size() + innerBody.size());
+    payload.string(hostName);
+    payload.raw(marker);
+    payload.sizeT(innerBody.size());
+    payload.byte(1);
+    payload.sizeT(innerBody.size());
+    payload.string(kDefaultAllocator);
+    payload.raw(innerBody);
+    return makeFarsPacket("GlobalDataPacket", 1, std::move(payload).take());
 }
 
-std::vector<Bytes> makeGlobalDataFrames(const std::string& hostName, const Bytes& innerBody,
-                                        const Bytes& sessionKeyId, const Bytes& sessionKey,
-                                        std::string* error, std::size_t fragmentPayloadBytes) {
-    if (hostName.size() > kMaxGlobalDataHostBytes || innerBody.empty() ||
-        innerBody.size() > kMaxGlobalDataBytes || fragmentPayloadBytes == 0 ||
-        fragmentPayloadBytes > kMaxGlobalDataBytes) {
+std::vector<Bytes> makeGlobalDataFrames(const std::string& hostName, const Bytes& innerBody, const Bytes& sessionKeyId,
+                                        const Bytes& sessionKey, std::string* error, std::size_t fragmentPayloadBytes) {
+    if (hostName.size() > kMaxGlobalDataHostBytes || innerBody.empty() || innerBody.size() > kMaxGlobalDataBytes ||
+        fragmentPayloadBytes == 0 || fragmentPayloadBytes > kMaxGlobalDataBytes) {
         setFlowProtocolError(error, "invalid GlobalData host, body or fragment bound");
         return {};
     }
@@ -672,18 +635,20 @@ std::vector<Bytes> makeGlobalDataFrames(const std::string& hostName, const Bytes
     for (std::size_t index = 0; index < count; ++index) {
         const auto offset = index * fragmentPayloadBytes;
         const auto chunkSize = std::min(fragmentPayloadBytes, innerBody.size() - offset);
-        const Bytes chunk = innerBody.substr(offset, chunkSize);
-        tutil::NetworkBuffer payload(tutil::Serializer::Size(hostName) + tutil::SizeT(index + 1).Size() +
-                                     tutil::SizeT(count).Size() + sizeof(tutil::ui8) +
-                                     tutil::SizeT(chunkSize).Size() + tutil::SizeT(0).Size() +
-                                     tutil::SizeT(chunkSize).Size() + tutil::SizeT(kDefaultAllocator.size()).Size() +
-                                     kDefaultAllocator.size() + chunkSize);
-        payload << hostName << tutil::SizeT(index + 1) << tutil::SizeT(count)
-                << static_cast<tutil::ui8>(2) << tutil::SizeT(chunkSize) << tutil::SizeT(0)
-                << tutil::SizeT(chunkSize) << tutil::SizeT(kDefaultAllocator.size());
-        payload.Write(kDefaultAllocator.data(), kDefaultAllocator.size());
-        payload.Write(chunk.data(), chunk.size());
-        const Bytes body = makeFarsPacket("GlobalDataPacket", 1, bytesFromBuffer(payload));
+        const std::string_view chunk(innerBody.data() + offset, chunkSize);
+        WireWriter payload(encodedSizeTWidth(hostName.size()) + hostName.size() + encodedSizeTWidth(index + 1) +
+                           encodedSizeTWidth(count) + 1 + encodedSizeTWidth(chunkSize) * 2 + 1 +
+                           encodedSizeTWidth(kDefaultAllocator.size()) + kDefaultAllocator.size() + chunkSize);
+        payload.string(hostName);
+        payload.sizeT(index + 1);
+        payload.sizeT(count);
+        payload.byte(2);
+        payload.sizeT(chunkSize);
+        payload.sizeT(0);
+        payload.sizeT(chunkSize);
+        payload.string(kDefaultAllocator);
+        payload.raw(chunk);
+        const Bytes body = makeFarsPacket("GlobalDataPacket", 1, std::move(payload).take());
         const Bytes plaintext = wrapPacketBody(body, kClipboardGlobalPad, error);
         if (plaintext.empty()) {
             return {};

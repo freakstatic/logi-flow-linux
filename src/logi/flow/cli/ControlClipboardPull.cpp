@@ -10,8 +10,8 @@
 
 namespace logi::flow::cli {
 
-int commandClipboardPull(const Bytes& initialReply, const ClipboardControlRequest& exchange,
-                         std::ostream& out, std::ostream& err) {
+int commandClipboardPull(const Bytes& initialReply, const ClipboardControlRequest& exchange, std::ostream& out,
+                         std::ostream& err) {
     const auto metadata = parseControlFields(initialReply);
     if (!startsWith(initialReply, "ok")) {
         out << initialReply;
@@ -51,16 +51,16 @@ int commandClipboardPull(const Bytes& initialReply, const ClipboardControlReques
         for (std::uint64_t offset = 0; offset < totalSize;) {
             const auto length = std::min<std::uint64_t>(kClipboardChunkBytes, totalSize - offset);
             Bytes chunk;
-            const std::string request = "clipboard pull text-offset=" + std::to_string(offset) +
-                                        " length=" + std::to_string(length) + "\n";
+            const std::string request =
+                "clipboard pull text-offset=" + std::to_string(offset) + " length=" + std::to_string(length) + "\n";
             if (!requestChunk(request, "text-chunk", offset, totalSize, &chunk))
                 return 1;
             data += chunk;
             offset += chunk.size();
         }
-        result << "ok clipboard pending=1 type=text clipboardId=" << clipboardId << " format="
-               << (metadata.contains("format") ? metadata.at("format") : std::string{}) << " hex=" << bytesToHex(data)
-               << "\n";
+        result << "ok clipboard pending=1 type=text clipboardId=" << clipboardId
+               << " format=" << (metadata.contains("format") ? metadata.at("format") : std::string{})
+               << " hex=" << bytesToHex(data) << "\n";
     } else if (type == "file") {
         if (!metadata.contains("ready") || metadata.at("ready") != "1") {
             out << initialReply;
@@ -104,8 +104,8 @@ int commandClipboardPull(const Bytes& initialReply, const ClipboardControlReques
                 const auto length = std::min<std::uint64_t>(kClipboardChunkBytes, file.size - offset);
                 Bytes chunk;
                 const std::string request = "clipboard pull file-index=" + std::to_string(i) +
-                                            " offset=" + std::to_string(offset) +
-                                            " length=" + std::to_string(length) + "\n";
+                                            " offset=" + std::to_string(offset) + " length=" + std::to_string(length) +
+                                            "\n";
                 if (!requestChunk(request, "file-chunk", offset, file.size, &chunk))
                     return 1;
                 data += chunk;
@@ -114,7 +114,8 @@ int commandClipboardPull(const Bytes& initialReply, const ClipboardControlReques
             file.dataHex = bytesToHex(data);
             files.push_back(std::move(file));
         }
-        result << "ok clipboard pending=1 type=file clipboardId=" << clipboardId << " clipboardFileCount=" << files.size();
+        result << "ok clipboard pending=1 type=file clipboardId=" << clipboardId
+               << " clipboardFileCount=" << files.size();
         for (std::size_t i = 0; i < files.size(); ++i)
             result << " clipboardFile" << i << "NameHex=" << files[i].nameHex << " clipboardFile" << i
                    << "Hex=" << files[i].dataHex;

@@ -1,16 +1,16 @@
-#include "logi/flow/cli/ClipboardSession.hpp"
 #include "logi/flow/cli/CliClipboard.hpp"
+#include "logi/flow/cli/CliClipboardAdapter.hpp"
 #include "logi/flow/cli/ClipboardSourceIdentity.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
 #include "logi/flow/lib/FlowProtocol.hpp"
 
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <fcntl.h>
 
-#include <chrono>
 #include <cerrno>
+#include <chrono>
 #include <future>
 #include <iostream>
 #include <memory>
@@ -129,11 +129,11 @@ void testTextCorrelationAndRetries() {
     auto first = session.receive();
     require(first.klass == "GetFormatDataPacket", "text update requested wrong packet");
     const auto originalId = session.state.lastRequestedRemoteRequestId;
-    for (const auto& body : {
-             flow::makeFormatDataBody("remote", "clip", "stale", "text/plain", "stale"),
-             flow::makeFormatDataBody("other", "clip", originalId, "text/plain", "stale"),
-             flow::makeFormatDataBody("remote", "other", originalId, "text/plain", "stale"),
-             flow::makeFormatDataBody("remote", "clip", originalId, "text/plain;charset=utf-8", "stale")}) {
+    for (const auto& body :
+         {flow::makeFormatDataBody("remote", "clip", "stale", "text/plain", "stale"),
+          flow::makeFormatDataBody("other", "clip", originalId, "text/plain", "stale"),
+          flow::makeFormatDataBody("remote", "other", originalId, "text/plain", "stale"),
+          flow::makeFormatDataBody("remote", "clip", originalId, "text/plain;charset=utf-8", "stale")}) {
         session.inject(body);
         require(session.state.requestActive && !session.state.remotePending, "uncorrelated text accepted");
     }
@@ -147,7 +147,8 @@ void testTextCorrelationAndRetries() {
     const auto currentId = session.state.lastRequestedRemoteRequestId;
     session.inject(flow::makeFormatDataBody("remote", "clip", currentId, "text/plain", "hello"));
     require(session.state.remotePending && session.state.remoteData == "hello" && !session.state.requestActive &&
-                session.state.lastRequestedRemoteRequestId.empty(), "matching text not completed");
+                session.state.lastRequestedRemoteRequestId.empty(),
+            "matching text not completed");
     session.inject(flow::makeFormatDataBody("remote", "clip", currentId, "text/plain", "duplicate"));
     session.inject(flow::makeClipboardUpdateBody("remote", "clip", {"text/plain"}));
     require(session.state.remoteData == "hello" && session.drain().empty(), "completed clipboard retriggered");
@@ -185,7 +186,8 @@ void testSequentialRangesAndStaleFiles() {
     auto request = flow::parseGetFileDataPayloadResult(packet.payload);
     require(packet.klass == "GetFileDataPacket" && request && request.value().offset == 0 &&
                 request.value().requestedCount == flow::kDefaultClipboardRequestedCount &&
-                request.value().descriptor.fileSize == large.fileSize, "first native range incorrect");
+                request.value().descriptor.fileSize == large.fileSize,
+            "first native range incorrect");
     require(session.drain().empty() && session.state.remoteFiles[2].requestId.empty(), "files requested concurrently");
     const auto firstId = request.value().requestId;
     session.inject(flow::makeFileDataBody("remote", "clip", "stale", large.filePath, large, "bad", 0, 3));
@@ -197,8 +199,8 @@ void testSequentialRangesAndStaleFiles() {
     packet = session.receive();
     request = flow::parseGetFileDataPayloadResult(packet.payload);
     require(request && request.value().requestId != firstId &&
-                request.value().offset == flow::kDefaultClipboardRequestedCount && request.value().requestedCount == 3 &&
-                session.state.remoteFiles[0].data.size() == large.fileSize,
+                request.value().offset == flow::kDefaultClipboardRequestedCount &&
+                request.value().requestedCount == 3 && session.state.remoteFiles[0].data.size() == large.fileSize,
             "continuation range used count as full allocation size");
     session.inject(flow::makeFileDataBody("remote", "clip", firstId, large.filePath, large, "bad", 0, 3));
     require(session.state.requestActive && session.drain().empty(), "duplicate range retriggered request");
@@ -211,10 +213,12 @@ void testSequentialRangesAndStaleFiles() {
     request = flow::parseGetFileDataPayloadResult(packet.payload);
     require(request && request.value().filePath == small.filePath && request.value().requestedCount == 2,
             "did not advance sequentially past empty file");
-    session.inject(flow::makeFileDataBody("remote", "clip", request.value().requestId, small.filePath, small, "OK", 0, 2));
+    session.inject(
+        flow::makeFileDataBody("remote", "clip", request.value().requestId, small.filePath, small, "OK", 0, 2));
     require(session.state.remoteFilePending && !session.state.requestActive && session.drain().empty() &&
                 session.state.remoteFiles[0].data.substr(flow::kDefaultClipboardRequestedCount) == "BCD" &&
-                session.state.remoteFiles[2].data == "OK", "file set not completed");
+                session.state.remoteFiles[2].data == "OK",
+            "file set not completed");
 }
 
 void testRejectedDescriptorSetsAndRanges() {
@@ -236,8 +240,9 @@ void testRejectedDescriptorSetsAndRanges() {
         if (kind == 3)
             descriptors[1].entryType = flow::FileDescriptor::Link;
         session.descriptors(descriptors);
-        require(!session.state.requestActive && session.state.remoteFiles.empty() &&
-                    !session.state.remoteFilePending && session.drain().empty(), "unsupported descriptor set partially accepted");
+        require(!session.state.requestActive && session.state.remoteFiles.empty() && !session.state.remoteFilePending &&
+                    session.drain().empty(),
+                "unsupported descriptor set partially accepted");
     }
     for (unsigned kind = 0; kind < 4; ++kind) {
         Session session;
@@ -274,8 +279,10 @@ void testErrorsAndReset() {
     require(session.state.requestActive, "uncorrelated Error canceled request");
     error.requestId = session.state.lastRequestedRemoteRequestId;
     session.inject(flow::makeErrorBody(error));
-    require(!session.state.requestActive && session.state.lastRequestedRemoteRequestId.empty(), "Error left request outstanding");
-    require(session.err.str().find("code=123") != std::string::npos && session.err.str().find("SECRET") == std::string::npos,
+    require(!session.state.requestActive && session.state.lastRequestedRemoteRequestId.empty(),
+            "Error left request outstanding");
+    require(session.err.str().find("code=123") != std::string::npos &&
+                session.err.str().find("SECRET") == std::string::npos,
             "Error log leaked raw remote text or missed structured code");
     session.inject(flow::makeClipboardUpdateBody("remote", "clip", {"text/plain"}));
     require(session.drain().empty(), "failed completed clipboard retriggered");
@@ -292,7 +299,8 @@ void testReceiveDiagnosticsDoNotExposeClipboard() {
     session.inject(flow::makeClipboardUpdateBody("remote", "clip", {"file", "SECRET FORMAT"}));
     require(session.receive().klass == "GetFileDescriptorsPacket", "file update lost descriptor request");
     require(cli::handleClipboardPacket(*session.writer, session.keyId, session.key, "local", session.state,
-        "FileDescriptorsPacket", "SECRET MALFORMED PAYLOAD", session.out, session.err), "malformed packet unrecognized");
+                                       "FileDescriptorsPacket", "SECRET MALFORMED PAYLOAD", session.out, session.err),
+            "malformed packet unrecognized");
     require(session.state.requestActive, "diagnostics changed malformed-response behavior");
     const auto request = session.state.lastRequestedRemoteRequestId;
     auto descriptor = file("C:\\SECRET PATH", 4);
@@ -304,7 +312,7 @@ void testReceiveDiagnosticsDoNotExposeClipboard() {
     auto altered = descriptor;
     altered.lastWriteTime = 7;
     session.inject(flow::makeFileDataBody("remote", "clip", session.state.lastRequestedRemoteRequestId,
-        descriptor.filePath, altered, "DATA", 0, 4));
+                                          descriptor.filePath, altered, "DATA", 0, 4));
     const auto trace = session.out.str();
     require(trace.find("stage=update formats=2 offersFile=1 selected=file") != std::string::npos &&
                 trace.find("stage=request kind=file-descriptors attempt=1") != std::string::npos &&
@@ -324,10 +332,11 @@ void testReceiveDiagnosticsDoNotExposeClipboard() {
     completed.descriptors({descriptor});
     completed.receive();
     completed.inject(flow::makeFileDataBody("remote", "clip", completed.state.lastRequestedRemoteRequestId,
-        descriptor.filePath, descriptor, "DATA", 0, 4));
+                                            descriptor.filePath, descriptor, "DATA", 0, 4));
     require(completed.state.remoteFilePending &&
                 completed.out.str().find("stage=files-ready count=1") != std::string::npos &&
-                completed.out.str().find("stage=file-data result=accepted bytes=4 received=4 total=4") != std::string::npos &&
+                completed.out.str().find("stage=file-data result=accepted bytes=4 received=4 total=4") !=
+                    std::string::npos &&
                 completed.out.str().find("SECRET") == std::string::npos &&
                 completed.out.str().find("DATA") == std::string::npos,
             "completion diagnostic changed transfer or exposed content");
@@ -342,7 +351,7 @@ struct TemporaryFile {
         require(static_cast<bool>(fd), "mkstemp failed");
         path = name;
         require(write(fd.get(), "0123456789", 10) == 10, "temporary file write failed");
-        struct stat st {};
+        struct stat st{};
         require(fstat(fd.get(), &st) == 0, "temporary file stat failed");
         descriptor = file(path, 10, true);
         cli::rememberClipboardSource(descriptor, st);
@@ -380,8 +389,8 @@ void testBackgroundServingAndAdvertisementValidation() {
                 parsed.value().offset == 3 && parsed.value().requestedCount == 4 && parsed.value().data == "3456",
             "background worker did not serve exact bounded range");
 
-    session.inject(flow::makeGetFileDataBody("remote", "files", "too-large", source.path, source.descriptor,
-                                            0, flow::kDefaultClipboardRequestedCount + 1));
+    session.inject(flow::makeGetFileDataBody("remote", "files", "too-large", source.path, source.descriptor, 0,
+                                             flow::kDefaultClipboardRequestedCount + 1));
     response = session.receive();
     require(response.klass == "ErrorPacket", "oversized requested range was not rejected");
 
@@ -405,7 +414,8 @@ void testResetCancelsPreparedFrames() {
         entered.set_value();
         gate.wait();
         return cli::ClipboardTaskWorker::Result{"stale encrypted frame", {}};
-    }), "worker task rejected");
+    }),
+            "worker task rejected");
     started.wait();
     cli::resetClipboardSession(session.state);
     release.set_value();
@@ -426,8 +436,8 @@ void testSameSizeEditRejectsRemainingRanges() {
     cli::UniqueFd fd(open(source.path.c_str(), O_WRONLY | O_CLOEXEC));
     require(fd && pwrite(fd.get(), "ABCDEFGHIJ", 10, 0) == 10, "synthetic same-size edit failed");
     // Force a distinct nanosecond mtime even on coarse/fast test filesystems.
-    const timespec dates[2]{{0, UTIME_OMIT}, {source.descriptor.sourceMtimeSeconds,
-        source.descriptor.sourceMtimeNanoseconds == 1 ? 2 : 1}};
+    const timespec dates[2]{
+        {0, UTIME_OMIT}, {source.descriptor.sourceMtimeSeconds, source.descriptor.sourceMtimeNanoseconds == 1 ? 2 : 1}};
     require(futimens(fd.get(), dates) == 0, "synthetic modification timestamp failed");
     session.inject(flow::makeGetFileDataBody("remote", "files", "second", source.path, source.descriptor, 5, 5));
     const auto response = awaitWorkerResponse(session);
@@ -458,21 +468,22 @@ void testExplicitAdvertisementsShareFifo() {
         session.state.localFileDescriptors = {source.descriptor};
         require(session.writer->queueFrame("prefix"), "FIFO prefix rejected");
         std::string message;
-        const auto result = files
-            ? cli::sendClipboardFileControlFrames(*session.writer, session.keyId, session.key, "local", session.state,
-                                                 {"file-hex=" + flow::bytesToHex(source.path)}, &message)
-            : cli::sendClipboardControlFrames(*session.writer, session.keyId, session.key, "local", session.state,
-                                             {"hex=68656c6c6f"}, &message);
+        const auto result =
+            files ? cli::sendClipboardFileControlFrames(*session.writer, session.keyId, session.key, "local",
+                                                        session.state, {"file-hex=" + flow::bytesToHex(source.path)},
+                                                        &message)
+                  : cli::sendClipboardControlFrames(*session.writer, session.keyId, session.key, "local", session.state,
+                                                    {"hex=68656c6c6f"}, &message);
         require(result.starts_with("ok ") && session.writer->pending(), "explicit advertisement was not accepted");
         const auto id = files ? session.state.localFileClipboardId : session.state.localClipboardId;
-        require(id.starts_with("local") && (files
-                    ? session.state.localClipboardId.empty() && session.state.localFileDescriptors.size() == 1
-                    : session.state.localData == "hello" && session.state.localFileClipboardId.empty() &&
-                          session.state.localFileDescriptors.empty()),
+        require(id.starts_with("local") &&
+                    (files ? session.state.localClipboardId.empty() && session.state.localFileDescriptors.size() == 1
+                           : session.state.localData == "hello" && session.state.localFileClipboardId.empty() &&
+                                 session.state.localFileDescriptors.empty()),
                 "accepted queued advertisement did not commit the matching clipboard state");
         char byte;
-        require(recv(session.receiver.get(), &byte, 1, MSG_DONTWAIT) < 0 &&
-                    (errno == EAGAIN || errno == EWOULDBLOCK), "advertisement bypassed the session FIFO");
+        require(recv(session.receiver.get(), &byte, 1, MSG_DONTWAIT) < 0 && (errno == EAGAIN || errno == EWOULDBLOCK),
+                "advertisement bypassed the session FIFO");
         require(session.writer->sendControlFrame("heartbeat"), "FIFO heartbeat rejected");
         const auto wire = session.drain();
         require(wire.starts_with("prefix") && wire.ends_with("heartbeat"), "advertisement reordered control frames");
@@ -480,8 +491,8 @@ void testExplicitAdvertisementsShareFifo() {
         std::string host, clipboard;
         std::vector<std::string> formats;
         require(packet.klass == "ClipboardUpdatePacket" &&
-                    flow::parseClipboardUpdatePayload(packet.payload, &host, &clipboard, &formats) &&
-                    host == "local" && clipboard == id && formats == std::vector<std::string>{files ? "file" : "text/plain"},
+                    flow::parseClipboardUpdatePayload(packet.payload, &host, &clipboard, &formats) && host == "local" &&
+                    clipboard == id && formats == std::vector<std::string>{files ? "file" : "text/plain"},
                 "explicit advertisement changed the encrypted clipboard update");
     }
 }
@@ -497,21 +508,23 @@ void testExplicitAdvertisementFailureKeepsState() {
         session.state.localFileClipboardId = "previous-files";
         session.state.localFileDescriptors = {source.descriptor};
         std::string message = "unchanged";
-        const auto result = files
-            ? cli::sendClipboardFileControlFrames(*session.writer, session.keyId, session.key, "local", session.state,
-                                                 {"file-hex=" + flow::bytesToHex(source.path)}, &message)
-            : cli::sendClipboardControlFrames(*session.writer, session.keyId, session.key, "local", session.state,
-                                             {"hex=68656c6c6f"}, &message);
+        const auto result =
+            files ? cli::sendClipboardFileControlFrames(*session.writer, session.keyId, session.key, "local",
+                                                        session.state, {"file-hex=" + flow::bytesToHex(source.path)},
+                                                        &message)
+                  : cli::sendClipboardControlFrames(*session.writer, session.keyId, session.key, "local", session.state,
+                                                    {"hex=68656c6c6f"}, &message);
         require(result == "error ClipboardUpdate write failed\n" && session.writer->failed() &&
-                    !session.writer->pending() && message == "unchanged", "advertisement failure was not reported");
+                    !session.writer->pending() && message == "unchanged",
+                "advertisement failure was not reported");
         require(session.state.localClipboardId == "previous" && session.state.localFormat == "text/plain" &&
                     session.state.localData == "keep" && session.state.localFileClipboardId == "previous-files" &&
                     session.state.localFileDescriptors.size() == 1 &&
                     session.state.localFileDescriptors[0].filePath == source.path,
                 "failed advertisement replaced the previous clipboard state");
         char byte;
-        require(recv(session.receiver.get(), &byte, 1, MSG_DONTWAIT) == 0 &&
-                    !session.writer->sendControlFrame("later"), "failed advertisement left the stream writable");
+        require(recv(session.receiver.get(), &byte, 1, MSG_DONTWAIT) == 0 && !session.writer->sendControlFrame("later"),
+                "failed advertisement left the stream writable");
     }
 }
 
@@ -542,7 +555,8 @@ void testExplicitPacketAndCompletionFailuresCloseSession() {
         session.inject(flow::makeClipboardUpdateBody("remote", "clip", {"text/plain"}));
         require(session.writer->failed() && session.state.clipboardSessionFailed && !session.state.requestActive &&
                     !cli::serviceClipboardSession(*session.writer, session.keyId, session.key, "local", session.state,
-                                                  session.err), "clipboard request write failure did not end the session");
+                                                  session.err),
+                "clipboard request write failure did not end the session");
     }
     {
         cli::AsyncSessionWriter::Limits limits;
@@ -562,12 +576,12 @@ void testExplicitPacketAndCompletionFailuresCloseSession() {
                     !session.state.requestActive && session.state.remoteFiles.empty(),
                 "prepared-frame rejection did not cancel clipboard state and close the stream");
         char byte;
-        require(recv(session.receiver.get(), &byte, 1, MSG_DONTWAIT) == 0 &&
-                    !session.writer->queueFrame("late"), "prepared-frame failure allowed later output");
+        require(recv(session.receiver.get(), &byte, 1, MSG_DONTWAIT) == 0 && !session.writer->queueFrame("late"),
+                "prepared-frame failure allowed later output");
     }
 }
 
-} // namespace
+}  // namespace
 
 int main() {
     try {

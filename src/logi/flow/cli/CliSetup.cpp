@@ -1,7 +1,7 @@
 #include "logi/flow/cli/CliSetup.hpp"
 
-#include "logi/flow/cli/CliCommon.hpp"
 #include "logi/flow/cli/CliCommandOptions.hpp"
+#include "logi/flow/cli/CliCommon.hpp"
 #include "logi/flow/cli/CliUsage.hpp"
 #include "logi/flow/cli/DaemonSettings.hpp"
 #include "logi/flow/cli/DeviceIdentity.hpp"
@@ -29,7 +29,7 @@ void listDevices(const std::vector<HidRawDeviceInfo>& devices, std::ostream& out
                  const std::vector<std::size_t>& indices, SetupDeviceRole role,
                  const std::optional<ConfiguredFlowDevice>& configured) {
     out << (role == SetupDeviceRole::Mouse ? "Available Logitech mice:\n"
-                                          : "Available Logitech keyboard link devices:\n");
+                                           : "Available Logitech keyboard link devices:\n");
     const auto configuredDevice = configuredSetupDeviceIndex(devices, indices, configured);
     for (std::size_t setupIndex = 0; setupIndex < indices.size(); ++setupIndex) {
         const std::size_t deviceIndex = indices[setupIndex];
@@ -107,12 +107,11 @@ std::optional<std::size_t> promptForDevice(const char* prompt, const std::vector
     response = trim(response);
     if (response.empty())
         return defaultIndex;
-    return parseDeviceIndex(response, devices, indices, role,
-                            err, role == SetupDeviceRole::Mouse ? "--mouse" : "--keyboard");
+    return parseDeviceIndex(response, devices, indices, role, err,
+                            role == SetupDeviceRole::Mouse ? "--mouse" : "--keyboard");
 }
 
-std::optional<bool> promptForLinkDevice(bool defaultEnabled, std::istream& in, std::ostream& out,
-                                        std::ostream& err) {
+std::optional<bool> promptForLinkDevice(bool defaultEnabled, std::istream& in, std::ostream& out, std::ostream& err) {
     while (true) {
         out << "Enable a keyboard link device? [" << (defaultEnabled ? "Y/n" : "y/N") << "] " << std::flush;
         std::string response;
@@ -148,8 +147,8 @@ bool confirmStart(std::istream& in, std::ostream& out) {
 
 }  // namespace
 
-int runSetup(const SetupOptions& options, SetupRuntime& runtime, std::istream& in, std::ostream& out,
-             std::ostream& err, bool* startDaemon) {
+int runSetup(const SetupOptions& options, SetupRuntime& runtime, std::istream& in, std::ostream& out, std::ostream& err,
+             bool* startDaemon) {
     if (startDaemon != nullptr)
         *startDaemon = false;
     const bool dryRun = options.dryRun;
@@ -181,8 +180,8 @@ int runSetup(const SetupOptions& options, SetupRuntime& runtime, std::istream& i
     bool keyboardWasSelected = false;
 
     if (options.mouseIndex) {
-        selectedMouse = parseDeviceIndex(*options.mouseIndex, devices, mouseIndices, SetupDeviceRole::Mouse, err,
-                                         "--mouse");
+        selectedMouse =
+            parseDeviceIndex(*options.mouseIndex, devices, mouseIndices, SetupDeviceRole::Mouse, err, "--mouse");
         if (!selectedMouse)
             return 2;
         mouseWasSelected = true;
@@ -227,9 +226,9 @@ int runSetup(const SetupOptions& options, SetupRuntime& runtime, std::istream& i
         } else if (interactive) {
             if (!selectedKeyboard && keyboardIndices.size() == 1)
                 selectedKeyboard = keyboardIndices.front();
-            const auto selection = promptForDevice("Keyboard link device index (Enter keeps the current device)",
-                                                   devices, keyboardIndices, SetupDeviceRole::Keyboard, selectedKeyboard,
-                                                   in, out, err);
+            const auto selection =
+                promptForDevice("Keyboard link device index (Enter keeps the current device)", devices, keyboardIndices,
+                                SetupDeviceRole::Keyboard, selectedKeyboard, in, out, err);
             if (!selection)
                 return 2;
             selectedKeyboard = selection;

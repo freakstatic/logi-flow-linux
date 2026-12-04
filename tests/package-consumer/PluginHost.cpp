@@ -1,4 +1,5 @@
 #include <openssl/evp.h>
+
 #include <dlfcn.h>
 
 bool hostCryptoWorks() {

@@ -77,7 +77,7 @@ HidSwitchResult switchDiscoveredHidToChannel(std::uint32_t channel, std::optiona
                                              bool dryRun, std::ostream* err, const std::string& onlyPath = {});
 HidSwitchResult switchAllDiscoveredHidToChannel(std::uint32_t channel, int timeoutMs, bool dryRun, std::ostream* err);
 std::optional<int> inferFlowChannelFromHidDevice(const std::string& path, int timeoutMs, std::ostream* err,
-                                                  std::string* message = nullptr, HidppDiscoveryCache* cache = nullptr);
+                                                 std::string* message = nullptr, HidppDiscoveryCache* cache = nullptr);
 std::optional<int> inferHidSwitchChannelFromDaemon(const Args& args, std::ostream& err);
 int commandHidSwitch(const Args& args, std::ostream& out, std::ostream& err);
 

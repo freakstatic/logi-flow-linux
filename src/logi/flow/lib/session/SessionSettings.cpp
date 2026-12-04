@@ -1,5 +1,8 @@
 #include "logi/flow/lib/session/SessionSettings.hpp"
 
+#include <algorithm>
+#include <array>
+
 namespace logi::flow::session {
 namespace {
 
@@ -9,17 +12,17 @@ bool confirmsPeerRows(const lib::SettingsReplyPlan& topology) {
 }
 
 bool canReconcileVacantLocalRow(const std::vector<lib::SettingsRow>& rows, const SettingsPeerContext& peer,
-                              std::uint32_t receivedCounter, const SettingsReconciliationContext& context) {
+                                std::uint32_t receivedCounter, const SettingsReconciliationContext& context) {
     // Native Device::SetSettings (2.9.994631, 0x1414002bb..0x141400457)
     // inserts its own host into a vacant slot and advances the revision. Limit
     // this new path to a canonical peer-only table from the handshaken peer;
     // occupied/ambiguous topologies keep their existing policy.
     if (!context.peerFlowEnabled || !context.senderChannel || *context.senderChannel != peer.peerChannel ||
         peer.localChannel == peer.peerChannel || peer.localChannel > 2 || peer.peerChannel > 2 ||
-        receivedCounter < context.localCounter || rows.size() != 3 ||
-        peer.localHostName.empty() || peer.peerHostName.empty() || peer.localHostName == peer.peerHostName)
+        receivedCounter < context.localCounter || rows.size() != 3 || peer.localHostName.empty() ||
+        peer.peerHostName.empty() || peer.localHostName == peer.peerHostName)
         return false;
-    bool channels[3]{};
+    std::array<bool, 3> channels{};
     for (const auto& row : rows) {
         if (row.isCompact || row.channel > 2 || channels[row.channel] || row.enabled != 1 ||
             (row.channel == peer.peerChannel ? row.hostName != peer.peerHostName : !row.hostName.empty()))
@@ -81,8 +84,7 @@ OutboundSettingsPlan planOutboundSettings(const std::vector<lib::SettingsRow>& r
         plan.action = OutboundSettingsPlan::Action::RemoveFromFlow;
     } else if (reconciliation.localRowReplied &&
                (!reconciliation.peerFlowEnabled || !reconciliation.senderChannel ||
-                *reconciliation.senderChannel != peer.peerChannel ||
-                receivedCounter < reconciliation.localCounter)) {
+                *reconciliation.senderChannel != peer.peerChannel || receivedCounter < reconciliation.localCounter)) {
         plan.peerRowsConfirmed = false;
         plan.action = OutboundSettingsPlan::Action::Defer;
     } else if (mode != OutboundSettingsMode::PostRemovePairing && !peerAlreadyConfirmed &&
@@ -92,9 +94,8 @@ OutboundSettingsPlan planOutboundSettings(const std::vector<lib::SettingsRow>& r
         plan.sendReply = true;
         plan.reply.counter = lib::SettingsCounterValue(receivedCounter + 1);
         // Preserve the peer's keyboard mapping, including an unset mapping.
-        for (const auto& row : rows)
-            if (row.channel == peer.peerChannel)
-                plan.reply.peerKeyboardChannel = lib::KeyboardChannelId(row.keyboardChannel);
+        if (const auto row = std::ranges::find(rows, peer.peerChannel, &lib::SettingsRow::channel); row != rows.end())
+            plan.reply.peerKeyboardChannel = lib::KeyboardChannelId(row->keyboardChannel);
     } else if (mode == OutboundSettingsMode::SavedReconnect) {
         if (!peerAlreadyConfirmed && !plan.peerRowsConfirmed) {
             plan.action = OutboundSettingsPlan::Action::DeferProvisional;

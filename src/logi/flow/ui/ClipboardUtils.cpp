@@ -1,8 +1,8 @@
 #include "logi/flow/ui/ClipboardUtils.hpp"
 
 #include <QDateTime>
-#include <QFileInfo>
 #include <QDir>
+#include <QFileInfo>
 #include <QSet>
 
 #include <limits>
@@ -85,8 +85,7 @@ bool decodeHexField(const QString& field, QByteArray* decoded) {
 bool parseBoundedInteger(const QString& value, std::uint64_t maximum, int* parsed) {
     bool ok = false;
     const qlonglong number = value.toLongLong(&ok);
-    if (!ok || number < 0 || static_cast<std::uint64_t>(number) > maximum ||
-        number > std::numeric_limits<int>::max())
+    if (!ok || number < 0 || static_cast<std::uint64_t>(number) > maximum || number > std::numeric_limits<int>::max())
         return false;
     if (parsed != nullptr)
         *parsed = static_cast<int>(number);
@@ -114,103 +113,103 @@ bool clipboardAckSucceeded(const QString& response) {
 }
 
 bool ClipboardTransferState::beginRemote(const QString& id) {
-    if (id.isEmpty() || id == m_acknowledgedId || id == m_supersededId || id == m_supersededPendingId ||
-        !m_remoteId.isEmpty())
+    if (id.isEmpty() || id == _acknowledged_id || id == _superseded_id || id == _superseded_pending_id ||
+        !_remote_id.isEmpty())
         return false;
-    ++m_generation;
-    m_remoteId = id;
-    if (id != m_appliedId) {
-        m_committedSignature.clear();
-        ++m_uploadToken;
-        m_uploadSignature.clear();
+    ++_generation;
+    _remote_id = id;
+    if (id != _applied_id) {
+        _committed_signature.clear();
+        ++_upload_token;
+        _upload_signature.clear();
     }
-    m_ack = id == m_appliedId;
-    m_pull = !m_ack;
+    _ack = id == _applied_id;
+    _pull = !_ack;
     return true;
 }
 
 void ClipboardTransferState::remoteApplied() {
-    m_appliedId = m_remoteId;
-    m_pull = false;
-    m_ack = !m_remoteId.isEmpty();
+    _applied_id = _remote_id;
+    _pull = false;
+    _ack = !_remote_id.isEmpty();
 }
 
 void ClipboardTransferState::remoteApplicationRejected() {
-    if (m_appliedId == m_remoteId)
-        m_appliedId.clear();
-    m_ack = false;
+    if (_applied_id == _remote_id)
+        _applied_id.clear();
+    _ack = false;
 }
 
 bool ClipboardTransferState::acknowledge(const QString& response) {
-    const bool success = m_ack && clipboardAckSucceeded(response);
+    const bool success = _ack && clipboardAckSucceeded(response);
     if (success)
-        m_acknowledgedId = m_remoteId;
+        _acknowledged_id = _remote_id;
     resetRemote();
     return success;
 }
 
 void ClipboardTransferState::resetRemote() {
-    ++m_generation;
-    m_pull = m_ack = false;
-    m_remoteId.clear();
+    ++_generation;
+    _pull = _ack = false;
+    _remote_id.clear();
 }
 
 void ClipboardTransferState::localChanged(const QString& pendingId) {
-    m_supersededId = m_remoteId.isEmpty() ? pendingId : m_remoteId;
-    m_supersededPendingId = pendingId;
+    _superseded_id = _remote_id.isEmpty() ? pendingId : _remote_id;
+    _superseded_pending_id = pendingId;
     resetRemote();
-    ++m_uploadToken;
-    m_uploadSignature.clear();
+    ++_upload_token;
+    _upload_signature.clear();
 }
 
 void ClipboardTransferState::resetConnection() {
     resetRemote();
-    m_appliedId.clear();
-    m_acknowledgedId.clear();
-    m_supersededId.clear();
-    m_supersededPendingId.clear();
-    ++m_uploadToken;
-    m_uploadSignature.clear();
-    m_committedSignature.clear();
+    _applied_id.clear();
+    _acknowledged_id.clear();
+    _superseded_id.clear();
+    _superseded_pending_id.clear();
+    ++_upload_token;
+    _upload_signature.clear();
+    _committed_signature.clear();
 }
 
 quint64 ClipboardTransferState::beginUpload(const QString& signature) {
-    if (signature.isEmpty() || signature == m_committedSignature || signature == m_uploadSignature)
+    if (signature.isEmpty() || signature == _committed_signature || signature == _upload_signature)
         return 0;
-    m_uploadSignature = signature;
-    return ++m_uploadToken;
+    _upload_signature = signature;
+    return ++_upload_token;
 }
 
 bool ClipboardTransferState::finishUpload(quint64 token, bool success) {
-    if (token == 0 || token != m_uploadToken || m_uploadSignature.isEmpty())
+    if (token == 0 || token != _upload_token || _upload_signature.isEmpty())
         return false;
     if (success)
-        m_committedSignature = m_uploadSignature;
-    m_uploadSignature.clear();
+        _committed_signature = _upload_signature;
+    _upload_signature.clear();
     return success;
 }
 
 void ClipboardTransferState::rememberAppliedSignature(const QString& signature) {
-    ++m_uploadToken;
-    m_uploadSignature.clear();
-    m_committedSignature = signature;
+    ++_upload_token;
+    _upload_signature.clear();
+    _committed_signature = signature;
 }
 
 bool ClipboardTransferState::acceptsRemote(quint64 generation) const {
-    return generation == m_generation && !m_remoteId.isEmpty();
+    return generation == _generation && !_remote_id.isEmpty();
 }
 
-ClipboardControlRequest::Result ClipboardControlRequest::complete(
-    ClipboardTransferState& state, bool validResponse, const QString& response) {
-    if (m_completed)
+ClipboardControlRequest::Result ClipboardControlRequest::complete(ClipboardTransferState& state, bool validResponse,
+                                                                  const QString& response) {
+    if (_completed)
         return Result::AlreadyCompleted;
-    m_completed = true;
-    if (m_uploadToken != 0) {
+    _completed = true;
+    if (_upload_token != 0) {
         const bool success = validResponse && (response == "ok" || response.startsWith("ok "));
-        return state.finishUpload(m_uploadToken, success) ? Result::UploadAccepted : Result::UploadRejected;
+        return state.finishUpload(_upload_token, success) ? Result::UploadAccepted : Result::UploadRejected;
     }
-    if (m_remote) {
-        if (!state.acceptsRemote(m_generation))
+    if (_remote) {
+        if (!state.acceptsRemote(_generation))
             return Result::Stale;
         if (!validResponse)
             state.resetRemote();
@@ -222,9 +221,9 @@ bool writeClipboardFile(const QByteArray& data, const ClipboardFileWriteOperatio
     return operations.open() && operations.write(data) == data.size() && operations.commit();
 }
 
-std::unique_ptr<QTemporaryDir> materializeClipboardFiles(
-    ClipboardTransferState& state, const QVector<ReceivedClipboardFile>& files,
-    const ClipboardFileOperations& operations) {
+std::unique_ptr<QTemporaryDir> materializeClipboardFiles(ClipboardTransferState& state,
+                                                         const QVector<ReceivedClipboardFile>& files,
+                                                         const ClipboardFileOperations& operations) {
     const quint64 generation = state.generation();
     const auto fail = [&state]() -> std::unique_ptr<QTemporaryDir> {
         state.resetRemote();

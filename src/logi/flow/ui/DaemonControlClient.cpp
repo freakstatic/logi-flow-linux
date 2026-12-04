@@ -9,12 +9,19 @@
 namespace logi::flow::ui {
 
 void DaemonControlClient::send(const QString& command, quint16 port, int timeoutMs, Completion completion) {
+    if (port == 0 || timeoutMs <= 0) {
+        if (completion)
+            completion({command, {}, false});
+        return;
+    }
     struct Request {
+        QString command;
         QByteArray response;
+        Completion completion;
         bool completed = false;
         bool overflow = false;
     };
-    auto request = std::make_shared<Request>();
+    auto request = std::make_shared<Request>(Request{command, {}, std::move(completion), false, false});
     auto* socket = new QTcpSocket(this);
     // Bound Qt's socket buffer as well as our accumulated response.
     socket->setReadBufferSize(kMaxResponseBytes + 1);
@@ -28,17 +35,23 @@ void DaemonControlClient::send(const QString& command, quint16 port, int timeout
         }
         request->response.append(incoming);
     };
-    const auto finish = [socket, request, command, completion = std::move(completion)](bool success) {
+    const auto finish = [socket, request](bool success) {
         if (std::exchange(request->completed, true))
             return;
         const auto text = QString::fromUtf8(request->response).trimmed();
         const bool valid = success && !request->overflow && !text.isEmpty();
         socket->abort();
         socket->deleteLater();
-        completion({command, text, valid});
+        auto done = std::exchange(request->completion, {});
+        if (done)
+            done({request->command, text, valid});
     };
-    connect(socket, &QTcpSocket::connected, this, [socket, command] {
-        socket->write(command.toUtf8());
+    connect(socket, &QTcpSocket::connected, this, [socket, request] {
+        const auto payload = request->command.toUtf8();
+        if (socket->write(payload) != payload.size()) {
+            socket->abort();
+            return;
+        }
         socket->flush();
     });
     connect(socket, &QTcpSocket::readyRead, this, [appendAvailable, request, finish] {

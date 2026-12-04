@@ -35,7 +35,8 @@ int main() {
             auto device = std::async(std::launch::async, [&] {
                 require(cli::fdReadable(pair[1].get(), 1000), "binary fixture command not sent");
                 std::array<char, 20> report{};
-                require(read(pair[1].get(), report.data(), report.size()) == 20, "binary fixture report length changed");
+                require(read(pair[1].get(), report.data(), report.size()) == 20,
+                        "binary fixture report length changed");
                 require(Bytes(report.data(), 4) == Bytes("\x11\xff\x09\x18", 4), "binary fixture header changed");
                 for (std::size_t i = 4; i < report.size(); ++i)
                     require(report[i] == (i - 4 < params.size() ? params[i - 4] : '\0'),

@@ -2,8 +2,8 @@
 
 #include "logi/flow/control/FlowStatus.hpp"
 
-#include <QMetaType>
 #include <QMap>
+#include <QMetaType>
 #include <QString>
 #include <QStringList>
 
@@ -38,6 +38,7 @@ struct PeerStatus {
     ClipboardStatus clipboard;
     control::FlowStatus flow;
     quint64 ackRequestId = 0;
+    std::optional<int> horizontalSide;
 
     [[nodiscard]] bool hasIdentity() const;
     [[nodiscard]] bool sameIdentity(const PeerStatus& other) const;
@@ -60,7 +61,7 @@ struct DaemonStatus {
     StatusChannel localChannel;
     quint64 sessionFrames = 0;
     QString sessionKeyId;
-    PeerStatus peer; // Legacy top-level fields remain the fallback for old daemons.
+    PeerStatus peer;  // Legacy top-level fields remain the fallback for old daemons.
     std::vector<PeerStatus> peers;
     ClipboardStatus clipboard;
     control::FlowStatus flow;
@@ -84,13 +85,16 @@ struct PeerTopology {
     bool showBridge = false;
 };
 
-enum class HorizontalPeerSide { Left, Right };
+enum class HorizontalPeerSide {
+    Left,
+    Right
+};
 
 [[nodiscard]] std::optional<DaemonStatus> parseDaemonStatus(const QString& response);
 [[nodiscard]] PeerTopology peerTopology(const DaemonStatus& status);
 // Pure targeted command policy; never falls back to selected/first peer.
-[[nodiscard]] std::optional<QString> targetedPeerCommand(const DaemonStatus& status,
-                                                        const QString& action, const QString& peerId);
+[[nodiscard]] std::optional<QString> targetedPeerCommand(const DaemonStatus& status, const QString& action,
+                                                         const QString& peerId);
 [[nodiscard]] QString channelText(StatusChannel channel, const QString& unknown = QStringLiteral("unknown"));
 [[nodiscard]] QString easySwitchChannelText(StatusChannel channel, const QString& unknown = QStringLiteral("unknown"));
 
@@ -111,26 +115,28 @@ struct StatusEvents {
 // not re-parse text, replay a cursor movement, or consume an acknowledgement.
 class DaemonStatusModel {
 public:
-    DaemonStatusModel() { m_status.daemonAvailable = false; }
+    DaemonStatusModel() { _status.daemonAvailable = false; }
     StatusEvents accept(DaemonStatus status);
     // Retain saved identity/settings, but discard all live session facts.
     void connectionLost();
-    [[nodiscard]] bool hasStatus() const { return m_hasStatus; }
-    [[nodiscard]] const DaemonStatus& status() const { return m_status; }
-    [[nodiscard]] const PeerTopology& topology() const { return m_topology; }
+    [[nodiscard]] bool hasStatus() const { return _has_status; }
+    [[nodiscard]] const DaemonStatus& status() const { return _status; }
+    [[nodiscard]] const PeerTopology& topology() const { return _topology; }
     [[nodiscard]] const PeerStatus& primaryPeer() const;
     [[nodiscard]] QString peerSessionIdentity() const;
     [[nodiscard]] std::optional<HorizontalPeerSide> inferredPeerSide() const;
 
 private:
-    DaemonStatus m_status;
-    PeerTopology m_topology;
-    bool m_hasStatus = false;
-    bool m_suppressNextEvents = false;
-    quint64 m_lastMoveSequence = 0;
-    quint64 m_lastAckSequence = 0;
-    struct EventCursor { quint64 move = 0, ack = 0; };
-    QMap<QString, EventCursor> m_peerCursors;
+    DaemonStatus _status;
+    PeerTopology _topology;
+    bool _has_status = false;
+    bool _suppress_next_events = false;
+    quint64 _last_move_sequence = 0;
+    quint64 _last_ack_sequence = 0;
+    struct EventCursor {
+        quint64 move = 0, ack = 0;
+    };
+    QMap<QString, EventCursor> _peer_cursors;
 };
 
 }  // namespace logi::flow::ui

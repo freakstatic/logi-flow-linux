@@ -1,4 +1,5 @@
 #include "logi/flow/lib/FlowProtocol.hpp"
+
 #include "fixtures/SettingsCounterEvidence.hpp"
 
 #include <algorithm>
@@ -59,8 +60,8 @@ struct NativeSettings {
 
 NativeSettings nativeSettings(const Bytes& payload) {
     Reader reader{payload};
-    reader.u32(); // deviceId
-    reader.u32(); // serialNumber
+    reader.u32();  // deviceId
+    reader.u32();  // serialNumber
     NativeSettings parsed;
     parsed.channel = reader.u32();
     parsed.counter = reader.u32();
@@ -94,8 +95,8 @@ void testBuilders() {
             if (local == peer || (local == 0 && peer == 3) || (local == 3 && peer == 0))
                 continue;
             for (const bool enabled : {false, true}) {
-                const auto payload = settingsPayload(flow::makeSettingsBody(
-                    "linux", local, "windows", peer, 100, enabled, !enabled, 7, 8));
+                const auto payload = settingsPayload(
+                    flow::makeSettingsBody("linux", local, "windows", peer, 100, enabled, !enabled, 7, 8));
                 const auto native = nativeSettings(payload);
                 require(native.channel == local && native.counter == 100 && native.layout == "horizontal",
                         "native Settings header changed");
@@ -113,14 +114,17 @@ void testBuilders() {
                         require(row.hostName.empty() && row.keyboardChannel == 0xffffffffu && row.enabled == 1,
                                 "vacant third slot lost");
                 }
-                const auto removal = nativeSettings(settingsPayload(flow::makeRemoveFromFlowSettingsBody(local, peer, 101)));
+                const auto removal =
+                    nativeSettings(settingsPayload(flow::makeRemoveFromFlowSettingsBody(local, peer, 101)));
                 for (const auto& row : removal.rows)
-                    require(row.keyboardChannel == 0xffffffffu &&
+                    require(
+                        row.keyboardChannel == 0xffffffffu &&
                             row.hostName == (row.channel == local || row.channel == peer ? "--remove-from-flow" : ""),
-                            "removal row fields changed");
+                        "removal row fields changed");
             }
         }
-        const auto alone = nativeSettings(settingsPayload(flow::makeSettingsBody("linux", local, "", local, 1, true, true)));
+        const auto alone =
+            nativeSettings(settingsPayload(flow::makeSettingsBody("linux", local, "", local, 1, true, true)));
         unsigned vacant = 0;
         for (const auto& row : alone.rows) {
             vacant += row.hostName.empty();
@@ -134,8 +138,8 @@ void testBuilders() {
 
     // A keyboard can use host index zero even if the mouse uses another slot.
     // Native Settings::GetKeyboardChannel returns this field verbatim to HID++.
-    const auto zeroKeyboard = nativeSettings(settingsPayload(
-        flow::makeSettingsBody("linux", 1, "windows", 2, 100, true, true, 0, 2)));
+    const auto zeroKeyboard =
+        nativeSettings(settingsPayload(flow::makeSettingsBody("linux", 1, "windows", 2, 100, true, true, 0, 2)));
     require(zeroKeyboard.flags[5] == 1, "keyboard host index zero disabled keyboard linking");
     require(zeroKeyboard.rows[1].channel == 1 && zeroKeyboard.rows[1].keyboardChannel == 0,
             "keyboard host index zero was replaced with the mouse slot");
@@ -154,8 +158,8 @@ void testEvidenceAndBounds() {
             require(rows.size() == 3, "native evidence lost rows");
             for (unsigned i = 0; i < 3; ++i)
                 require(!rows[i].isCompact && rows[i].channel == native.rows[i].channel &&
-                        rows[i].keyboardChannel == native.rows[i].keyboardChannel &&
-                        rows[i].hostName == native.rows[i].hostName && rows[i].enabled == native.rows[i].enabled,
+                            rows[i].keyboardChannel == native.rows[i].keyboardChannel &&
+                            rows[i].hostName == native.rows[i].hostName && rows[i].enabled == native.rows[i].enabled,
                         "production parser differs from native evidence");
             for (std::size_t size = 0; size < payload.size(); ++size)
                 require(flow::parseSettingsRows(payload.substr(0, size)).empty(), "truncated Settings accepted");
@@ -186,28 +190,32 @@ void testTemplates() {
     auto rows = flow::parseSettingsRows(flow::hexToBytes(settings_evidence::increment[0].payloadHex));
     require(rows[0].keyboardChannel == 0xffffffffu, "first-row sentinel discarded");
     const auto originalFirst = rows[0];
-    const auto native = nativeSettings(settingsPayload(flow::makeSettingsBodyFromTemplateRows(
-        rows, "DESKTOP-BHSEAP9", 1, 1, "third-host", 2, 2, 102, true, true)));
+    const auto native = nativeSettings(settingsPayload(
+        flow::makeSettingsBodyFromTemplateRows(rows, "DESKTOP-BHSEAP9", 1, 1, "third-host", 2, 2, 102, true, true)));
     require(native.rows[0].keyboardChannel == originalFirst.keyboardChannel &&
-            native.rows[0].hostName == originalFirst.hostName, "unmodified first row not preserved");
+                native.rows[0].hostName == originalFirst.hostName,
+            "unmodified first row not preserved");
     for (const auto keyboard : {0u, 7u, 0xffffffffu}) {
         rows[0].keyboardChannel = keyboard;
         rows[0].enabled = 0;
-        rows[0].isCompact = true; // Legacy source input must still serialize a full row.
+        rows[0].isCompact = true;  // Legacy source input must still serialize a full row.
         const auto preserved = nativeSettings(settingsPayload(flow::makeSettingsBodyFromTemplateRows(
             rows, "DESKTOP-BHSEAP9", 1, 1, "third-host", 2, 2, 102, true, true)));
         require(preserved.rows[0].keyboardChannel == keyboard && preserved.rows[0].enabled == 0,
                 "untouched template row was normalized or compacted");
     }
     // Empty template is the existing inbound-unparsed fallback, not zero rows.
-    nativeSettings(settingsPayload(flow::makeSettingsBodyFromTemplateRows(
-        {}, "linux", 0, 1, "windows", 1, 1, 103, true, true)));
+    nativeSettings(
+        settingsPayload(flow::makeSettingsBodyFromTemplateRows({}, "linux", 0, 1, "windows", 1, 1, 103, true, true)));
     rows.push_back({false, 3, 3, "fourth-host", 1});
     require(flow::makeSettingsBodyFromTemplateRows(rows, "linux", 0, 1, "windows", 1, 1, 1, true, true).empty(),
             "four-row template serialized");
     std::string error;
     require(flow::makeSettingsDeviceDataFrameFromTemplateRows(rows, "linux", 0, 1, "windows", 1, 1, 1, true, true,
-                Bytes(32, 'B'), Bytes(32, 'K'), {}, Bytes(32, 'I'), Bytes(32, 'S'), &error).empty() && !error.empty(),
+                                                              Bytes(32, 'B'), Bytes(32, 'K'), {}, Bytes(32, 'I'),
+                                                              Bytes(32, 'S'), &error)
+                    .empty() &&
+                !error.empty(),
             "invalid template wrapped into an encrypted frame");
     rows.pop_back();
     rows[2].channel = rows[1].channel;
@@ -216,20 +224,22 @@ void testTemplates() {
 }
 
 void testHeartbeat() {
-    const auto packet = flow::parseFarsPacketResult(flow::buildHeartbeatBody(0x0102030405060708LL, 0x1112131415161718LL));
+    const auto packet =
+        flow::parseFarsPacketResult(flow::buildHeartbeatBody(0x0102030405060708LL, 0x1112131415161718LL));
     require(bool(packet) && packet.value().klass == "HeartbeatPacket" &&
-            packet.value().payload == flow::hexToBytes("01020304050607081112131415161718"),
+                packet.value().payload == flow::hexToBytes("01020304050607081112131415161718"),
             "heartbeat is not two big-endian i64s");
     const auto negative = flow::parseFarsPacketResult(flow::buildHeartbeatBody(-1, 0));
     require(bool(negative) && negative.value().payload == flow::hexToBytes("ffffffffffffffff0000000000000000"),
             "heartbeat signed timestamp encoding changed");
     std::string error;
-    const auto wire = flow::makeHeartbeatFrame(0x0102030405060708LL, 0x1112131415161718LL,
-                                              Bytes(32, 'I'), Bytes(32, 'K'), &error);
+    const auto wire =
+        flow::makeHeartbeatFrame(0x0102030405060708LL, 0x1112131415161718LL, Bytes(32, 'I'), Bytes(32, 'K'), &error);
     flow::Frame frame;
     Bytes plaintext;
-    require(flow::parseMarconiFrame(wire, &frame, &error) &&
-            flow::decryptAesGcm(frame, Bytes(32, 'K'), &plaintext, &error), "heartbeat frame failed");
+    require(
+        flow::parseMarconiFrame(wire, &frame, &error) && flow::decryptAesGcm(frame, Bytes(32, 'K'), &plaintext, &error),
+        "heartbeat frame failed");
     const auto offset = flow::plaintextPacketOffset(plaintext);
     require(offset && plaintext.substr(*offset) == flow::buildHeartbeatBody(0x0102030405060708LL, 0x1112131415161718LL),
             "encrypted heartbeat payload changed");
@@ -238,17 +248,16 @@ void testHeartbeat() {
 void testOwnerPayload() {
     const Bytes native = flow::hexToBytes("0100156465736b746f702d706302");
     auto parsed = flow::parseSetOwnerPayloadResult(native);
-    require(bool(parsed) && parsed.value().previousHostName.empty() &&
-                parsed.value().previousOs == 0 && parsed.value().currentHostName == "desktop-pc" &&
-                parsed.value().currentOs == 2,
+    require(bool(parsed) && parsed.value().previousHostName.empty() && parsed.value().previousOs == 0 &&
+                parsed.value().currentHostName == "desktop-pc" && parsed.value().currentOs == 2,
             "native SetOwner previous/current fields changed");
     const auto body = flow::makeSetOwnerBody("desktop-pc");
     const auto packet = flow::parseFarsPacketResult(body);
-    require(bool(packet) && packet.value().klass == "SetOwnerPacket" &&
-                packet.value().payload == native && bool(flow::parseSetOwnerPayloadResult(packet.value().payload)),
+    require(bool(packet) && packet.value().klass == "SetOwnerPacket" && packet.value().payload == native &&
+                bool(flow::parseSetOwnerPayloadResult(packet.value().payload)),
             "SetOwner builder no longer matches its bounded native parser");
-    const auto transition = flow::parseFarsPacketResult(
-        flow::makeSetOwnerBody(flow::SetOwnerPayload{"windows", 1, "linux", 2}));
+    const auto transition =
+        flow::parseFarsPacketResult(flow::makeSetOwnerBody(flow::SetOwnerPayload{"windows", 1, "linux", 2}));
     require(transition && transition.value().payload == flow::hexToBytes("0f77696e646f7773010b6c696e757802"),
             "SetOwner previous/current hostname or OS field order differs from native schema");
     require(flow::makeSetOwnerBody(flow::SetOwnerPayload{"", 0, std::string(1025, 'h'), 2}).empty(),
@@ -268,7 +277,7 @@ void testOwnerPayload() {
 int main() {
     try {
         flow::setConfiguredDeviceIdentity(flow::hexToBytes("0006b0234c477493"));
-        flow::setConfiguredKeyboardIdentity(flow::hexToBytes("0006b35b42c45736")); // Explicit historical fixture.
+        flow::setConfiguredKeyboardIdentity(flow::hexToBytes("0006b35b42c45736"));  // Explicit historical fixture.
         testBuilders();
         testEvidenceAndBounds();
         testTemplates();

@@ -29,15 +29,15 @@ public:
     void start(int side, bool continuous = false, bool guardReturn = false, bool rememberPermission = false,
                bool prepareOnly = false);
     void resume(bool guardReturn = false);
-    void suspend(); // Disable capture, retaining the consented continuous session.
+    void suspend();  // Disable capture, retaining the consented continuous session.
     // Reconfigure at most two distinct sides in the SAME consented session.
     // Disable is acknowledged before replacing barriers; no permission retry.
     void configureSides(QVector<int> sides, quint64 layoutGeneration);
     void cancel(const QString& reason = QStringLiteral("Portal edge cancelled"));
-    bool isActive() const { return m_process != nullptr; }
-    bool hasArmed() const { return m_hasArmed; }
-    bool isSuspended() const { return isActive() && m_suspended; }
-    bool approvalPending() const { return isActive() && m_continuous && !m_prepared; }
+    bool isActive() const { return _process != nullptr; }
+    bool hasArmed() const { return _has_armed; }
+    bool isSuspended() const { return isActive() && _suspended; }
+    bool approvalPending() const { return isActive() && _continuous && !_prepared; }
     static bool compiledIn();
 
 signals:
@@ -52,35 +52,35 @@ private:
     QProcess* detachHelper();
     void fail(const QString& message);
     void sendConfiguration();
-    QString m_program;
-    QProcess* m_process = nullptr;
-    QTimer m_watchdog;
-    QTimer m_lifetime;
-    QTimer m_suspendLimit;
-    QByteArray m_buffer;
-    std::optional<double> m_candidate;
-    int m_side = -1;
-    bool m_armed = false;
-    bool m_continuous = false;
-    bool m_resumePending = false;
-    bool m_guardPending = false;
-    bool m_prepared = true;
-    bool m_hasArmed = false;
-    bool m_suspended = false;
-    bool m_suspendPending = false;
-    quint64 m_generation = 0;
-    QVector<int> m_sides;
-    quint64 m_layoutGeneration = 0;
-    quint64 m_configuration = 0;
-    quint64 m_sentConfiguration = 0;
-    bool m_multiSides = false;
-    bool m_configurationPending = false;
-    bool m_configurationSent = false;
+    QString _program;
+    QProcess* _process = nullptr;
+    QTimer _watchdog;
+    QTimer _lifetime;
+    QTimer _suspend_limit;
+    QByteArray _buffer;
+    std::optional<double> _candidate;
+    int _side = -1;
+    bool _armed = false;
+    bool _continuous = false;
+    bool _resume_pending = false;
+    bool _guard_pending = false;
+    bool _prepared = true;
+    bool _has_armed = false;
+    bool _suspended = false;
+    bool _suspend_pending = false;
+    quint64 _generation = 0;
+    QVector<int> _sides;
+    quint64 _layout_generation = 0;
+    quint64 _configuration = 0;
+    quint64 _sent_configuration = 0;
+    bool _multi_sides = false;
+    bool _configuration_pending = false;
+    bool _configuration_sent = false;
 };
 
 // Main.cpp calls this BEFORE constructing QApplication/MainWindow. It needs
 // only QCoreApplication and cannot talk to the Flow daemon.
-int runPortalEdgeHelper(int side, bool continuous = false, bool guardReturn = false,
-                       bool rememberPermission = false, bool prepareOnly = false);
+int runPortalEdgeHelper(int side, bool continuous = false, bool guardReturn = false, bool rememberPermission = false,
+                        bool prepareOnly = false);
 
 }  // namespace logi::flow::ui

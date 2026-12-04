@@ -4,12 +4,13 @@
 #include <QEventLoop>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QTimer>
 #include <QSocketNotifier>
+#include <QTimer>
+
 #include <unistd.h>
 
-#include <cmath>
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -17,19 +18,22 @@
 namespace logi::flow::ui {
 struct PortalEdgeDetectorTestAccess {
     static void shortenLimits(PortalEdgeDetector& detector) {
-        detector.m_watchdog.setInterval(150);
-        detector.m_lifetime.setInterval(350);
+        detector._watchdog.setInterval(150);
+        detector._lifetime.setInterval(350);
     }
     static bool detached(const PortalEdgeDetector& detector) {
-        return !detector.m_process && !detector.m_candidate && !detector.m_watchdog.isActive() &&
-               !detector.m_lifetime.isActive() && !detector.m_suspendLimit.isActive();
+        return !detector._process && !detector._candidate && !detector._watchdog.isActive() &&
+               !detector._lifetime.isActive() && !detector._suspend_limit.isActive();
     }
-    static quint64 generation(const PortalEdgeDetector& detector) { return detector.m_generation; }
+    static quint64 generation(const PortalEdgeDetector& detector) { return detector._generation; }
 };
-}
+}  // namespace logi::flow::ui
 
 namespace {
-void require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
+void require(bool value, const char* message) {
+    if (!value)
+        throw std::runtime_error(message);
+}
 void output(QJsonObject row) {
     std::cout << QJsonDocument(row).toJson(QJsonDocument::Compact).constData() << '\n' << std::flush;
 }
@@ -40,22 +44,39 @@ void spin(int ms) {
 }
 int fakeHelper(int side) {
     const auto mode = qEnvironmentVariable("FLOW_PORTAL_TEST_MODE");
-    if (mode == "bad-json") { std::cout << "invalid\n" << std::flush; return 0; }
-    if (mode == "unarmed") { output({{"event", "edge"}, {"side", side}, {"position", .5}}); return 0; }
+    if (mode == "bad-json") {
+        std::cout << "invalid\n" << std::flush;
+        return 0;
+    }
+    if (mode == "unarmed") {
+        output({{"event", "edge"}, {"side", side}, {"position", .5}});
+        return 0;
+    }
     output({{"event", "armed"}});
     auto edge = [side, mode] {
-        output({{"event", "edge"}, {"side", mode == "wrong-side" ? (side + 1) % 4 : side},
+        output({{"event", "edge"},
+                {"side", mode == "wrong-side" ? (side + 1) % 4 : side},
                 {"position", mode == "bad-position" ? 1.1 : .5}});
     };
-    if (mode == "hung") { spin(1500); return 0; }
-    if (mode == "delayed") { spin(500); edge(); return 0; }
+    if (mode == "hung") {
+        spin(1500);
+        return 0;
+    }
+    if (mode == "delayed") {
+        spin(500);
+        edge();
+        return 0;
+    }
     edge();
-    if (mode == "duplicate") edge();
-    if (mode == "trailing") std::cout << "trailing" << std::flush;
+    if (mode == "duplicate")
+        edge();
+    if (mode == "trailing")
+        std::cout << "trailing" << std::flush;
     if (mode == "candidate-hang") {
         QTimer heartbeat;
         QObject::connect(&heartbeat, &QTimer::timeout, [] { output({{"event", "heartbeat"}}); });
-        heartbeat.start(30); spin(1500);
+        heartbeat.start(30);
+        spin(1500);
     }
     return mode == "failed-exit" ? 1 : 0;
 }
@@ -71,7 +92,8 @@ int continuousHelper(int side) {
         if (configuration) {
             row.insert("configuration", QString::number(configuration));
             row.insert("barrierId", qEnvironmentVariable("FLOW_PORTAL_TEST_MODE") == "wrong-barrier"
-                ? 999. : double(configuration * 4 + actualSide + 1));
+                                        ? 999.
+                                        : double(configuration * 4 + actualSide + 1));
         }
         output(row);
     };
@@ -79,32 +101,44 @@ int continuousHelper(int side) {
     QObject::connect(&notifier, &QSocketNotifier::activated, [&] {
         char bytes[128];
         const auto size = ::read(STDIN_FILENO, bytes, sizeof(bytes));
-        if (size <= 0) { QCoreApplication::quit(); return; }
+        if (size <= 0) {
+            QCoreApplication::quit();
+            return;
+        }
         input.append(bytes, int(size));
         while (input.contains('\n')) {
             const int end = input.indexOf('\n');
             const auto command = input.left(end);
             input.remove(0, end + 1);
-            if (command == "CANCEL") { QCoreApplication::quit(); return; }
+            if (command == "CANCEL") {
+                QCoreApplication::quit();
+                return;
+            }
             if (command == "PAUSE") {
                 const auto mode = qEnvironmentVariable("FLOW_PORTAL_TEST_MODE");
-                if (mode == "pause-hung") continue;
+                if (mode == "pause-hung")
+                    continue;
                 output({{"event", "paused"}});
                 continue;
             }
             if (command.startsWith("CONFIG ")) {
-                if (qEnvironmentVariable("FLOW_PORTAL_TEST_MODE") == "configuration-hung") continue;
+                if (qEnvironmentVariable("FLOW_PORTAL_TEST_MODE") == "configuration-hung")
+                    continue;
                 const auto parts = command.split(' ');
                 const auto previous = configuration;
                 configuration = parts.value(1).toULongLong();
                 sides.clear();
                 for (const auto& value : parts.value(2).split(','))
-                    if (value != "-") sides.append(value.toInt());
+                    if (value != "-")
+                        sides.append(value.toInt());
                 nextSide = 0;
                 output({{"event", "configured"}, {"configuration", QString::number(configuration)}});
                 // Released stale output can be delivered after replacement.
-                output({{"event", "edge"}, {"configuration", QString::number(previous)},
-                        {"barrierId", 1}, {"side", side}, {"position", .5}});
+                output({{"event", "edge"},
+                        {"configuration", QString::number(previous)},
+                        {"barrierId", 1},
+                        {"side", side},
+                        {"position", .5}});
                 continue;
             }
             const auto actualSide = sides.value(nextSide % std::max(1, sides.size()), side);
@@ -117,19 +151,22 @@ int continuousHelper(int side) {
             }
         }
     });
-    if (QCoreApplication::arguments().contains("prepare")) output({{"event", "ready"}});
+    if (QCoreApplication::arguments().contains("prepare"))
+        output({{"event", "ready"}});
     else {
         output({{"event", "armed"}});
         output({{"event", "edge"}, {"side", side}, {"position", .5}});
     }
     return QCoreApplication::exec();
 }
-}
+}  // namespace
 
 int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
-    if (argc == 3 && QString(argv[1]) == "--portal-edge-helper") return fakeHelper(QString(argv[2]).toInt());
-    if (argc >= 3 && QString(argv[1]) == "--portal-edge-helper-continuous") return continuousHelper(QString(argv[2]).toInt());
+    if (argc == 3 && QString(argv[1]) == "--portal-edge-helper")
+        return fakeHelper(QString(argv[2]).toInt());
+    if (argc >= 3 && QString(argv[1]) == "--portal-edge-helper-continuous")
+        return continuousHelper(QString(argv[2]).toInt());
     using namespace logi::flow::ui;
     try {
         const QRect portrait(0, 0, 1200, 1920);
@@ -140,8 +177,10 @@ int main(int argc, char** argv) {
         require(!portalBarrier(QRect(0, 0, 1, 2), 1) && !portalBarrier(portrait, 4), "invalid geometry/side rejected");
         // QPoint endpoints avoid overflowing inside Qt's x+width-1 constructor
         // before our boundary-overflow guard can inspect the rectangle.
-        require(!portalBarrier(QRect(QPoint(std::numeric_limits<int>::max() - 10, 0),
-                                      QPoint(std::numeric_limits<int>::max(), 9)), 1), "boundary overflow rejected");
+        require(
+            !portalBarrier(
+                QRect(QPoint(std::numeric_limits<int>::max() - 10, 0), QPoint(std::numeric_limits<int>::max(), 9)), 1),
+            "boundary overflow rejected");
         require(portalEdgePosition(portrait, 1, {1200, 1919}) == 1, "vertical position conversion");
         require(portalEdgePosition(portrait, 2, {599.5, 0}) == .5, "horizontal position conversion");
         require(portalEdgePosition(portrait, 1, {1300, 3000}) == 1, "compositor overshoot clamped");
@@ -152,17 +191,17 @@ int main(int argc, char** argv) {
             require(!detector.isActive(), "disabled portal build remains disarmed");
             return 0;
         }
-        for (const char* mode : {"success", "failed-exit", "duplicate", "wrong-side", "bad-position",
-                                  "unarmed", "bad-json", "trailing", "hung", "candidate-hang"}) {
+        for (const char* mode : {"success", "failed-exit", "duplicate", "wrong-side", "bad-position", "unarmed",
+                                 "bad-json", "trailing", "hung", "candidate-hang"}) {
             qputenv("FLOW_PORTAL_TEST_MODE", mode);
             PortalEdgeDetector detector;
             PortalEdgeDetectorTestAccess::shortenLimits(detector);
             int edges = 0;
             QObject::connect(&detector, &PortalEdgeDetector::edgeTriggered,
-                [&](int side, int direction, double position) {
-                    require(side == 1 && direction == 1 && position == .5, "verified helper edge fields");
-                    ++edges;
-                });
+                             [&](int side, int direction, double position) {
+                                 require(side == 1 && direction == 1 && position == .5, "verified helper edge fields");
+                                 ++edges;
+                             });
             detector.start(1);
             spin(500);
             require(PortalEdgeDetectorTestAccess::detached(detector),
@@ -198,7 +237,7 @@ int main(int argc, char** argv) {
         spin(100);
         require(guards == 1 && automaticEdges == 1, "return guard authorized a host switch");
         automatic.resume();
-        automatic.resume(); // A status poll cannot duplicate an in-flight Enable.
+        automatic.resume();  // A status poll cannot duplicate an in-flight Enable.
         spin(100);
         require(automaticEdges == 2 && automatic.isActive(), "continuous resume duplicated or lost an edge");
         automatic.cancel();
@@ -238,8 +277,8 @@ int main(int argc, char** argv) {
             paused.start(1, true, false, false, true);
             spin(50);
             paused.suspend();
-            paused.suspend(); // Duplicate status polls cannot duplicate PAUSE.
-            paused.resume(true); // Resume must wait for the bounded PAUSE acknowledgment.
+            paused.suspend();     // Duplicate status polls cannot duplicate PAUSE.
+            paused.resume(true);  // Resume must wait for the bounded PAUSE acknowledgment.
             spin(QString(mode) == "pause-hung" ? 1200 : 100);
             if (QString(mode) == "pause-hung") {
                 require(!paused.isActive() && pauseEdges == 0, "unresponsive pause left a live capture session");
@@ -260,7 +299,7 @@ int main(int argc, char** argv) {
         QObject::connect(&racing, &PortalEdgeDetector::statusMessage, [&](const QString& message) {
             if (!interrupted && message.startsWith("Automatic portal edge armed")) {
                 interrupted = true;
-                racing.suspend(); // The fake helper's already released edge is in the same stdout batch.
+                racing.suspend();  // The fake helper's already released edge is in the same stdout batch.
             }
         });
         QObject::connect(&racing, &PortalEdgeDetector::edgeTriggered, [&] { ++racedEdges; });
@@ -299,10 +338,10 @@ int main(int argc, char** argv) {
         multi.resume();
         spin(70);
         require(multiEdges == QVector<int>({0, 1, 2}) && multiGuards == 1 &&
-                PortalEdgeDetectorTestAccess::generation(multi) == helperGeneration,
+                    PortalEdgeDetectorTestAccess::generation(multi) == helperGeneration,
                 "layout replacement bypassed return guard, replayed stale edge, or created another consent helper");
         multi.configureSides({0}, 9);
-        multi.configureSides({1}, 10); // Coalesce rapid desired layouts; serialize replacement ACKs.
+        multi.configureSides({1}, 10);  // Coalesce rapid desired layouts; serialize replacement ACKs.
         spin(100);
         multi.resume();
         spin(70);

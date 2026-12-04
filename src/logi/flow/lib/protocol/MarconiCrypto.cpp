@@ -1,317 +1,40 @@
 #include "logi/flow/lib/protocol/MarconiCrypto.hpp"
 
 #include "logi/flow/lib/protocol/FlowProtocolInternal.hpp"
-#include "thekogans/crypto/Cipher.h"
-#include "thekogans/crypto/CiphertextHeader.h"
-#include "thekogans/crypto/Curve25519.h"
-#include "thekogans/crypto/FrameHeader.h"
-#include "thekogans/crypto/ID.h"
-#include "thekogans/crypto/OpenSSLInit.h"
-#include "thekogans/crypto/SymmetricKey.h"
-#include "thekogans/packet/PlaintextHeader.h"
-#include "thekogans/packet/Session.h"
-#include "thekogans/util/Exception.h"
-#include "thekogans/util/RandomSource.h"
+#include "logi/flow/lib/protocol/WireReader.hpp"
 
+#include <openssl/crypto.h>
 #include <openssl/evp.h>
+#include <openssl/rand.h>
 
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <charconv>
-#include <fstream>
-#include <iterator>
-#include <span>
-#include <sstream>
+#include <cstring>
+#include <limits>
+#include <memory>
 #include <string_view>
 
 namespace logi::flow::lib {
 namespace {
 
-using ByteSpan = std::span<const unsigned char>;
-namespace tcrypto = thekogans::crypto;
-namespace tpacket = thekogans::packet;
-namespace tutil = thekogans::util;
-
-ByteSpan asBytes(std::string_view data) {
-    return {reinterpret_cast<const unsigned char*>(data.data()), data.size()};
-}
-
-std::uint16_t be16(std::string_view data, std::size_t offset) {
-    const auto bytes = asBytes(data);
-    return (static_cast<std::uint16_t>(bytes[offset]) << 8) | static_cast<std::uint16_t>(bytes[offset + 1]);
-}
-
-std::uint32_t be32(std::string_view data, std::size_t offset) {
-    const auto bytes = asBytes(data);
-    return (static_cast<std::uint32_t>(bytes[offset]) << 24) | (static_cast<std::uint32_t>(bytes[offset + 1]) << 16) |
-           (static_cast<std::uint32_t>(bytes[offset + 2]) << 8) | static_cast<std::uint32_t>(bytes[offset + 3]);
-}
-
-std::uint32_t read32(std::string_view data, std::size_t offset, bool littleEndian) {
-    if (littleEndian) {
-        const auto bytes = asBytes(data);
-        return static_cast<std::uint32_t>(bytes[offset]) | (static_cast<std::uint32_t>(bytes[offset + 1]) << 8) |
-               (static_cast<std::uint32_t>(bytes[offset + 2]) << 16) |
-               (static_cast<std::uint32_t>(bytes[offset + 3]) << 24);
-    }
-    return be32(data, offset);
-}
-
-void appendBe16(Bytes* out, std::uint16_t value) {
-    out->push_back(static_cast<char>((value >> 8) & 0xff));
-    out->push_back(static_cast<char>(value & 0xff));
-}
-
-void appendBe32(Bytes* out, std::uint32_t value) {
-    out->push_back(static_cast<char>((value >> 24) & 0xff));
-    out->push_back(static_cast<char>((value >> 16) & 0xff));
-    out->push_back(static_cast<char>((value >> 8) & 0xff));
-    out->push_back(static_cast<char>(value & 0xff));
-}
-
-Bytes slice(std::string_view data, std::size_t offset, std::size_t length = std::string_view::npos) {
-    if (offset >= data.size())
-        return {};
-    return Bytes(data.substr(offset, length));
-}
-
-std::string makeIpString(std::string_view packet, std::size_t offset) {
-    std::ostringstream out;
-    out << static_cast<unsigned>(byteAt(packet, offset)) << '.' << static_cast<unsigned>(byteAt(packet, offset + 1))
-        << '.' << static_cast<unsigned>(byteAt(packet, offset + 2)) << '.'
-        << static_cast<unsigned>(byteAt(packet, offset + 3));
-    return out.str();
-}
-
-bool extractIpPayload(std::string_view packet, PcapPacket* out) {
-    if (!out)
-        return false;
-
-    std::optional<std::size_t> ipOffset;
-    if (packet.size() >= 34 && be16(packet, 12) == 0x0800) {
-        ipOffset = 14;
-    } else if (packet.size() >= 20) {
-        // PktMon pcapng exports can wrap the original Ethernet/IP frame inside
-        // a synthetic Ethernet frame with an unknown ethertype. Scan the early
-        // bytes for a plausible IPv4 header instead of requiring ethertype
-        // 0x0800 at byte 12.
-        const auto scanLimit = std::min<std::size_t>(packet.size() - 20, 96);
-        for (std::size_t offset = 0; offset <= scanLimit; ++offset) {
-            const auto versionIhl = byteAt(packet, offset);
-            if ((versionIhl >> 4) != 4)
-                continue;
-            const auto ihl = static_cast<std::size_t>(versionIhl & 0x0f) * 4;
-            if (ihl < 20 || ihl > packet.size() - offset)
-                continue;
-            const auto totalLength = static_cast<std::size_t>(be16(packet, offset + 2));
-            if (totalLength < ihl || totalLength > packet.size() - offset)
-                continue;
-            const auto protocol = byteAt(packet, offset + 9);
-            if (protocol != 6 && protocol != 17)
-                continue;
-            ipOffset = offset;
-            break;
-        }
-    }
-
-    if (!ipOffset.has_value())
-        return false;
-
-    const auto versionIhl = byteAt(packet, ipOffset.value());
-    if ((versionIhl >> 4) != 4)
-        return false;
-
-    const auto ihl = static_cast<std::size_t>(versionIhl & 0x0f) * 4;
-    if (ihl < 20 || ihl > packet.size() - *ipOffset)
-        return false;
-
-    const auto totalLength = static_cast<std::size_t>(be16(packet, *ipOffset + 2));
-    if (totalLength < ihl || totalLength > packet.size() - *ipOffset)
-        return false;
-
-    const auto protocol = byteAt(packet, ipOffset.value() + 9);
-    const std::size_t bodyOffset = *ipOffset + ihl;
-    const std::size_t bodyLength = totalLength - ihl;
-
-    if (protocol == 17) {  // UDP
-        if (bodyLength < 8)
-            return false;
-        const auto src = be16(packet, bodyOffset);
-        const auto dst = be16(packet, bodyOffset + 2);
-        const auto udpLength = static_cast<std::size_t>(be16(packet, bodyOffset + 4));
-        if (udpLength < 8 || udpLength > bodyLength)
-            return false;
-        out->protocol = "udp";
-        out->sourceAddress = makeIpString(packet, ipOffset.value() + 12);
-        out->destinationAddress = makeIpString(packet, ipOffset.value() + 16);
-        out->sourcePort = src;
-        out->destinationPort = dst;
-        out->payload = slice(packet, bodyOffset + 8, udpLength - 8);
-        return true;
-    }
-
-    if (protocol == 6) {  // TCP
-        if (bodyLength < 20)
-            return false;
-        const auto src = be16(packet, bodyOffset);
-        const auto dst = be16(packet, bodyOffset + 2);
-        const auto tcpHeaderLength = static_cast<std::size_t>((byteAt(packet, bodyOffset + 12) >> 4) & 0x0f) * 4;
-        if (tcpHeaderLength < 20 || tcpHeaderLength > bodyLength)
-            return false;
-        out->protocol = "tcp";
-        out->sourceAddress = makeIpString(packet, ipOffset.value() + 12);
-        out->destinationAddress = makeIpString(packet, ipOffset.value() + 16);
-        out->sourcePort = src;
-        out->destinationPort = dst;
-        out->payload = slice(packet, bodyOffset + tcpHeaderLength, bodyLength - tcpHeaderLength);
-        return true;
-    }
-
-    return false;
-}
-
-bool readClassicPcapPackets(std::string_view data, std::vector<PcapPacket>* packets, std::string* error) {
-    if (data.size() < 24) {
-        if (error)
-            *error = "pcap too short";
-        return false;
-    }
-
-    const auto magic = data.substr(0, 4);
-    const bool littleEndian = magic == hexToBytes("d4c3b2a1") || magic == hexToBytes("4d3cb2a1");
-    const bool bigEndian = magic == hexToBytes("a1b2c3d4") || magic == hexToBytes("a1b23c4d");
-    if (!littleEndian && !bigEndian) {
-        if (error)
-            *error = "unsupported pcap magic";
-        return false;
-    }
-
-    std::size_t offset = 24;
-    int number = 0;
-    while (offset + 16 <= data.size()) {
-        const auto capLen = read32(data, offset + 8, littleEndian);
-        offset += 16;
-        if (capLen > data.size() - offset)
-            break;
-        const auto packet = data.substr(offset, capLen);
-        offset += capLen;
-        ++number;
-
-        PcapPacket parsed;
-        parsed.number = number;
-        if (extractIpPayload(packet, &parsed) && !parsed.payload.empty())
-            packets->push_back(std::move(parsed));
-    }
-
-    return true;
-}
-
-bool readPcapngPackets(std::string_view data, std::vector<PcapPacket>* packets, std::string* error) {
-    if (data.size() < 28) {
-        if (error)
-            *error = "pcapng too short";
-        return false;
-    }
-
-    bool littleEndian = true;
-    bool haveSection = false;
-    std::size_t offset = 0;
-    int number = 0;
-    while (offset + 12 <= data.size()) {
-        // The section header gives us byte order. Until then, assume little
-        // endian for the block length, which is what Windows pktmon writes.
-        const auto blockType = read32(data, offset, littleEndian);
-        auto blockLength = read32(data, offset + 4, littleEndian);
-        if (blockLength < 12 || blockLength > data.size() - offset) {
-            const auto altLength = read32(data, offset + 4, !littleEndian);
-            if (altLength < 12 || altLength > data.size() - offset)
-                break;
-            littleEndian = !littleEndian;
-            blockLength = altLength;
-        }
-
-        if (blockType == 0x0a0d0d0a) {  // Section Header Block
-            if (blockLength >= 16) {
-                const auto bomLe = read32(data, offset + 8, true);
-                const auto bomBe = read32(data, offset + 8, false);
-                if (bomLe == 0x1a2b3c4d) {
-                    littleEndian = true;
-                    haveSection = true;
-                } else if (bomBe == 0x1a2b3c4d) {
-                    littleEndian = false;
-                    haveSection = true;
-                }
-            }
-        } else if (blockType == 0x00000006 && haveSection) {  // Enhanced Packet Block
-            if (blockLength >= 32) {
-                const auto capLen = read32(data, offset + 20, littleEndian);
-                const std::size_t packetOffset = offset + 28;
-                if (capLen <= data.size() - packetOffset && packetOffset + capLen <= offset + blockLength - 4) {
-                    ++number;
-                    PcapPacket parsed;
-                    parsed.number = number;
-                    if (extractIpPayload(data.substr(packetOffset, capLen), &parsed) && !parsed.payload.empty())
-                        packets->push_back(std::move(parsed));
-                }
-            }
-        }
-
-        offset += blockLength;
-    }
-
-    return true;
-}
-
-// currentExceptionMessage and captureCurrentException are now shared
-// via FlowProtocolInternal.hpp.
-
-tcrypto::OpenSSLInit& ensureThekogansCryptoInit() {
-    static tcrypto::OpenSSLInit init(true, static_cast<tutil::ui32>(tcrypto::OpenSSLInit::DEFAULT_ENTROPY_NEEDED),
-                                     static_cast<tutil::ui64>(tcrypto::OpenSSLInit::DEFAULT_WORKING_SET_SIZE), nullptr,
-                                     false, true);
-    return init;
-}
+using EvpMdCtxPtr = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
+using EvpCipherCtxPtr = std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>;
+using EvpPkeyPtr = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
+using EvpPkeyCtxPtr = std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)>;
 
 const EVP_MD* resolveDigest(const char* digestName, std::string* error) {
+    if (!digestName || digestName[0] == '\0') {
+        setFlowProtocolError(error, "digest name is empty");
+        return nullptr;
+    }
     const EVP_MD* md = EVP_get_digestbyname(digestName);
     if (!md) {
         if (error)
             *error = std::string("unknown digest: ") + digestName;
     }
     return md;
-}
-
-tcrypto::SymmetricKey::SharedPtr makeSymmetricKey(const Bytes& key, const Bytes* keyId, std::string* error) {
-    if (key.size() != 32) {
-        setFlowProtocolError(error, "AES-256-GCM key must be 32 bytes");
-        return {};
-    }
-
-    try {
-        ensureThekogansCryptoInit();
-        if (keyId) {
-            if (keyId->size() != tcrypto::ID::SIZE) {
-                setFlowProtocolError(error, "Marconi key id must be 32 bytes");
-                return {};
-            }
-            const tcrypto::ID id = tcrypto::ID::FromHexString(bytesToHex(*keyId));
-            return tcrypto::SymmetricKey::SharedPtr(new tcrypto::SymmetricKey(key.data(), key.size(), id));
-        }
-        return tcrypto::SymmetricKey::SharedPtr(new tcrypto::SymmetricKey(key.data(), key.size()));
-    } catch (...) {
-        captureCurrentException(error, "failed to construct symmetric key");
-        return {};
-    }
-}
-
-Bytes copySymmetricKeyBytes(const tcrypto::SymmetricKey::SharedPtr& key) {
-    const unsigned char* data = key->Get();
-    return Bytes(reinterpret_cast<const char*>(data), key->GetKeyLength());
-}
-
-Bytes copyCryptoIdBytes(const tcrypto::ID& id) {
-    return Bytes(reinterpret_cast<const char*>(id.data), tcrypto::ID::SIZE);
 }
 
 }  // namespace
@@ -355,7 +78,8 @@ std::string bytesToHex(const Bytes& data) {
                                                  '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
     std::string out;
     out.reserve(data.size() * 2);
-    for (const auto byte : asBytes(data)) {
+    for (const char ch : data) {
+        const auto byte = static_cast<unsigned char>(ch);
         out.push_back(digits[byte >> 4]);
         out.push_back(digits[byte & 0x0f]);
     }
@@ -373,125 +97,163 @@ Bytes deriveFromSecretAndSalt(const Bytes& secret, const Bytes& salt, int keyLen
     if (!md)
         return {};
 
-    try {
-        ensureThekogansCryptoInit();
-        const auto derived = tcrypto::SymmetricKey::FromSecretAndSalt(
-            secret.data(), secret.size(), salt.empty() ? nullptr : salt.data(), salt.size(), keyLength, md, count);
-        return copySymmetricKeyBytes(derived);
-    } catch (...) {
-        captureCurrentException(error, "FromSecretAndSalt failed");
+    EvpMdCtxPtr ctx(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
+    if (!ctx) {
+        setFlowProtocolError(error, "failed to allocate EVP_MD_CTX");
         return {};
     }
+
+    // Matches thekogans::crypto::SymmetricKey::FromSecretAndSalt:
+    // D_i = H^count(D_{i-1} || secret || salt), concatenated to keyLength bytes.
+    const auto targetLength = static_cast<std::size_t>(keyLength);
+    Bytes key;
+    key.reserve(targetLength);
+    std::array<unsigned char, EVP_MAX_MD_SIZE> digest{};
+    unsigned int digestLength = 0;
+
+    while (key.size() < targetLength) {
+        if (EVP_DigestInit_ex(ctx.get(), md, nullptr) != 1 ||
+            (digestLength > 0 && EVP_DigestUpdate(ctx.get(), digest.data(), digestLength) != 1) ||
+            EVP_DigestUpdate(ctx.get(), secret.data(), secret.size()) != 1 ||
+            (!salt.empty() && EVP_DigestUpdate(ctx.get(), salt.data(), salt.size()) != 1) ||
+            EVP_DigestFinal_ex(ctx.get(), digest.data(), &digestLength) != 1) {
+            OPENSSL_cleanse(digest.data(), digest.size());
+            if (!key.empty())
+                OPENSSL_cleanse(key.data(), key.size());
+            setFlowProtocolError(error, "FromSecretAndSalt digest failed");
+            return {};
+        }
+        for (int i = 1; i < count; ++i) {
+            if (EVP_DigestInit_ex(ctx.get(), md, nullptr) != 1 ||
+                EVP_DigestUpdate(ctx.get(), digest.data(), digestLength) != 1 ||
+                EVP_DigestFinal_ex(ctx.get(), digest.data(), &digestLength) != 1) {
+                OPENSSL_cleanse(digest.data(), digest.size());
+                if (!key.empty())
+                    OPENSSL_cleanse(key.data(), key.size());
+                setFlowProtocolError(error, "FromSecretAndSalt iteration failed");
+                return {};
+            }
+        }
+        const std::size_t take = std::min(targetLength - key.size(), static_cast<std::size_t>(digestLength));
+        key.append(reinterpret_cast<const char*>(digest.data()), take);
+    }
+
+    OPENSSL_cleanse(digest.data(), digest.size());
+    return key;
 }
 
 bool parseMarconiFrame(const Bytes& payload, Frame* frame, std::string* error) {
     if (!frame)
         return false;
-    if (payload.size() < tcrypto::FrameHeader::SIZE + tcrypto::CiphertextHeader::SIZE + 1) {
+    if (payload.size() < kFrameHeaderSize + kCiphertextHeaderSize + 1) {
         setFlowProtocolError(error, "payload too short for Marconi frame");
         return false;
     }
-    try {
-        tutil::TenantReadBuffer buffer(tutil::NetworkEndian, payload.data(), payload.size());
-        tcrypto::FrameHeader frameHeader;
-        tcrypto::CiphertextHeader ciphertextHeader;
-        buffer >> frameHeader >> ciphertextHeader;
 
-        const std::size_t frameHeaderSize = tcrypto::FrameHeader::SIZE;
-        const std::size_t ciphertextHeaderSize = tcrypto::CiphertextHeader::SIZE;
-        const std::size_t framePayloadLength = payload.size() - frameHeaderSize;
-        if (framePayloadLength != frameHeader.ciphertextLength || framePayloadLength < ciphertextHeaderSize) {
-            setFlowProtocolError(error, "invalid frame lengths");
-            return false;
-        }
-
-        const std::size_t contentLength = framePayloadLength - ciphertextHeaderSize;
-        const std::size_t ivLength = ciphertextHeader.ivLength;
-        const std::size_t ciphertextLength = ciphertextHeader.ciphertextLength;
-        const std::size_t macLength = ciphertextHeader.macLength;
-        if (ivLength != kAesGcmNonceBytes || macLength != kAesGcmTagBytes || ciphertextLength == 0 ||
-            ivLength > contentLength || macLength > contentLength - ivLength ||
-            ciphertextLength != contentLength - ivLength - macLength) {
-            setFlowProtocolError(error, "invalid frame lengths or AES-GCM parameters");
-            return false;
-        }
-
-        Frame parsed;
-        parsed.keyId = copyCryptoIdBytes(frameHeader.keyId);
-        parsed.frameLength = frameHeader.ciphertextLength;
-        parsed.ivLength = ciphertextHeader.ivLength;
-        parsed.ciphertextLength = ciphertextHeader.ciphertextLength;
-        parsed.macLength = ciphertextHeader.macLength;
-
-        const auto* noncePtr = reinterpret_cast<const char*>(buffer.GetReadPtr());
-        parsed.nonce.assign(noncePtr, noncePtr + parsed.ivLength);
-        buffer.AdvanceReadOffset(parsed.ivLength);
-
-        const auto* ciphertextPtr = reinterpret_cast<const char*>(buffer.GetReadPtr());
-        parsed.ciphertext.assign(ciphertextPtr, ciphertextPtr + parsed.ciphertextLength);
-        buffer.AdvanceReadOffset(parsed.ciphertextLength);
-
-        const auto* tagPtr = reinterpret_cast<const char*>(buffer.GetReadPtr());
-        parsed.tag.assign(tagPtr, tagPtr + parsed.macLength);
-
-        *frame = std::move(parsed);
-        return true;
-    } catch (...) {
-        return captureCurrentException(error, "invalid Marconi frame");
+    WireCursor cursor(payload);
+    const std::string_view keyId = cursor.take(kMarconiKeyIdSize, "invalid Marconi frame");
+    const auto frameLength = static_cast<std::uint32_t>(cursor.be(4, "invalid Marconi frame"));
+    const auto ivLength = static_cast<std::uint16_t>(cursor.be(2, "invalid Marconi frame"));
+    const auto ciphertextLength = static_cast<std::uint32_t>(cursor.be(4, "invalid Marconi frame"));
+    const auto macLength = static_cast<std::uint16_t>(cursor.be(2, "invalid Marconi frame"));
+    if (!cursor.ok()) {
+        setFlowProtocolError(error, "invalid Marconi frame");
+        return false;
     }
+
+    const std::size_t framePayloadLength = payload.size() - kFrameHeaderSize;
+    if (framePayloadLength != frameLength || framePayloadLength < kCiphertextHeaderSize) {
+        setFlowProtocolError(error, "invalid frame lengths");
+        return false;
+    }
+
+    const std::size_t contentLength = framePayloadLength - kCiphertextHeaderSize;
+    if (ivLength != kAesGcmNonceBytes || macLength != kAesGcmTagBytes || ciphertextLength == 0 ||
+        ivLength > contentLength || macLength > contentLength - ivLength ||
+        ciphertextLength != contentLength - ivLength - macLength) {
+        setFlowProtocolError(error, "invalid frame lengths or AES-GCM parameters");
+        return false;
+    }
+
+    const std::string_view nonce = cursor.take(ivLength, "invalid Marconi frame");
+    const std::string_view ciphertext = cursor.take(ciphertextLength, "invalid Marconi frame");
+    const std::string_view tag = cursor.take(macLength, "invalid Marconi frame");
+    if (!cursor.ok()) {
+        setFlowProtocolError(error, "invalid Marconi frame");
+        return false;
+    }
+
+    Frame parsed;
+    parsed.keyId.assign(keyId.data(), keyId.size());
+    parsed.frameLength = frameLength;
+    parsed.ivLength = ivLength;
+    parsed.ciphertextLength = ciphertextLength;
+    parsed.macLength = macLength;
+    parsed.nonce.assign(nonce.data(), nonce.size());
+    parsed.ciphertext.assign(ciphertext.data(), ciphertext.size());
+    parsed.tag.assign(tag.data(), tag.size());
+
+    *frame = std::move(parsed);
+    return true;
 }
 
 bool decryptAesGcm(const Frame& frame, const Bytes& key, Bytes* plaintext, std::string* error) {
     if (!plaintext)
         return false;
+    if (key.size() != 32) {
+        setFlowProtocolError(error, "AES-256-GCM key must be 32 bytes");
+        return false;
+    }
     if (frame.ivLength != kAesGcmNonceBytes || frame.macLength != kAesGcmTagBytes ||
         frame.nonce.size() != frame.ivLength || frame.ciphertext.empty() ||
-        frame.ciphertext.size() != frame.ciphertextLength || frame.tag.size() != frame.macLength) {
+        frame.ciphertext.size() != frame.ciphertextLength || frame.tag.size() != frame.macLength ||
+        frame.ciphertext.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         setFlowProtocolError(error, "invalid frame lengths or AES-GCM parameters");
         return false;
     }
-    auto symmetricKey = makeSymmetricKey(key, nullptr, error);
-    if (!symmetricKey)
+
+    EvpCipherCtxPtr ctx(EVP_CIPHER_CTX_new(), &EVP_CIPHER_CTX_free);
+    if (!ctx) {
+        setFlowProtocolError(error, "failed to allocate EVP_CIPHER_CTX");
         return false;
-
-    Bytes ciphertextBlob;
-    ciphertextBlob.reserve(8 + frame.nonce.size() + frame.ciphertext.size() + frame.tag.size());
-    appendBe16(&ciphertextBlob, frame.ivLength);
-    appendBe32(&ciphertextBlob, frame.ciphertextLength);
-    appendBe16(&ciphertextBlob, frame.macLength);
-    ciphertextBlob.append(frame.nonce);
-    ciphertextBlob.append(frame.ciphertext);
-    ciphertextBlob.append(frame.tag);
-
-    try {
-        ensureThekogansCryptoInit();
-        tcrypto::Cipher cipher(symmetricKey, EVP_aes_256_gcm());
-        const auto decrypted =
-            cipher.Decrypt(ciphertextBlob.data(), ciphertextBlob.size(), nullptr, 0, false, tutil::NetworkEndian);
-        *plaintext =
-            Bytes(reinterpret_cast<const char*>(decrypted->GetReadPtr()), decrypted->GetDataAvailableForReading());
-        return true;
-    } catch (...) {
-        return captureCurrentException(error, "AES-GCM decrypt/authentication failed");
     }
+
+    Bytes out(frame.ciphertext.size(), '\0');
+    int outLen = 0;
+    int finalLen = 0;
+    std::array<unsigned char, kAesGcmTagBytes> tagCopy{};
+    std::memcpy(tagCopy.data(), frame.tag.data(), tagCopy.size());
+
+    if (EVP_DecryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1 ||
+        EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN, static_cast<int>(frame.nonce.size()), nullptr) != 1 ||
+        EVP_DecryptInit_ex(ctx.get(), nullptr, nullptr, reinterpret_cast<const unsigned char*>(key.data()),
+                           reinterpret_cast<const unsigned char*>(frame.nonce.data())) != 1 ||
+        EVP_DecryptUpdate(ctx.get(), reinterpret_cast<unsigned char*>(out.data()), &outLen,
+                          reinterpret_cast<const unsigned char*>(frame.ciphertext.data()),
+                          static_cast<int>(frame.ciphertext.size())) != 1 ||
+        EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, static_cast<int>(tagCopy.size()), tagCopy.data()) != 1 ||
+        EVP_DecryptFinal_ex(ctx.get(), reinterpret_cast<unsigned char*>(out.data()) + outLen, &finalLen) != 1) {
+        OPENSSL_cleanse(out.data(), out.size());
+        setFlowProtocolError(error, "AES-GCM decrypt/authentication failed");
+        return false;
+    }
+
+    out.resize(static_cast<std::size_t>(outLen + finalLen));
+    *plaintext = std::move(out);
+    return true;
 }
 
 std::optional<int> plaintextPacketOffset(const Bytes& plaintext) noexcept {
-    if (plaintext.size() < tpacket::PlaintextHeader::SIZE)
+    if (plaintext.size() < kPlaintextHeaderSize)
         return std::nullopt;
-    try {
-        tutil::TenantReadBuffer buffer(tutil::NetworkEndian, plaintext.data(), plaintext.size());
-        tpacket::PlaintextHeader header;
-        buffer >> header;
-        int offset = static_cast<int>(tpacket::PlaintextHeader::SIZE + header.randomLength);
-        if ((header.flags & tpacket::PlaintextHeader::FLAGS_SESSION_HEADER) != 0)
-            offset += static_cast<int>(tpacket::Session::Header::SIZE);
-        if (static_cast<std::size_t>(offset) > plaintext.size())
-            return std::nullopt;
-        return offset;
-    } catch (...) {
+    const auto randomLength = static_cast<std::uint8_t>(static_cast<unsigned char>(plaintext[0]));
+    const auto flags = static_cast<std::uint8_t>(static_cast<unsigned char>(plaintext[1]));
+    std::size_t offset = kPlaintextHeaderSize + static_cast<std::size_t>(randomLength);
+    if ((flags & kPlaintextFlagSessionHeader) != 0)
+        offset += kSessionHeaderSize;
+    if (offset > plaintext.size() || offset > static_cast<std::size_t>(std::numeric_limits<int>::max()))
         return std::nullopt;
-    }
+    return static_cast<int>(offset);
 }
 
 std::string packetClassName(const Bytes& plaintext) {
@@ -523,64 +285,125 @@ std::string packetClassName(const Bytes& plaintext) {
 }
 
 Bytes buildMarconiFrame(const Bytes& keyId, const Bytes& key, const Bytes& plaintext, std::string* error) {
-    if (keyId.size() != 32 || key.size() != 32) {
+    if (keyId.size() != kMarconiKeyIdSize || key.size() != 32) {
         setFlowProtocolError(error, "keyId/key lengths are invalid");
         return {};
     }
-    if (plaintext.empty()) {
+    if (plaintext.empty() ||
+        plaintext.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) - kAesGcmTagBytes) {
         setFlowProtocolError(error, "plaintext must be non-empty");
         return {};
     }
 
-    auto symmetricKey = makeSymmetricKey(key, &keyId, error);
-    if (!symmetricKey)
-        return {};
-
-    try {
-        ensureThekogansCryptoInit();
-        tcrypto::Cipher cipher(symmetricKey, EVP_aes_256_gcm());
-        const auto frame = cipher.EncryptAndFrame(plaintext.data(), plaintext.size(), nullptr, 0);
-        return Bytes(reinterpret_cast<const char*>(frame->GetReadPtr()), frame->GetDataAvailableForReading());
-    } catch (...) {
-        captureCurrentException(error, "AES-GCM encrypt failed");
+    std::array<unsigned char, kAesGcmNonceBytes> nonce{};
+    if (RAND_bytes(nonce.data(), static_cast<int>(nonce.size())) != 1) {
+        setFlowProtocolError(error, "AES-GCM nonce generation failed");
         return {};
     }
+
+    EvpCipherCtxPtr ctx(EVP_CIPHER_CTX_new(), &EVP_CIPHER_CTX_free);
+    if (!ctx) {
+        setFlowProtocolError(error, "failed to allocate EVP_CIPHER_CTX");
+        return {};
+    }
+
+    Bytes ciphertext(plaintext.size(), '\0');
+    std::array<unsigned char, kAesGcmTagBytes> tag{};
+    int outLen = 0;
+    int finalLen = 0;
+
+    if (EVP_EncryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1 ||
+        EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN, static_cast<int>(nonce.size()), nullptr) != 1 ||
+        EVP_EncryptInit_ex(ctx.get(), nullptr, nullptr, reinterpret_cast<const unsigned char*>(key.data()),
+                           nonce.data()) != 1 ||
+        EVP_EncryptUpdate(ctx.get(), reinterpret_cast<unsigned char*>(ciphertext.data()), &outLen,
+                          reinterpret_cast<const unsigned char*>(plaintext.data()),
+                          static_cast<int>(plaintext.size())) != 1 ||
+        EVP_EncryptFinal_ex(ctx.get(), reinterpret_cast<unsigned char*>(ciphertext.data()) + outLen, &finalLen) != 1 ||
+        EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_GET_TAG, static_cast<int>(tag.size()), tag.data()) != 1) {
+        setFlowProtocolError(error, "AES-GCM encrypt failed");
+        return {};
+    }
+
+    ciphertext.resize(static_cast<std::size_t>(outLen + finalLen));
+    const auto framePayloadLength =
+        static_cast<std::uint32_t>(kCiphertextHeaderSize + nonce.size() + ciphertext.size() + tag.size());
+
+    WireWriter writer(kFrameHeaderSize + framePayloadLength);
+    writer.raw(keyId);
+    writer.be32(framePayloadLength);
+    writer.be16(static_cast<std::uint16_t>(nonce.size()));
+    writer.be32(static_cast<std::uint32_t>(ciphertext.size()));
+    writer.be16(static_cast<std::uint16_t>(tag.size()));
+    writer.raw(nonce);
+    writer.raw(ciphertext);
+    writer.raw(tag);
+    return std::move(writer).take();
 }
 
 X25519KeyPair generateX25519KeyPair(std::string* error) {
     X25519KeyPair pair;
-    try {
-        ensureThekogansCryptoInit();
-        pair.privateKey.resize(tcrypto::X25519::PRIVATE_KEY_LENGTH);
-        pair.publicKey.resize(tcrypto::X25519::PUBLIC_KEY_LENGTH);
-        tcrypto::X25519::CreateKey(reinterpret_cast<tutil::ui8*>(pair.privateKey.data()));
-        tcrypto::X25519::GetPublicKey(reinterpret_cast<const tutil::ui8*>(pair.privateKey.data()),
-                                      reinterpret_cast<tutil::ui8*>(pair.publicKey.data()));
-    } catch (...) {
-        captureCurrentException(error, "failed to generate X25519 keypair");
+    EvpPkeyCtxPtr ctx(EVP_PKEY_CTX_new_id(EVP_PKEY_X25519, nullptr), &EVP_PKEY_CTX_free);
+    EVP_PKEY* rawKey = nullptr;
+    if (!ctx || EVP_PKEY_keygen_init(ctx.get()) != 1 || EVP_PKEY_keygen(ctx.get(), &rawKey) != 1) {
+        setFlowProtocolError(error, "failed to generate X25519 keypair");
+        return pair;
+    }
+    EvpPkeyPtr key(rawKey, &EVP_PKEY_free);
+
+    std::size_t privLen = kX25519KeySize;
+    std::size_t pubLen = kX25519KeySize;
+    pair.privateKey.resize(kX25519KeySize);
+    pair.publicKey.resize(kX25519KeySize);
+    if (EVP_PKEY_get_raw_private_key(key.get(), reinterpret_cast<unsigned char*>(pair.privateKey.data()), &privLen) !=
+            1 ||
+        EVP_PKEY_get_raw_public_key(key.get(), reinterpret_cast<unsigned char*>(pair.publicKey.data()), &pubLen) != 1 ||
+        privLen != kX25519KeySize || pubLen != kX25519KeySize) {
+        OPENSSL_cleanse(pair.privateKey.data(), pair.privateKey.size());
         pair.privateKey.clear();
         pair.publicKey.clear();
+        setFlowProtocolError(error, "failed to export X25519 keypair");
     }
     return pair;
 }
 
 Bytes deriveX25519SharedSecret(const Bytes& privateKey, const Bytes& peerPublicKey, std::string* error) {
-    if (privateKey.size() != 32 || peerPublicKey.size() != 32) {
+    if (privateKey.size() != kX25519KeySize || peerPublicKey.size() != kX25519KeySize) {
         setFlowProtocolError(error, "X25519 private/public keys must be 32 bytes");
         return {};
     }
 
-    try {
-        ensureThekogansCryptoInit();
-        Bytes secret(tcrypto::X25519::SHARED_SECRET_LENGTH, '\0');
-        tcrypto::X25519::ComputeSharedSecret(reinterpret_cast<const tutil::ui8*>(privateKey.data()),
-                                             reinterpret_cast<const tutil::ui8*>(peerPublicKey.data()),
-                                             reinterpret_cast<tutil::ui8*>(secret.data()));
-        return secret;
-    } catch (...) {
-        captureCurrentException(error, "X25519 derive failed");
+    EvpPkeyPtr privKey(
+        EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, nullptr,
+                                     reinterpret_cast<const unsigned char*>(privateKey.data()), privateKey.size()),
+        &EVP_PKEY_free);
+    EvpPkeyPtr pubKey(
+        EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, nullptr,
+                                    reinterpret_cast<const unsigned char*>(peerPublicKey.data()), peerPublicKey.size()),
+        &EVP_PKEY_free);
+    if (!privKey || !pubKey) {
+        setFlowProtocolError(error, "X25519 key import failed");
         return {};
     }
+
+    EvpPkeyCtxPtr ctx(EVP_PKEY_CTX_new(privKey.get(), nullptr), &EVP_PKEY_CTX_free);
+    Bytes secret(kX25519KeySize, '\0');
+    std::size_t secretLen = secret.size();
+    if (!ctx || EVP_PKEY_derive_init(ctx.get()) != 1 || EVP_PKEY_derive_set_peer(ctx.get(), pubKey.get()) != 1 ||
+        EVP_PKEY_derive(ctx.get(), reinterpret_cast<unsigned char*>(secret.data()), &secretLen) != 1 ||
+        secretLen != kX25519KeySize) {
+        OPENSSL_cleanse(secret.data(), secret.size());
+        setFlowProtocolError(error, "X25519 derive failed");
+        return {};
+    }
+
+    static constexpr std::array<unsigned char, kX25519KeySize> kZeroSecret{};
+    if (CRYPTO_memcmp(secret.data(), kZeroSecret.data(), kZeroSecret.size()) == 0) {
+        OPENSSL_cleanse(secret.data(), secret.size());
+        setFlowProtocolError(error, "X25519 shared secret is all zeros (small-order public key)");
+        return {};
+    }
+    return secret;
 }
 
 Bytes randomBytes(int length, std::string* error) {
@@ -588,48 +411,13 @@ Bytes randomBytes(int length, std::string* error) {
         setFlowProtocolError(error, "random length must be positive");
         return {};
     }
-    try {
-        Bytes out(static_cast<std::size_t>(length), '\0');
-        const std::size_t generated =
-            tutil::RandomSource::Instance()->GetSeedOrBytes(out.data(), static_cast<std::size_t>(length));
-        if (generated != static_cast<std::size_t>(length)) {
-            setFlowProtocolError(error, "RandomSource returned too few bytes");
-            return {};
-        }
-        return out;
-    } catch (...) {
-        captureCurrentException(error, "random source failed");
+    Bytes out(static_cast<std::size_t>(length), '\0');
+    if (RAND_bytes(reinterpret_cast<unsigned char*>(out.data()), length) != 1) {
+        OPENSSL_cleanse(out.data(), out.size());
+        setFlowProtocolError(error, "random byte generation failed");
         return {};
     }
-}
-
-bool readPcapPackets(const std::string& path, std::vector<PcapPacket>* packets, std::string* error) {
-    if (!packets)
-        return false;
-    packets->clear();
-
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
-        if (error)
-            *error = "failed to open " + path;
-        return false;
-    }
-    Bytes data(std::istreambuf_iterator<char>(file), {});
-    if (data.size() < 24) {
-        setFlowProtocolError(error, "pcap too short");
-        return false;
-    }
-
-    if (data.substr(0, 4) == hexToBytes("0a0d0d0a"))
-        return readPcapngPackets(data, packets, error);
-
-    std::string classicError;
-    if (readClassicPcapPackets(data, packets, &classicError))
-        return true;
-
-    if (error)
-        *error = "unsupported capture format: " + classicError;
-    return false;
+    return out;
 }
 
 }  // namespace logi::flow::lib

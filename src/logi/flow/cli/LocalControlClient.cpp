@@ -46,33 +46,36 @@ ControlExchangeResult readControlResponse(int fd, int timeoutMs) {
 }
 
 LocalControlClient::LocalControlClient(const std::string& host, int port, ControlTimeouts timeouts,
-                                     std::ostream& connectDiagnostics)
-    : host_(host), port_(port), timeouts_(timeouts),
-      socket_(connectTcp(host, static_cast<std::uint16_t>(port), timeouts.connectMs, connectDiagnostics)),
-      connectError_(socket_ ? 0 : errno) {}
+                                       std::ostream& connectDiagnostics)
+    : _host(host),
+      _port(port),
+      _timeouts(timeouts),
+      _socket(connectTcp(host, static_cast<std::uint16_t>(port), timeouts.connectMs, connectDiagnostics)),
+      _connect_error(_socket ? 0 : errno) {
+}
 
 ControlExchangeResult LocalControlClient::exchange(const Bytes& request) {
-    if (!socket_)
+    if (!_socket)
         return {ControlExchangeStatus::ConnectFailed, {}};
-    if (!writeAll(socket_.get(), request, timeouts_.writeMs))
+    if (!writeAll(_socket.get(), request, _timeouts.writeMs))
         return {ControlExchangeStatus::WriteFailed, {}};
-    return readControlResponse(socket_.get(), timeouts_.readMs);
+    return readControlResponse(_socket.get(), _timeouts.readMs);
 }
 
 void LocalControlClient::reportFailure(const ControlExchangeResult& result, std::ostream& out) const {
     switch (result.status) {
-    case ControlExchangeStatus::Complete:
-        break;
-    case ControlExchangeStatus::ConnectFailed:
-        out << "failed to connect to control " << host_ << ":" << port_ << ": "
-            << std::error_code(connectError_, std::generic_category()).message() << "\n";
-        break;
-    case ControlExchangeStatus::WriteFailed:
-        out << "failed to write control request\n";
-        break;
-    case ControlExchangeStatus::ReadFailed:
-        out << "control command timed out or returned an oversized response\n";
-        break;
+        case ControlExchangeStatus::Complete:
+            break;
+        case ControlExchangeStatus::ConnectFailed:
+            out << "failed to connect to control " << _host << ":" << _port << ": "
+                << std::error_code(_connect_error, std::generic_category()).message() << "\n";
+            break;
+        case ControlExchangeStatus::WriteFailed:
+            out << "failed to write control request\n";
+            break;
+        case ControlExchangeStatus::ReadFailed:
+            out << "control command timed out or returned an oversized response\n";
+            break;
     }
 }
 

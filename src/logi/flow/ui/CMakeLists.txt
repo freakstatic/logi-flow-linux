@@ -8,18 +8,22 @@ if(LOGI_FLOW_UI_PORTAL)
     find_package(Qt5DBus 5.15 QUIET)
 endif()
 
-function(logi_flow_add_portal target)
-    target_sources(${target} PRIVATE PortalEdgeDetector.cpp PortalEdgeDetector.hpp)
-    if(LOGI_FLOW_UI_PORTAL AND TARGET Qt5::DBus)
-        target_sources(${target} PRIVATE PortalInputCapture.cpp)
-        target_link_libraries(${target} PRIVATE Qt5::DBus)
-        target_compile_definitions(${target} PRIVATE LOGI_FLOW_HAVE_PORTAL=1)
-    endif()
-endfunction()
-
-set(_logi_flow_ui_sources
+add_library(logi-flow-ui-core STATIC
     MainWindow.cpp
+    MainWindowEdges.cpp
+    MainWindowSetup.cpp
+    MainWindowStatus.cpp
     MainWindow.hpp
+    FlowWidgets.cpp
+    FlowWidgets.hpp
+    AddComputerDialog.cpp
+    AddComputerDialog.hpp
+    SettingsDialog.cpp
+    SettingsDialog.hpp
+    TopologyCanvas.cpp
+    TopologyCanvas.hpp
+    EdgeAutomationState.hpp
+    EdgeSide.hpp
     ClipboardUtils.cpp
     ClipboardUtils.hpp
     ClipboardController.cpp
@@ -38,6 +42,8 @@ set(_logi_flow_ui_sources
     TrayIcon.hpp
     EdgeDetector.cpp
     EdgeDetector.hpp
+    PortalEdgeDetector.cpp
+    PortalEdgeDetector.hpp
     DaemonManager.cpp
     DaemonManager.hpp
     CliProcessJob.cpp
@@ -45,100 +51,60 @@ set(_logi_flow_ui_sources
     DaemonControlClient.cpp
     DaemonControlClient.hpp
 )
-add_executable(logi-flow-ui Main.cpp ${_logi_flow_ui_sources})
-
-set_target_properties(logi-flow-ui PROPERTIES
-    AUTOMOC ON
-)
-
-target_include_directories(logi-flow-ui PRIVATE
-    ${PROJECT_SOURCE_DIR}/src
-)
-
-target_link_libraries(logi-flow-ui
-    PRIVATE Qt5::Widgets
-    Qt5::Network
-    Threads::Threads
-)
-logi_flow_add_portal(logi-flow-ui)
+set_target_properties(logi-flow-ui-core PROPERTIES AUTOMOC ON)
+target_include_directories(logi-flow-ui-core PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(logi-flow-ui-core PUBLIC Qt5::Widgets Qt5::Network Threads::Threads)
 if(LOGI_FLOW_UI_PORTAL AND TARGET Qt5::DBus)
-    target_compile_definitions(logi-flow-ui PRIVATE LOGI_FLOW_HAVE_CLIPBOARD_PORTAL=1)
-endif()
-
-target_compile_features(logi-flow-ui PRIVATE cxx_std_20)
-
-target_compile_options(logi-flow-ui PRIVATE
-    -Wall -Wextra -Wno-unused-parameter
-)
-
-if(LOGI_FLOW_LOG_LEVEL)
-    target_compile_definitions(logi-flow-ui PRIVATE
-        LOGI_FLOW_LOG_LEVEL=${LOGI_FLOW_LOG_LEVEL}
+    target_sources(logi-flow-ui-core PRIVATE PortalInputCapture.cpp)
+    target_link_libraries(logi-flow-ui-core PUBLIC Qt5::DBus)
+    target_compile_definitions(logi-flow-ui-core PUBLIC
+        LOGI_FLOW_HAVE_PORTAL=1
+        LOGI_FLOW_HAVE_CLIPBOARD_PORTAL=1
     )
 endif()
+target_compile_features(logi-flow-ui-core PUBLIC cxx_std_20)
+if(NOT "${LOGI_FLOW_LOG_LEVEL}" STREQUAL "")
+    target_compile_definitions(logi-flow-ui-core PUBLIC LOGI_FLOW_LOG_LEVEL=${LOGI_FLOW_LOG_LEVEL})
+endif()
+logi_flow_configure_target(logi-flow-ui-core)
+
+add_executable(logi-flow-ui Main.cpp)
+target_link_libraries(logi-flow-ui PRIVATE logi-flow-ui-core)
+target_compile_features(logi-flow-ui PRIVATE cxx_std_20)
+logi_flow_configure_target(logi-flow-ui)
 
 if(NOT BUILD_TESTING)
     return()
 endif()
 
-add_executable(logi-flow-ui-clipboard-tests
-    ${PROJECT_SOURCE_DIR}/tests/UiClipboardUtilsTest.cpp
-    ClipboardUtils.cpp
-)
+logi_flow_add_test(logi-flow-ui-clipboard-tests
+    SOURCES ${PROJECT_SOURCE_DIR}/tests/UiClipboardUtilsTest.cpp
+    LIBS logi-flow-ui-core)
 
-target_include_directories(logi-flow-ui-clipboard-tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(logi-flow-ui-clipboard-tests PRIVATE Qt5::Core)
-target_compile_features(logi-flow-ui-clipboard-tests PRIVATE cxx_std_20)
-target_compile_options(logi-flow-ui-clipboard-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+logi_flow_add_test(logi-flow-ui-edge-tests
+    SOURCES ${PROJECT_SOURCE_DIR}/tests/EdgeDetectorTest.cpp
+    LIBS logi-flow-ui-core
+    TIMEOUT 10
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
-add_test(NAME logi-flow-ui-clipboard-tests COMMAND logi-flow-ui-clipboard-tests)
+logi_flow_add_test(logi-flow-ui-portal-tests
+    SOURCES ${PROJECT_SOURCE_DIR}/tests/PortalEdgeDetectorTest.cpp
+    LIBS logi-flow-ui-core
+    TIMEOUT 25)
 
-add_executable(logi-flow-ui-edge-tests ${PROJECT_SOURCE_DIR}/tests/EdgeDetectorTest.cpp EdgeDetector.cpp EdgeDetector.hpp)
-set_target_properties(logi-flow-ui-edge-tests PROPERTIES AUTOMOC ON)
-target_include_directories(logi-flow-ui-edge-tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(logi-flow-ui-edge-tests PRIVATE Qt5::Widgets Threads::Threads)
-target_compile_features(logi-flow-ui-edge-tests PRIVATE cxx_std_20)
-add_test(NAME logi-flow-ui-edge-tests COMMAND logi-flow-ui-edge-tests)
-set_tests_properties(logi-flow-ui-edge-tests PROPERTIES TIMEOUT 10 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-
-add_executable(logi-flow-ui-portal-tests ${PROJECT_SOURCE_DIR}/tests/PortalEdgeDetectorTest.cpp)
-set_target_properties(logi-flow-ui-portal-tests PROPERTIES AUTOMOC ON)
-target_include_directories(logi-flow-ui-portal-tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(logi-flow-ui-portal-tests PRIVATE Qt5::Core)
-target_compile_features(logi-flow-ui-portal-tests PRIVATE cxx_std_20)
-target_compile_options(logi-flow-ui-portal-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
-logi_flow_add_portal(logi-flow-ui-portal-tests)
-logi_flow_configure_target(logi-flow-ui-portal-tests)
-add_test(NAME logi-flow-ui-portal-tests COMMAND logi-flow-ui-portal-tests)
-set_tests_properties(logi-flow-ui-portal-tests PROPERTIES TIMEOUT 25)
-
-add_executable(logi-flow-ui-edge-mode-tests ${PROJECT_SOURCE_DIR}/tests/UiEdgeModeTest.cpp ${_logi_flow_ui_sources})
-set_target_properties(logi-flow-ui-edge-mode-tests PROPERTIES AUTOMOC ON)
-target_include_directories(logi-flow-ui-edge-mode-tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(logi-flow-ui-edge-mode-tests PRIVATE Qt5::Widgets Qt5::Network Threads::Threads)
-target_compile_features(logi-flow-ui-edge-mode-tests PRIVATE cxx_std_20)
-target_compile_options(logi-flow-ui-edge-mode-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
-logi_flow_add_portal(logi-flow-ui-edge-mode-tests)
-if(LOGI_FLOW_UI_PORTAL AND TARGET Qt5::DBus)
-    target_compile_definitions(logi-flow-ui-edge-mode-tests PRIVATE LOGI_FLOW_HAVE_CLIPBOARD_PORTAL=1)
-endif()
-logi_flow_configure_target(logi-flow-ui-edge-mode-tests)
-add_test(NAME logi-flow-ui-edge-mode-tests COMMAND logi-flow-ui-edge-mode-tests)
-set_tests_properties(logi-flow-ui-edge-mode-tests PROPERTIES TIMEOUT 20
+logi_flow_add_test(logi-flow-ui-edge-mode-tests
+    SOURCES ${PROJECT_SOURCE_DIR}/tests/UiEdgeModeTest.cpp
+    LIBS logi-flow-ui-core
+    TIMEOUT 20
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;XDG_SESSION_TYPE=wayland")
 
 if(LOGI_FLOW_UI_PORTAL AND TARGET Qt5::DBus)
     find_program(LOGI_FLOW_DBUS_RUN_SESSION dbus-run-session)
     if(LOGI_FLOW_DBUS_RUN_SESSION)
-        add_executable(logi-flow-ui-clipboard-portal-tests ${PROJECT_SOURCE_DIR}/tests/PortalClipboardTest.cpp
-            PortalClipboard.cpp PortalClipboard.hpp ClipboardUtils.cpp
-            ClipboardController.cpp ClipboardController.hpp StatusLine.cpp)
+        add_executable(logi-flow-ui-clipboard-portal-tests ${PROJECT_SOURCE_DIR}/tests/PortalClipboardTest.cpp)
         set_target_properties(logi-flow-ui-clipboard-portal-tests PROPERTIES AUTOMOC ON)
-        target_include_directories(logi-flow-ui-clipboard-portal-tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-        target_link_libraries(logi-flow-ui-clipboard-portal-tests PRIVATE Qt5::Core Qt5::DBus Threads::Threads)
+        target_link_libraries(logi-flow-ui-clipboard-portal-tests PRIVATE logi-flow-ui-core)
         target_compile_features(logi-flow-ui-clipboard-portal-tests PRIVATE cxx_std_20)
-        target_compile_options(logi-flow-ui-clipboard-portal-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
-        target_compile_definitions(logi-flow-ui-clipboard-portal-tests PRIVATE LOGI_FLOW_HAVE_CLIPBOARD_PORTAL=1)
         logi_flow_configure_target(logi-flow-ui-clipboard-portal-tests)
         add_test(NAME logi-flow-ui-clipboard-portal-tests
             COMMAND ${LOGI_FLOW_DBUS_RUN_SESSION} -- $<TARGET_FILE:logi-flow-ui-clipboard-portal-tests>)
@@ -153,71 +119,47 @@ if(LOGI_FLOW_UI_PORTAL AND TARGET Qt5::DBus)
     endif()
 endif()
 
-add_executable(logi-flow-ui-control-tests ${PROJECT_SOURCE_DIR}/tests/UiControlTest.cpp
-    StatusLine.cpp DaemonControlClient.cpp DaemonManager.cpp DaemonManager.hpp CliProcessJob.cpp)
-set_target_properties(logi-flow-ui-control-tests PROPERTIES AUTOMOC ON)
-target_include_directories(logi-flow-ui-control-tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(logi-flow-ui-control-tests PRIVATE Qt5::Network)
-target_compile_features(logi-flow-ui-control-tests PRIVATE cxx_std_20)
-target_compile_options(logi-flow-ui-control-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
-logi_flow_configure_target(logi-flow-ui-control-tests)
-add_test(NAME logi-flow-ui-control-tests COMMAND logi-flow-ui-control-tests)
-set_tests_properties(logi-flow-ui-control-tests PROPERTIES TIMEOUT 15)
+logi_flow_add_test(logi-flow-ui-control-tests
+    SOURCES ${PROJECT_SOURCE_DIR}/tests/UiControlTest.cpp
+    LIBS logi-flow-ui-core
+    TIMEOUT 15)
 
-add_executable(logi-flow-ui-process-job-tests ${PROJECT_SOURCE_DIR}/tests/CliProcessJobTest.cpp
-    CliProcessJob.cpp DaemonManager.cpp DaemonManager.hpp)
-set_target_properties(logi-flow-ui-process-job-tests PROPERTIES AUTOMOC ON)
-target_include_directories(logi-flow-ui-process-job-tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(logi-flow-ui-process-job-tests PRIVATE Qt5::Network)
-target_compile_features(logi-flow-ui-process-job-tests PRIVATE cxx_std_20)
-target_compile_options(logi-flow-ui-process-job-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
-logi_flow_configure_target(logi-flow-ui-process-job-tests)
-add_test(NAME logi-flow-ui-process-job-tests COMMAND logi-flow-ui-process-job-tests)
-set_tests_properties(logi-flow-ui-process-job-tests PROPERTIES TIMEOUT 30)
+logi_flow_add_test(logi-flow-ui-process-job-tests
+    SOURCES ${PROJECT_SOURCE_DIR}/tests/CliProcessJobTest.cpp
+    LIBS logi-flow-ui-core
+    TIMEOUT 30)
 
-add_executable(logi-flow-ui-placement-tests ${PROJECT_SOURCE_DIR}/tests/PeerPlacementTest.cpp PeerPlacement.cpp)
-target_include_directories(logi-flow-ui-placement-tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(logi-flow-ui-placement-tests PRIVATE Qt5::Core)
-target_compile_features(logi-flow-ui-placement-tests PRIVATE cxx_std_20)
-target_compile_options(logi-flow-ui-placement-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
-logi_flow_configure_target(logi-flow-ui-placement-tests)
-add_test(NAME logi-flow-ui-placement-tests COMMAND logi-flow-ui-placement-tests)
-set_tests_properties(logi-flow-ui-placement-tests PROPERTIES TIMEOUT 10)
+logi_flow_add_test(logi-flow-ui-placement-tests
+    SOURCES ${PROJECT_SOURCE_DIR}/tests/PeerPlacementTest.cpp
+    LIBS logi-flow-ui-core
+    TIMEOUT 10)
 
-add_executable(logi-flow-ui-clipboard-controller-tests ${PROJECT_SOURCE_DIR}/tests/ClipboardControllerTest.cpp
-    ClipboardController.cpp ClipboardController.hpp ClipboardUtils.cpp StatusLine.cpp)
-set_target_properties(logi-flow-ui-clipboard-controller-tests PROPERTIES AUTOMOC ON)
-target_include_directories(logi-flow-ui-clipboard-controller-tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(logi-flow-ui-clipboard-controller-tests PRIVATE Qt5::Core)
-target_compile_features(logi-flow-ui-clipboard-controller-tests PRIVATE cxx_std_20)
-target_compile_options(logi-flow-ui-clipboard-controller-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
-logi_flow_configure_target(logi-flow-ui-clipboard-controller-tests)
-add_test(NAME logi-flow-ui-clipboard-controller-tests COMMAND logi-flow-ui-clipboard-controller-tests)
-set_tests_properties(logi-flow-ui-clipboard-controller-tests PROPERTIES TIMEOUT 15)
+logi_flow_add_test(logi-flow-ui-edge-automation-tests
+    SOURCES ${PROJECT_SOURCE_DIR}/tests/EdgeAutomationStateTest.cpp
+    LIBS logi-flow-ui-core
+    TIMEOUT 10)
 
-add_executable(logi-flow-ui-clipboard-adapter-tests ${PROJECT_SOURCE_DIR}/tests/QtClipboardAccessTest.cpp
-    QtClipboardAccess.cpp ClipboardUtils.cpp)
-target_include_directories(logi-flow-ui-clipboard-adapter-tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(logi-flow-ui-clipboard-adapter-tests PRIVATE Qt5::Gui)
-target_compile_features(logi-flow-ui-clipboard-adapter-tests PRIVATE cxx_std_20)
-target_compile_options(logi-flow-ui-clipboard-adapter-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
-logi_flow_configure_target(logi-flow-ui-clipboard-adapter-tests)
-add_test(NAME logi-flow-ui-clipboard-adapter-tests COMMAND logi-flow-ui-clipboard-adapter-tests)
-set_tests_properties(logi-flow-ui-clipboard-adapter-tests PROPERTIES TIMEOUT 10 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+logi_flow_add_test(logi-flow-ui-clipboard-controller-tests
+    SOURCES ${PROJECT_SOURCE_DIR}/tests/ClipboardControllerTest.cpp
+    LIBS logi-flow-ui-core
+    TIMEOUT 15)
 
-add_executable(logi-flow-ui-status-tests ${PROJECT_SOURCE_DIR}/tests/DaemonStatusModelTest.cpp
-    DaemonStatusModel.cpp StatusLine.cpp)
-target_include_directories(logi-flow-ui-status-tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(logi-flow-ui-status-tests PRIVATE Qt5::Core)
-target_compile_features(logi-flow-ui-status-tests PRIVATE cxx_std_20)
-target_compile_options(logi-flow-ui-status-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+logi_flow_add_test(logi-flow-ui-clipboard-adapter-tests
+    SOURCES ${PROJECT_SOURCE_DIR}/tests/QtClipboardAccessTest.cpp
+    LIBS logi-flow-ui-core
+    TIMEOUT 10
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+set(_status_test_sources ${PROJECT_SOURCE_DIR}/tests/DaemonStatusModelTest.cpp)
+set(_status_test_libs logi-flow-ui-core)
+set(_status_test_defs)
 if(LOGI_FLOW_BUILD_CLI)
-    target_sources(logi-flow-ui-status-tests PRIVATE ${PROJECT_SOURCE_DIR}/tests/DaemonStatusProducerContractTest.cpp
-        ../cli/ControlDispatcher.cpp ../cli/AdvertiseCommand.cpp ../cli/AdvertisingState.cpp ../cli/PeerState.cpp
-        ../cli/CliPeers.cpp ../cli/CliUsage.cpp ../cli/SocketUtil.cpp ../cli/UdpSender.cpp)
-    target_link_libraries(logi-flow-ui-status-tests PRIVATE LogiFlow::Session)
-    target_compile_definitions(logi-flow-ui-status-tests PRIVATE FLOW_TEST_STATUS_PRODUCER)
+    list(APPEND _status_test_sources ${PROJECT_SOURCE_DIR}/tests/DaemonStatusProducerContractTest.cpp)
+    list(APPEND _status_test_libs logi-flow-cli-core)
+    list(APPEND _status_test_defs FLOW_TEST_STATUS_PRODUCER)
 endif()
-logi_flow_configure_target(logi-flow-ui-status-tests)
-add_test(NAME logi-flow-ui-status-tests COMMAND logi-flow-ui-status-tests)
-set_tests_properties(logi-flow-ui-status-tests PROPERTIES TIMEOUT 10)
+logi_flow_add_test(logi-flow-ui-status-tests
+    SOURCES ${_status_test_sources}
+    LIBS ${_status_test_libs}
+    DEFINITIONS ${_status_test_defs}
+    TIMEOUT 10)

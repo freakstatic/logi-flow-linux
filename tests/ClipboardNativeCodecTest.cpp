@@ -18,7 +18,8 @@ namespace flow = logi::flow::lib;
 using flow::Bytes;
 
 void require(bool value, const char* message) {
-    if (!value) throw std::runtime_error(message);
+    if (!value)
+        throw std::runtime_error(message);
 }
 
 // Independent bounded native-schema model, not the production serializers or
@@ -27,12 +28,14 @@ void require(bool value, const char* message) {
 // Directory::Entry 0x1421e8d40/ea3e0, Buffer 0x1421d1200/1750,
 // Exception 0x1421cc5e0. These generated fixtures contain no captured content.
 void integer(Bytes& out, std::uint64_t value, unsigned width) {
-    for (unsigned i = width; i > 0; --i) out += char(value >> (8 * (i - 1)));
+    for (unsigned i = width; i > 0; --i)
+        out += char(value >> (8 * (i - 1)));
 }
 
 void size(Bytes& out, std::uint64_t value) {
     unsigned width = 1;
-    while (width < 9 && value >= (std::uint64_t(1) << (7 * width))) ++width;
+    while (width < 9 && value >= (std::uint64_t(1) << (7 * width)))
+        ++width;
     if (width == 9) {
         out += '\0';
         integer(out, value, 8);
@@ -77,16 +80,20 @@ struct Reader {
     unsigned byte() { return static_cast<unsigned char>(take(1)[0]); }
     std::uint64_t integer(unsigned width) {
         std::uint64_t result = 0;
-        for (unsigned i = 0; i < width; ++i) result = (result << 8) | byte();
+        for (unsigned i = 0; i < width; ++i)
+            result = (result << 8) | byte();
         return result;
     }
     std::uint64_t size() {
         const auto first = byte();
-        if (!first) return integer(8);
+        if (!first)
+            return integer(8);
         unsigned width = 1;
-        while (!(first & (1u << (width - 1)))) ++width;
+        while (!(first & (1u << (width - 1))))
+            ++width;
         std::uint64_t result = first;
-        for (unsigned i = 1; i < width; ++i) result |= std::uint64_t(byte()) << (8 * i);
+        for (unsigned i = 1; i < width; ++i)
+            result |= std::uint64_t(byte()) << (8 * i);
         return result >> width;
     }
     Bytes string() { return Bytes(take(size())); }
@@ -107,8 +114,8 @@ Bytes entry(std::uint64_t fullSize, unsigned fs = 0, unsigned type = 1) {
     out += char(type);
     string(out, "item.bin");
     integer(out, fs == 0 ? 0x20 : 0100644, 4);
-    integer(out, std::uint64_t(-100), 8); // creation/status, signed Unix seconds
-    integer(out, 200, 8);                // access BEFORE modification
+    integer(out, std::uint64_t(-100), 8);  // creation/status, signed Unix seconds
+    integer(out, 200, 8);                  // access BEFORE modification
     integer(out, 300, 8);
     size(out, fullSize);
     return fars("Directory::Entry", out);
@@ -138,11 +145,16 @@ Bytes zlibStored(const Bytes& raw) {
     require(raw.size() <= 65535, "test zlib block too large");
     Bytes out("\x78\x01\x01", 3);
     const auto n = static_cast<std::uint16_t>(raw.size());
-    out += char(n); out += char(n >> 8);
-    out += char(~n); out += char((~n) >> 8);
+    out += char(n);
+    out += char(n >> 8);
+    out += char(~n);
+    out += char((~n) >> 8);
     out += raw;
     std::uint32_t a = 1, b = 0;
-    for (unsigned char c : raw) { a = (a + c) % 65521; b = (b + a) % 65521; }
+    for (unsigned char c : raw) {
+        a = (a + c) % 65521;
+        b = (b + a) % 65521;
+    }
     integer(out, (b << 16) | a, 4);
     return out;
 }
@@ -168,8 +180,7 @@ Bytes formatDataFixture(const Bytes& buf, std::string_view name = "image") {
 Bytes modelInflateBuiltBuffer(Reader& reader) {
     require(reader.byte() == 2, "builder Buffer endian wrong");
     const auto length = reader.size();
-    require(length < 100000 && reader.size() == 0 && reader.size() == length,
-            "builder Buffer offsets wrong");
+    require(length < 100000 && reader.size() == 0 && reader.size() == length, "builder Buffer offsets wrong");
     require(reader.string() == "DefaultAllocator", "builder allocator wrong");
     const auto compressed = reader.take(length);
     Bytes decoded(100000, '\0');
@@ -182,7 +193,8 @@ Bytes modelInflateBuiltBuffer(Reader& reader) {
     return decoded;
 }
 
-template <class Parse> void truncated(const Bytes& fixture, Parse parse) {
+template <class Parse>
+void truncated(const Bytes& fixture, Parse parse) {
     for (std::size_t i = 0; i < fixture.size(); ++i)
         require(!parse(fixture.substr(0, i)), "truncated native fixture accepted");
     require(!parse(fixture + "x"), "native fixture suffix accepted");
@@ -199,13 +211,13 @@ void testDescriptors() {
                 require(static_cast<unsigned>(result.senderOS) == os && result.descriptors.size() == 1,
                         "senderOS/count wrong");
                 const auto& d = result.descriptors.front();
-                require(d.fileSystem == fs && d.entryType == type && d.fullSize == 0x100000001ULL &&
-                        d.creationTime == -100 && d.lastAccessTime == 200 && d.lastWriteTime == 300,
+                require(d.fileSystem == fs && d.entryType == type && d.fileSize == 0x100000001ULL &&
+                            d.creationTime == -100 && d.lastAccessTime == 200 && d.lastWriteTime == 300,
                         "native Directory enums/dates/size wrong");
                 require(fs == 0 ? d.attributes == 0x20 : d.mode == 0100644, "filesystem branch wrong");
                 require(d.sourceDevice == 0 && d.sourceInode == 0, "local identity read from wire");
-                const auto built = flow::makeFileDescriptorsBody(result.hostName, result.clipboardId,
-                    result.requestId, result.descriptors, result.senderOS);
+                const auto built = flow::makeFileDescriptorsBody(result.hostName, result.clipboardId, result.requestId,
+                                                                 result.descriptors, result.senderOS);
                 require(payload(built, "FileDescriptorsPacket") == fixture, "native descriptor writer mismatch");
                 if (fs == 0 && type == 1 && os == 1)
                     truncated(fixture, flow::parseFileDescriptorsPayloadResult);
@@ -223,9 +235,12 @@ void testDescriptors() {
     require(!flow::parseFileDescriptorsPayloadResult(descriptors(1, 2)), "bad filesystem accepted");
     require(!flow::parseFileDescriptorsPayloadResult(descriptors(1, 0, 4)), "bad entry type accepted");
     require(!flow::parseFileDescriptorsPayloadResult(descriptors(1, 0, 1, 4)), "bad senderOS accepted");
-    auto huge = common(); size(huge, std::numeric_limits<std::uint64_t>::max());
+    auto huge = common();
+    size(huge, std::numeric_limits<std::uint64_t>::max());
     require(!flow::parseFileDescriptorsPayloadResult(huge), "unbounded descriptor vector accepted");
-    auto empty = common(); size(empty, 0); empty += '\2';
+    auto empty = common();
+    size(empty, 0);
+    empty += '\2';
     auto emptyParsed = flow::parseFileDescriptorsPayloadResult(empty);
     require(bool(emptyParsed) && emptyParsed.value().descriptors.empty(), "empty descriptor list rejected");
     require(bool(flow::parseFileDescriptorsPayloadResult(descriptors(std::numeric_limits<std::uint64_t>::max()))),
@@ -234,23 +249,25 @@ void testDescriptors() {
 
 void testRanges() {
     constexpr std::uint64_t full = 8 * 1024 * 1024 + 1;
-    for (const auto [offset, count] : {std::pair<std::uint64_t, std::uint32_t>{0, full - 1},
-                                     {full - 1, 1}, {full, 0}, {full - 1, 100}}) {
+    for (const auto [offset, count] :
+         {std::pair<std::uint64_t, std::uint32_t>{0, full - 1}, {full - 1, 1}, {full, 0}, {full - 1, 100}}) {
         const auto fixture = range(full, offset, count);
         auto parsed = flow::parseGetFileDataPayloadResult(fixture);
         require(bool(parsed) && parsed.value().offset == offset && parsed.value().requestedCount == count &&
-                parsed.value().descriptor.fileSize == full, "native range request rejected/misread");
+                    parsed.value().descriptor.fileSize == full,
+                "native range request rejected/misread");
         const auto& p = parsed.value();
-        require(payload(flow::makeGetFileDataBody(p.hostName, p.clipboardId, p.requestId, p.filePath,
-                        p.descriptor, p.offset, p.requestedCount), "GetFileDataPacket") == fixture,
+        require(payload(flow::makeGetFileDataBody(p.hostName, p.clipboardId, p.requestId, p.filePath, p.descriptor,
+                                                  p.offset, p.requestedCount),
+                        "GetFileDataPacket") == fixture,
                 "range request writer wrong");
         const Bytes data = offset < full && count != 0 ? "Z" : "";
         const auto reply = fixture + buffer(zlibStored(data));
         auto replyParsed = flow::parseFileDataPayloadResult(reply);
-        require(bool(replyParsed) && replyParsed.value().data == data &&
-                replyParsed.value().requestedCount == count, "native range response rejected/misread");
-        auto body = flow::makeFileDataBody(p.hostName, p.clipboardId, p.requestId, p.filePath,
-                                          p.descriptor, data, offset, count);
+        require(bool(replyParsed) && replyParsed.value().data == data && replyParsed.value().requestedCount == count,
+                "native range response rejected/misread");
+        auto body = flow::makeFileDataBody(p.hostName, p.clipboardId, p.requestId, p.filePath, p.descriptor, data,
+                                           offset, count);
         const auto builtPayload = payload(body, "FileDataPacket");
         require(builtPayload.starts_with(fixture), "reply did not echo offset/requested count");
         Reader reader{std::string_view(builtPayload).substr(fixture.size())};
@@ -264,9 +281,10 @@ void testRanges() {
     require(payload(flow::makeGetFileDataBody("sender", "opaque clipboard id", "request-1", d.filePath, d),
                     "GetFileDataPacket") == range(d.fileSize, 0, 8 * 1024 * 1024),
             "default request is not bounded to native 8 MiB cache range");
-    require(payload(flow::makeGetFileDataBody("sender", "opaque clipboard id", "request-1", d.filePath, d,
-                    d.fileSize - 1), "GetFileDataPacket") == range(d.fileSize, d.fileSize - 1, 1),
-            "default tail request does not clamp count to remaining bytes");
+    require(
+        payload(flow::makeGetFileDataBody("sender", "opaque clipboard id", "request-1", d.filePath, d, d.fileSize - 1),
+                "GetFileDataPacket") == range(d.fileSize, d.fileSize - 1, 1),
+        "default tail request does not clamp count to remaining bytes");
     require(!flow::makeGetFileDataBody("h", "c", "r", d.filePath, d, d.fileSize + 1).size(),
             "default request beyond EOF accepted");
     require(!flow::parseGetFileDataPayloadResult(range(10, 11, 1)), "offset past EOF accepted");
@@ -295,8 +313,8 @@ void testCompressionAndBuffer() {
                 truncated(fixture, flow::parseFormatDataPayloadResult);
             }
         }
-        const auto built = payload(flow::makeFormatDataBody("sender", "opaque clipboard id", "request-1", name,
-                                                            binary), "FormatDataPacket");
+        const auto built = payload(flow::makeFormatDataBody("sender", "opaque clipboard id", "request-1", name, binary),
+                                   "FormatDataPacket");
         const auto prefix = formatDataFixture({}, name);
         require(built.starts_with(prefix), "FormatData common fields wrong");
         Reader reader{std::string_view(built).substr(prefix.size())};
@@ -304,7 +322,8 @@ void testCompressionAndBuffer() {
     }
     const auto compressed = zlibStored(binary);
     auto smallWindow = compressed;
-    smallWindow[0] = '\x08'; smallWindow[1] = '\x1d'; // valid 256-byte-window zlib header
+    smallWindow[0] = '\x08';
+    smallWindow[1] = '\x1d';  // valid 256-byte-window zlib header
     require(flow::inflateClipboardPayloadChecked(smallWindow, binary.size()) == binary,
             "valid non-0x78 zlib header rejected");
     require(flow::inflateClipboardPayloadChecked(compressed, binary.size()) == binary, "literal zlib rejected");
@@ -314,27 +333,41 @@ void testCompressionAndBuffer() {
         require(!flow::inflateClipboardPayloadChecked(compressed.substr(0, i), 20), "truncated zlib accepted");
     require(!flow::inflateClipboardPayloadChecked(compressed + "x", 20), "zlib trailing bytes accepted");
     require(!flow::inflateClipboardPayloadChecked(compressed + compressed, 20), "concatenated zlib accepted");
-    auto corrupt = compressed; corrupt.back() ^= 1;
+    auto corrupt = compressed;
+    corrupt.back() ^= 1;
     require(!flow::inflateClipboardPayloadChecked(corrupt, 20), "checksum failure accepted");
     require(!flow::inflateClipboardPayloadChecked(compressed.substr(2, compressed.size() - 6), 20),
             "raw DEFLATE accepted");
     require(!flow::parseFormatDataPayloadResult(formatDataFixture(buffer("raw"))), "raw nontext accepted");
-    require(!flow::parseFormatDataPayloadResult(formatDataFixture(buffer(compressed + "x"))), "unused zlib suffix accepted");
+    require(!flow::parseFormatDataPayloadResult(formatDataFixture(buffer(compressed + "x"))),
+            "unused zlib suffix accepted");
     require(!flow::parseFormatDataPayloadResult(formatDataFixture(buffer(compressed, 3))), "bad endian accepted");
     require(!flow::parseFormatDataPayloadResult(formatDataFixture(buffer(compressed, 2, 0, 0, "EvilAllocator"))),
             "peer-selected arbitrary allocator accepted");
-    auto malformed = Bytes(1, '\2'); size(malformed, 1); size(malformed, 2); size(malformed, 1);
-    string(malformed, "DefaultAllocator"); malformed += 'x';
+    auto malformed = Bytes(1, '\2');
+    size(malformed, 1);
+    size(malformed, 2);
+    size(malformed, 1);
+    string(malformed, "DefaultAllocator");
+    malformed += 'x';
     require(!flow::parseFormatDataPayloadResult(formatDataFixture(malformed)), "read > write offset accepted");
-    malformed = Bytes(1, '\2'); size(malformed, 1); size(malformed, 0); size(malformed, 2);
-    string(malformed, "DefaultAllocator"); malformed += 'x';
+    malformed = Bytes(1, '\2');
+    size(malformed, 1);
+    size(malformed, 0);
+    size(malformed, 2);
+    string(malformed, "DefaultAllocator");
+    malformed += 'x';
     require(!flow::parseFormatDataPayloadResult(formatDataFixture(malformed)), "write > allocation accepted");
-    malformed = Bytes(1, '\2'); size(malformed, std::numeric_limits<std::uint64_t>::max());
-    size(malformed, 0); size(malformed, 0); string(malformed, "DefaultAllocator");
+    malformed = Bytes(1, '\2');
+    size(malformed, std::numeric_limits<std::uint64_t>::max());
+    size(malformed, 0);
+    size(malformed, 0);
+    string(malformed, "DefaultAllocator");
     require(!flow::parseFormatDataPayloadResult(formatDataFixture(malformed)), "unbounded Buffer accepted");
-    require(bool(flow::parseFormatDataPayloadResult(formatDataFixture(buffer("")))), "native empty-used Buffer rejected");
-    const auto emptyBuilt = payload(flow::makeFormatDataBody("sender", "opaque clipboard id", "request-1",
-                                                            "image", ""), "FormatDataPacket");
+    require(bool(flow::parseFormatDataPayloadResult(formatDataFixture(buffer("")))),
+            "native empty-used Buffer rejected");
+    const auto emptyBuilt = payload(flow::makeFormatDataBody("sender", "opaque clipboard id", "request-1", "image", ""),
+                                    "FormatDataPacket");
     Reader emptyReader{std::string_view(emptyBuilt).substr(formatDataFixture({}).size())};
     require(modelInflateBuiltBuffer(emptyReader).empty(), "empty builder did not produce valid zlib");
 }
@@ -345,54 +378,88 @@ void testRequestsAndExceptions() {
         auto parsed = flow::parseGetFileDescriptorsPayloadResult(root);
         require(bool(parsed) && parsed.value().topLevelOnly == topLevel, "root topLevelOnly misread");
         require(payload(flow::makeGetFileDescriptorsBody("sender", "opaque clipboard id", "request-1", topLevel),
-                        "GetFileDescriptorsPacket") == root, "root topLevelOnly writer wrong");
-        auto folder = common(); string(folder, "C:\\synthetic"); folder += char(topLevel);
+                        "GetFileDescriptorsPacket") == root,
+                "root topLevelOnly writer wrong");
+        auto folder = common();
+        string(folder, "C:\\synthetic");
+        folder += char(topLevel);
         auto folderParsed = flow::parseGetFolderFileDescriptorsPayloadResult(folder);
         require(bool(folderParsed) && folderParsed.value().folderPath == "C:\\synthetic" &&
-                folderParsed.value().topLevelOnly == topLevel, "folder request misread");
+                    folderParsed.value().topLevelOnly == topLevel,
+                "folder request misread");
         require(payload(flow::makeGetFolderFileDescriptorsBody("sender", "opaque clipboard id", "request-1",
-                        "C:\\synthetic", topLevel), "GetFolderFileDescriptorsPacket") == folder,
+                                                               "C:\\synthetic", topLevel),
+                        "GetFolderFileDescriptorsPacket") == folder,
                 "folder request writer wrong");
         truncated(root, flow::parseGetFileDescriptorsPayloadResult);
         truncated(folder, flow::parseGetFolderFileDescriptorsPayloadResult);
     }
     require(!flow::parseGetFileDescriptorsPayloadResult(common() + '\2'), "invalid bool accepted");
-    auto exception = common(); integer(exception, 0x80070005u, 4); string(exception, "permission denied");
-    size(exception, 1); string(exception, "provider.cpp"); string(exception, "GetFileData");
-    integer(exception, 123, 4); string(exception, "synthetic-build");
+    auto exception = common();
+    integer(exception, 0x80070005u, 4);
+    string(exception, "permission denied");
+    size(exception, 1);
+    string(exception, "provider.cpp");
+    string(exception, "GetFileData");
+    integer(exception, 123, 4);
+    string(exception, "synthetic-build");
     auto parsed = flow::parseErrorPayloadResult(exception);
-    require(bool(parsed) && parsed.value().errorCode == 0x80070005u &&
-            parsed.value().message == "permission denied" && parsed.value().traceback.size() == 1 &&
-            parsed.value().traceback[0].sourceFile == "provider.cpp" &&
-            parsed.value().traceback[0].function == "GetFileData" && parsed.value().traceback[0].line == 123 &&
-            parsed.value().traceback[0].buildTime == "synthetic-build", "native exception structure wrong");
+    require(bool(parsed) && parsed.value().errorCode == 0x80070005u && parsed.value().message == "permission denied" &&
+                parsed.value().traceback.size() == 1 && parsed.value().traceback[0].sourceFile == "provider.cpp" &&
+                parsed.value().traceback[0].function == "GetFileData" && parsed.value().traceback[0].line == 123 &&
+                parsed.value().traceback[0].buildTime == "synthetic-build",
+            "native exception structure wrong");
     require(payload(flow::makeErrorBody(parsed.value()), "ErrorPacket") == exception, "exception writer wrong");
     truncated(exception, flow::parseErrorPayloadResult);
-    auto huge = common(); integer(huge, 0, 4); string(huge, ""); size(huge, 65);
+    auto huge = common();
+    integer(huge, 0, 4);
+    string(huge, "");
+    size(huge, 65);
     require(!flow::parseErrorPayloadResult(huge), "unbounded traceback accepted");
-    huge = common(); integer(huge, 0, 4); size(huge, std::numeric_limits<std::uint64_t>::max());
+    huge = common();
+    integer(huge, 0, 4);
+    size(huge, std::numeric_limits<std::uint64_t>::max());
     require(!flow::parseErrorPayloadResult(huge), "unbounded exception message accepted");
 }
 
 void testAllocationAndNestedBounds() {
-    Bytes huge; size(huge, std::numeric_limits<std::uint64_t>::max());
+    Bytes huge;
+    size(huge, std::numeric_limits<std::uint64_t>::max());
     require(!flow::parseClipboardUpdatePayloadResult(huge), "unbounded host string accepted");
     flow::GetFormatDataPayload parsed;
     require(!flow::parseGetFormatDataPayload(huge, &parsed), "unbounded request string accepted");
-    auto update = Bytes{}; string(update, "h"); string(update, "c"); size(update, 65);
+    auto update = Bytes{};
+    string(update, "h");
+    string(update, "c");
+    size(update, 65);
     require(!flow::parseClipboardUpdatePayloadResult(update), "unbounded format count accepted");
-    auto overlong = Bytes{}; string(overlong, Bytes(4097, 'x')); string(overlong, "c"); size(overlong, 0);
+    auto overlong = Bytes{};
+    string(overlong, Bytes(4097, 'x'));
+    string(overlong, "c");
+    size(overlong, 0);
     require(!flow::parseClipboardUpdatePayloadResult(overlong), "over-limit complete host string accepted");
-    overlong = common(); size(overlong, 1); string(overlong, Bytes(4097, 'x')); overlong += entry(1); overlong += '\1';
+    overlong = common();
+    size(overlong, 1);
+    string(overlong, Bytes(4097, 'x'));
+    overlong += entry(1);
+    overlong += '\1';
     require(!flow::parseFileDescriptorsPayloadResult(overlong), "over-limit complete path accepted");
-    auto base = common(); size(base, 1); string(base, "path");
-    auto bad = Bytes("FARS"); size(bad, std::numeric_limits<std::uint64_t>::max());
+    auto base = common();
+    size(base, 1);
+    string(base, "path");
+    auto bad = Bytes("FARS");
+    size(bad, std::numeric_limits<std::uint64_t>::max());
     require(!flow::parseFileDescriptorsPayloadResult(base + bad), "unbounded nested class name accepted");
-    bad = "FARS"; string(bad, "Directory::Entry"); integer(bad, 1, 2);
+    bad = "FARS";
+    string(bad, "Directory::Entry");
+    integer(bad, 1, 2);
     size(bad, std::numeric_limits<std::uint64_t>::max());
     require(!flow::parseFileDescriptorsPayloadResult(base + bad), "unbounded nested FARS length accepted");
     auto validEntry = entry(1);
-    Reader reader{validEntry}; reader.take(4); reader.string(); reader.integer(2);
+    Reader reader{validEntry};
+    reader.take(4);
+    reader.string();
+    reader.integer(2);
     const auto entryPayload = Bytes(reader.take(reader.size()));
     require(!flow::parseFileDescriptorsPayloadResult(base + fars("Directory::Entry", entryPayload + "x") + '\1'),
             "nested entry trailing bytes accepted");
@@ -400,7 +467,8 @@ void testAllocationAndNestedBounds() {
             "unsupported entry version accepted");
     require(!flow::parseFileDescriptorsPayloadResult(base + fars("Other", entryPayload) + '\1'),
             "wrong nested class accepted");
-    auto request = common(); string(request, "image");
+    auto request = common();
+    string(request, "image");
     require(flow::parseGetFormatDataPayload(request, &parsed), "native GetFormatData rejected");
     require(!flow::parseGetFormatDataPayload(request + "x", &parsed), "GetFormatData suffix accepted");
 }
@@ -438,9 +506,8 @@ void testOutboundGlobalDataFragmentation() {
     const Bytes sessionKeyId(32, 'I');
     const Bytes sessionKey(32, 'K');
     std::string error;
-    const Bytes wire = flow::makeFileDataFrame("sender", "clipboard", "range-1", descriptor.filePath,
-                                               descriptor, data, 0, requestedCount,
-                                               sessionKeyId, sessionKey, &error);
+    const Bytes wire = flow::makeFileDataFrame("sender", "clipboard", "range-1", descriptor.filePath, descriptor, data,
+                                               0, requestedCount, sessionKeyId, sessionKey, &error);
     require(!wire.empty(), "large FileData frame construction failed");
 
     flow::GlobalDataReassembler reassembler;
@@ -470,13 +537,13 @@ void testOutboundGlobalDataFragmentation() {
         ++frameCount;
         if (accepted.value()) {
             require(frameCount == count && stream.empty(), "GlobalData completed before its final fragment");
-            require(nativeReassembled == flow::makeFileDataBody("sender", "clipboard", "range-1",
-                    descriptor.filePath, descriptor, data, 0, requestedCount),
+            require(nativeReassembled == flow::makeFileDataBody("sender", "clipboard", "range-1", descriptor.filePath,
+                                                                descriptor, data, 0, requestedCount),
                     "independent native Buffer concatenation did not restore the inner FARS packet");
             require(accepted.value()->inner.klass == "FileDataPacket", "reassembled class mismatch");
             auto parsed = flow::parseFileDataPayloadResult(accepted.value()->inner.payload);
             require(bool(parsed) && parsed.value().requestedCount == requestedCount &&
-                    parsed.value().descriptor.fileSize == fullSize && parsed.value().data == data,
+                        parsed.value().descriptor.fileSize == fullSize && parsed.value().data == data,
                     "reassembled large FileData range differs from source bytes");
         } else {
             require(number < count, "last GlobalData fragment did not complete reassembly");
@@ -493,7 +560,8 @@ void testOutboundGlobalDataFragmentation() {
             flow::Frame frame;
             Bytes plaintext;
             require(flow::parseMarconiFrame(frames[i], &frame, &error) &&
-                        flow::decryptAesGcm(frame, sessionKey, &plaintext, &error), "boundary fragment decrypt failed");
+                        flow::decryptAesGcm(frame, sessionKey, &plaintext, &error),
+                    "boundary fragment decrypt failed");
             const auto packet = flow::parsePlaintextFarsPacket(plaintext);
             const auto fragment = payload(packet.body, "GlobalDataPacket");
             restored += readNativeFragment(fragment, i + 1, frames.size());
@@ -510,8 +578,10 @@ void testOutboundGlobalDataFragmentation() {
             "oversized fragment host accepted");
     require(flow::makeGlobalDataFrames("sender", {}, sessionKeyId, sessionKey, &error).empty(),
             "empty fragment body accepted");
-    require(flow::makeGlobalDataFrames("sender", Bytes(flow::kMaxGlobalDataFragments + 1, 'x'),
-                sessionKeyId, sessionKey, &error, 1).empty(), "excessive fragment count accepted");
+    require(flow::makeGlobalDataFrames("sender", Bytes(flow::kMaxGlobalDataFragments + 1, 'x'), sessionKeyId,
+                                       sessionKey, &error, 1)
+                .empty(),
+            "excessive fragment count accepted");
 }
 }  // namespace
 

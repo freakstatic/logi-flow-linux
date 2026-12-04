@@ -25,7 +25,10 @@ namespace ui = logi::flow::ui;
 const QString service = "org.freedesktop.portal.Desktop";
 const QString path = "/org/freedesktop/portal/desktop";
 const QString clip = "org.freedesktop.portal.Clipboard";
-void require(bool ok, const char* reason) { if (!ok) throw std::runtime_error(reason); }
+void require(bool ok, const char* reason) {
+    if (!ok)
+        throw std::runtime_error(reason);
+}
 void waitFor(std::function<bool()> condition, int limit = 2000) {
     QElapsedTimer timer;
     timer.start();
@@ -36,7 +39,8 @@ void waitFor(std::function<bool()> condition, int limit = 2000) {
     require(condition(), "asynchronous portal test timed out");
 }
 void drain(int ms = 25) {
-    QElapsedTimer timer; timer.start();
+    QElapsedTimer timer;
+    timer.start();
     while (timer.elapsed() < ms) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
         QThread::msleep(1);
@@ -68,7 +72,8 @@ public:
                 "private portal object registration failed");
     }
     ~FakePortal() override {
-        for (int fd : heldWriters) ::close(fd);
+        for (int fd : heldWriters)
+            ::close(fd);
         bus.unregisterObject("/", QDBusConnection::UnregisterTree);
         bus.unregisterService(service);
     }
@@ -84,13 +89,15 @@ public:
         message.setArguments({QVariant::fromValue(QDBusObjectPath(session)), type, serial});
         bus.send(message);
     }
-    void revoke() {
-        bus.send(QDBusMessage::createSignal(session, "org.freedesktop.portal.Session", "Closed"));
-    }
+    void revoke() { bus.send(QDBusMessage::createSignal(session, "org.freedesktop.portal.Session", "Closed")); }
     bool handleMessage(const QDBusMessage& message, const QDBusConnection&) override {
         const auto args = message.arguments();
         const auto method = message.member();
-        if (method == "Close") { ++closes; bus.send(message.createReply()); return true; }
+        if (method == "Close") {
+            ++closes;
+            bus.send(message.createReply());
+            return true;
+        }
         if (message.interface() == "org.freedesktop.portal.RemoteDesktop" || method == "RequestClipboard") {
             setupCalls.append(method);
             if (method == failMethod) {
@@ -102,7 +109,8 @@ public:
             if (method != "CreateSession" && method != "SelectDevices" && method != "Start")
                 capabilityViolation = true;
             const auto options = qdbus_cast<QVariantMap>(args.back());
-            auto sender = message.service().mid(1); sender.replace('.', '_');
+            auto sender = message.service().mid(1);
+            sender.replace('.', '_');
             const auto requestPath = path + "/request/" + sender + '/' + options.value("handle_token").toString();
             QVariantMap result;
             if (method == "CreateSession") {
@@ -110,11 +118,13 @@ public:
                 result["session_handle"] = session;
             } else if (method == "SelectDevices") {
                 if (!options.contains("types") || options.value("types").toUInt() != 0 ||
-                    options.value("persist_mode").toUInt() != 0) capabilityViolation = true;
+                    options.value("persist_mode").toUInt() != 0)
+                    capabilityViolation = true;
             } else if (method == "Start") {
                 ++starts;
                 result = {{"clipboard_enabled", clipboardGranted}, {"devices", grantedDevices}};
-                if (streamsGranted) result.insert("streams", QVariantList{});
+                if (streamsGranted)
+                    result.insert("streams", QVariantList{});
                 // Real portals can send the initial owner notification before Start's response.
                 owner(false, externalTypes);
             }
@@ -125,29 +135,38 @@ public:
                 bus.send(signal);
             });
         } else if (message.interface() == clip) {
-            if (method == "RequestClipboard") bus.send(message.createReply());
+            if (method == "RequestClipboard")
+                bus.send(message.createReply());
             else if (method == "SetSelection") {
                 ++selectionSets;
-                if (failSet) bus.send(message.createErrorReply("org.freedesktop.portal.Error.Failed", "synthetic rejection"));
+                if (failSet)
+                    bus.send(message.createErrorReply("org.freedesktop.portal.Error.Failed", "synthetic rejection"));
                 else {
-                    if (!delayOwner) owner(true);
+                    if (!delayOwner)
+                        owner(true);
                     bus.send(message.createReply());
                 }
             } else if (method == "SelectionRead") {
                 ++selectionReads;
-                if (failRead) bus.send(message.createErrorReply("org.freedesktop.portal.Error.Failed", "synthetic read failure"));
-                else if (omitReadDescriptor) bus.send(message.createReply());
+                if (failRead)
+                    bus.send(message.createErrorReply("org.freedesktop.portal.Error.Failed", "synthetic read failure"));
+                else if (omitReadDescriptor)
+                    bus.send(message.createReply());
                 else if (stallRead) {
-                    int fds[2]; require(pipe2(fds, O_CLOEXEC | O_NONBLOCK) == 0, "stalled read fixture failed");
+                    int fds[2];
+                    require(pipe2(fds, O_CLOEXEC | O_NONBLOCK) == 0, "stalled read fixture failed");
                     heldWriters.push_back(fds[1]);
-                    QDBusUnixFileDescriptor descriptor(fds[0]); ::close(fds[0]);
+                    QDBusUnixFileDescriptor descriptor(fds[0]);
+                    ::close(fds[0]);
                     bus.send(message.createReply({QVariant::fromValue(descriptor)}));
                 } else {
                     const int fd = memfd_create("synthetic-clipboard", MFD_CLOEXEC);
                     require(fd >= 0, "read fixture FD failed");
-                    require(::write(fd, external.constData(), external.size()) == external.size(), "read fixture write failed");
+                    require(::write(fd, external.constData(), external.size()) == external.size(),
+                            "read fixture write failed");
                     require(lseek(fd, 0, SEEK_SET) == 0, "read fixture rewind failed");
-                    QDBusUnixFileDescriptor descriptor(fd); ::close(fd);
+                    QDBusUnixFileDescriptor descriptor(fd);
+                    ::close(fd);
                     bus.send(message.createReply({QVariant::fromValue(descriptor)}));
                 }
             } else if (method == "SelectionWrite") {
@@ -156,24 +175,37 @@ public:
                     bus.send(message.createReply());
                     return true;
                 }
-                int fds[2]; require(pipe2(fds, O_CLOEXEC | O_NONBLOCK) == 0, "write fixture pipe failed");
-                QDBusUnixFileDescriptor descriptor(fds[1]); ::close(fds[1]);
-                if (brokenPaste) ::close(fds[0]);
+                int fds[2];
+                require(pipe2(fds, O_CLOEXEC | O_NONBLOCK) == 0, "write fixture pipe failed");
+                QDBusUnixFileDescriptor descriptor(fds[1]);
+                ::close(fds[1]);
+                if (brokenPaste)
+                    ::close(fds[0]);
                 else {
                     auto* notifier = new QSocketNotifier(fds[0], QSocketNotifier::Read, this);
                     connect(notifier, &QSocketNotifier::activated, this, [this, notifier, fd = fds[0]] {
                         char buffer[4096];
                         const auto size = ::read(fd, buffer, sizeof(buffer));
-                        if (size > 0) pasted.append(buffer, size);
-                        else if (size == 0) { notifier->setEnabled(false); ::close(fd); notifier->deleteLater(); }
+                        if (size > 0)
+                            pasted.append(buffer, size);
+                        else if (size == 0) {
+                            notifier->setEnabled(false);
+                            ::close(fd);
+                            notifier->deleteLater();
+                        }
                     });
                 }
                 bus.send(message.createReply({QVariant::fromValue(descriptor)}));
             } else if (method == "SelectionWriteDone") {
-                if (args[2].toBool()) ++doneSuccess; else ++doneFailure;
+                if (args[2].toBool())
+                    ++doneSuccess;
+                else
+                    ++doneFailure;
                 bus.send(message.createReply());
-            } else capabilityViolation = true;
-        } else capabilityViolation = true;
+            } else
+                capabilityViolation = true;
+        } else
+            capabilityViolation = true;
         return true;
     }
 };
@@ -190,8 +222,8 @@ void lifecycleAndTransfers() {
     require(portal.approvalPending(), "startup could not detect an in-flight clipboard approval");
     waitFor([&] { return access.canApplyRemote(); });
     require(!portal.approvalPending(), "completed approval continued blocking the next permission");
-    require(!fake.capabilityViolation && fake.starts == 1 && localChanges == 1 &&
-            access.read()->text == fake.external, "clipboard-only startup or initial background read failed");
+    require(!fake.capabilityViolation && fake.starts == 1 && localChanges == 1 && access.read()->text == fake.external,
+            "clipboard-only startup or initial background read failed");
     require(fake.setupCalls == QStringList{"CreateSession", "SelectDevices", "RequestClipboard", "Start"},
             "clipboard consent stages changed order");
     require(access.applyText("synthetic incoming text"), "remote text preparation failed");
@@ -216,7 +248,7 @@ void lifecycleAndTransfers() {
 
     fake.brokenPaste = true;
     fake.transfer("text/plain", 3);
-    waitFor([&] { return fake.doneFailure == 2; }); // Must survive EPIPE/SIGPIPE.
+    waitFor([&] { return fake.doneFailure == 2; });  // Must survive EPIPE/SIGPIPE.
     fake.brokenPaste = false;
     fake.external = "file:///fixture/one.txt\r\nfile:///fixture/directory\r\n";
     fake.owner(false, {"text/uri-list", "text/plain"});
@@ -266,11 +298,11 @@ void setupStageFailures() {
         ui::PortalClipboard portal;
         portal.start();
         waitFor([&] { return !portal.requested(); });
-        drain(); // Late callbacks must not advance setup or restart permission.
+        drain();  // Late callbacks must not advance setup or restart permission.
         require(fake.setupCalls == stages.mid(0, stage + 1),
                 "failed clipboard setup advanced to another stage or retried consent");
-        require(!portal.approvalPending() && !portal.access().read() &&
-                !portal.access().canApplyRemote() && fake.selectionReads == 0,
+        require(!portal.approvalPending() && !portal.access().read() && !portal.access().canApplyRemote() &&
+                    fake.selectionReads == 0,
                 "failed clipboard setup retained access");
     }
 }
@@ -337,7 +369,7 @@ void stoppedApprovalAndServiceLoss() {
     ui::PortalClipboard portal;
     const auto access = portal.access();
     portal.start();
-    portal.stop(); // Stop before CreateSession/Response callbacks complete.
+    portal.stop();  // Stop before CreateSession/Response callbacks complete.
     drain();
     require(!portal.requested() && fake.starts == 0, "canceled request created an active session");
     portal.start();
@@ -375,38 +407,38 @@ void controllerIntegrationWithoutDesktopOrFlow() {
     ui::PortalClipboard portal;
     int uploads = 0, acknowledgments = 0;
     ui::ClipboardController controller({
-        .send = [&](const QString& command, ui::ClipboardController::Completion complete) {
-            if (command.startsWith("clipboard format=")) {
-                ++uploads;
-                complete(true, "ok advertised");
-            } else if (command == "clipboard pull\n") {
-                complete(true, "ok clipboardId=remote type=text format=text/plain totalSize=6");
-            } else if (command.startsWith("clipboard pull text-offset=")) {
-                complete(true, "ok clipboardId=remote type=text-chunk offset=0 totalSize=6 hex=72656d6f7465");
-            } else if (command == "clipboard ack clipboardId=remote\n") {
-                require(fake.selectionSets == 1, "controller acknowledged before desktop selection submission");
-                ++acknowledgments;
-                complete(true, "ok clipboard acknowledged");
-            } else require(false, "unexpected synthetic control request");
-        },
+        .send =
+            [&](const QString& command, ui::ClipboardController::Completion complete) {
+                if (command.startsWith("clipboard format=")) {
+                    ++uploads;
+                    complete(true, "ok advertised");
+                } else if (command == "clipboard pull\n") {
+                    complete(true, "ok clipboardId=remote type=text format=text/plain totalSize=6");
+                } else if (command.startsWith("clipboard pull text-offset=")) {
+                    complete(true, "ok clipboardId=remote type=text-chunk offset=0 totalSize=6 hex=72656d6f7465");
+                } else if (command == "clipboard ack clipboardId=remote\n") {
+                    require(fake.selectionSets == 1, "controller acknowledged before desktop selection submission");
+                    ++acknowledgments;
+                    complete(true, "ok clipboard acknowledged");
+                } else
+                    require(false, "unexpected synthetic control request");
+            },
         .clipboard = portal.access(),
     });
-    QObject::connect(&portal, &ui::PortalClipboard::localChanged,
-                     &controller, &ui::ClipboardController::localChanged);
-    controller.observeStatus({true, "private-peer", {}});
+    QObject::connect(&portal, &ui::PortalClipboard::localChanged, &controller, &ui::ClipboardController::localChanged);
+    controller.observeStatus({.flowConnected = true, .peerIdentity = "private-peer", .pendingId = {}});
     portal.start();
     waitFor([&] { return uploads == 1; });
-    controller.observeStatus({true, "private-peer", "remote"});
+    controller.observeStatus({.flowConnected = true, .peerIdentity = "private-peer", .pendingId = "remote"});
     waitFor([&] { return acknowledgments == 1; });
-    require(uploads == 1 && portal.access().read()->text == "remote",
-            "incoming clipboard echoed as an outgoing copy");
+    require(uploads == 1 && portal.access().read()->text == "remote", "incoming clipboard echoed as an outgoing copy");
     fake.external = "new local selection without UI focus";
     fake.owner(false);
     waitFor([&] { return uploads == 2; });
     require(acknowledgments == 1 && !fake.capabilityViolation,
             "bidirectional controller/portal integration violated ownership or capability boundaries");
 }
-} // namespace
+}  // namespace
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);

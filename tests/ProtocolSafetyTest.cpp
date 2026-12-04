@@ -10,7 +10,7 @@
 namespace {
 bool guardAllocation = false;
 bool oversizedAllocation = false;
-}
+}  // namespace
 
 void* operator new(std::size_t size) {
     if (guardAllocation && size > 1024 * 1024) {
@@ -21,13 +21,18 @@ void* operator new(std::size_t size) {
         return result;
     throw std::bad_alloc();
 }
-void operator delete(void* pointer) noexcept { std::free(pointer); }
-void operator delete(void* pointer, std::size_t) noexcept { std::free(pointer); }
+void operator delete(void* pointer) noexcept {
+    std::free(pointer);
+}
+void operator delete(void* pointer, std::size_t) noexcept {
+    std::free(pointer);
+}
 
 namespace {
 namespace flow = logi::flow::lib;
 void require(bool value, const char* message) {
-    if (!value) throw std::runtime_error(message);
+    if (!value)
+        throw std::runtime_error(message);
 }
 
 void testBoundedPeerStrings() {
@@ -60,8 +65,8 @@ void testFrameBoundaries() {
         require(flow::readOneFrame(&coalesced, &frame) == flow::FrameReadStatus::Complete && frame == wire,
                 "coalesced frames did not preserve their exact bytes");
     require(coalesced.empty(), "frame bytes were not consumed");
-    for (const auto size : {0u, 1u, 36u, 0x7fffffffu, 0xffffffffu,
-                            static_cast<unsigned>(flow::kMaxMarconiFrameBytes)}) {
+    for (const auto size :
+         {0u, 1u, 36u, 0x7fffffffu, 0xffffffffu, static_cast<unsigned>(flow::kMaxMarconiFrameBytes)}) {
         std::string input(36, '\0');
         for (unsigned byte = 0; byte < 4; ++byte)
             input[32 + byte] = static_cast<char>(size >> (24 - byte * 8));
@@ -120,10 +125,9 @@ void testConfiguredKeyboardIdentity() {
             "unknown keyboard identity guessed captured metadata");
     int width = 0;
     const auto layoutLength = flow::readEncodedSizeT(packet.value().payload, 16, &width);
-    require(packet.value().payload[16 + width + layoutLength + 5] == 0,
-            "unknown keyboard identity enabled linking");
+    require(packet.value().payload[16 + width + layoutLength + 5] == 0, "unknown keyboard identity enabled linking");
 }
-}
+}  // namespace
 
 int main() {
     try {

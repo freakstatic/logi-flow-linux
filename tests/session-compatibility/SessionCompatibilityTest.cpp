@@ -7,29 +7,29 @@
 
 #include <arpa/inet.h>
 #include <fcntl.h>
-#include <poll.h>
-#include <signal.h>
-#include <sys/socket.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
-#include <chrono>
+#include <array>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <poll.h>
 #include <random>
+#include <signal.h>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
-#include <array>
 
 namespace {
 namespace flow = logi::flow::lib;
@@ -63,7 +63,10 @@ std::uint64_t heartbeatTimestamp(const Bytes& payload, std::size_t offset) {
 class Fd {
 public:
     explicit Fd(int value = -1) : fd_(value) {}
-    ~Fd() { if (fd_ >= 0) close(fd_); }
+    ~Fd() {
+        if (fd_ >= 0)
+            close(fd_);
+    }
     Fd(const Fd&) = delete;
     Fd& operator=(const Fd&) = delete;
     Fd(Fd&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
@@ -72,6 +75,7 @@ public:
         if (fd_ >= 0)
             close(std::exchange(fd_, -1));
     }
+
 private:
     int fd_;
 };
@@ -87,7 +91,9 @@ sockaddr_in address(const std::string& ip, int port) {
 bool readable(int fd, int timeoutMs) {
     pollfd item{fd, POLLIN, 0};
     int result;
-    do { result = poll(&item, 1, timeoutMs); } while (result < 0 && errno == EINTR);
+    do {
+        result = poll(&item, 1, timeoutMs);
+    } while (result < 0 && errno == EINTR);
     require(result >= 0, "poll failed");
     return result > 0;
 }
@@ -142,7 +148,7 @@ struct TempDirectory {
     }
     ~TempDirectory() {
         std::error_code ignored;
-        fs::remove_all(path, ignored); // Only the unique directory owned by this test.
+        fs::remove_all(path, ignored);  // Only the unique directory owned by this test.
     }
 };
 
@@ -156,15 +162,14 @@ public:
 
     void writeSavedPeer(bool confirmed = false) const {
         std::ofstream out(state);
-        out << "peerAddress=" << remoteIp << "\npeerHostName=" << kRemoteHost
-            << "\nlocalHostName=" << kLocalHost
-            << "\nlocalChannel=0\npeerChannel=1\nsettingsCounter=90\nconfirmed="
-            << (confirmed ? "true" : "false") << "\nenabled=true\n";
+        out << "peerAddress=" << remoteIp << "\npeerHostName=" << kRemoteHost << "\nlocalHostName=" << kLocalHost
+            << "\nlocalChannel=0\npeerChannel=1\nsettingsCounter=90\nconfirmed=" << (confirmed ? "true" : "false")
+            << "\nenabled=true\n";
         require(bool(out), "saved-peer fixture write failed");
     }
 
     void start(const std::string& executable, bool noReconnect, bool saved = false, bool failStorage = false,
-                bool daemonCommand = false, bool armPairing = true, bool fixedPeer = false) {
+               bool daemonCommand = false, bool armPairing = true, bool fixedPeer = false) {
         if (!fs::exists(directory.path / "owner-host"))
             std::ofstream(directory.path / "owner-host") << "0\n";
         // Fail before sending control requests if a real daemon owns these
@@ -182,11 +187,15 @@ public:
             std::ofstream(directory.path / "not-a-directory") << "storage failure fixture";
             state = directory.path / "not-a-directory/peer.conf";
         }
-        std::vector<std::string> args{
-            executable, daemonCommand ? "daemon" : "serve-peer", "--bind", localIp, "--broadcast", remoteIp,
-            "--control-bind", localIp, "--control-port", std::to_string(kControlPort),
-            "--flow-channel", "0", "--local-hostname", kLocalHost,
-            "--state-file", state.string(), "--forever"};
+        std::vector<std::string> args{executable,         daemonCommand ? "daemon" : "serve-peer",
+                                      "--bind",           localIp,
+                                      "--broadcast",      remoteIp,
+                                      "--control-bind",   localIp,
+                                      "--control-port",   std::to_string(kControlPort),
+                                      "--flow-channel",   "0",
+                                      "--local-hostname", kLocalHost,
+                                      "--state-file",     state.string(),
+                                      "--forever"};
         if (!daemonCommand)
             args.emplace_back("--manual-advertise");
         if (noReconnect)
@@ -216,7 +225,7 @@ public:
             setenv("XDG_CONFIG_HOME", config.c_str(), 1);
             setenv("XDG_STATE_HOME", home.c_str(), 1);
             setenv("LOGI_FLOW_TEST_IO_DIR", home.c_str(), 1);
-            setenv("LOGI_FLOW_DEVICE", "/dev/hidraw999", 1); // Stubbed; never opened.
+            setenv("LOGI_FLOW_DEVICE", "/dev/hidraw999", 1);  // Stubbed; never opened.
             execv(executable.c_str(), argv.data());
             _exit(127);
         }
@@ -250,7 +259,8 @@ public:
         if (pid_ > 0) {
             kill(pid_, SIGTERM);
             int status;
-            while (waitpid(pid_, &status, 0) < 0 && errno == EINTR) {}
+            while (waitpid(pid_, &status, 0) < 0 && errno == EINTR) {
+            }
             pid_ = -1;
         }
     }
@@ -268,7 +278,8 @@ public:
         Bytes reply;
         const auto deadline = Clock::now() + 5s;
         while (reply.find('\n') == Bytes::npos) {
-            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+            const auto remaining =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
             require(remaining > 0 && readable(fd.get(), static_cast<int>(remaining)), "control response timed out");
             char bytes[4096];
             const auto n = recv(fd.get(), bytes, sizeof(bytes), 0);
@@ -283,9 +294,9 @@ public:
         require(!fs::exists(state) && !fs::exists(state.string() + ".last"), "removal retained peer snapshots");
         require(fs::exists(state.string() + ".remove-pending"), "removal did not leave the reconnect guard");
         const auto status = control("status");
-        require(status.find("connected=0 ready=0 paired=0") != Bytes::npos &&
-                    status.find("advertising=0") != Bytes::npos,
-                "removed daemon is still paired or advertising: " + status);
+        require(
+            status.find("connected=0 ready=0 paired=0") != Bytes::npos && status.find("advertising=0") != Bytes::npos,
+            "removed daemon is still paired or advertising: " + status);
     }
 
     void armFault(const std::string& instructions) const {
@@ -332,6 +343,7 @@ public:
         } while (Clock::now() < deadline);
         throw std::runtime_error("status did not settle to " + expected + ": " + status);
     }
+
 private:
     pid_t pid_ = -1;
 };
@@ -360,7 +372,8 @@ public:
         const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
         Bytes frame;
         while (!flow::takeOneFrame(&buffer_, &frame)) {
-            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+            const auto remaining =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
             require(remaining > 0 && readable(socket.get(), static_cast<int>(remaining)), "expected frame timed out");
             char bytes[8192];
             const auto n = recv(socket.get(), bytes, sizeof(bytes), 0);
@@ -380,7 +393,8 @@ public:
                 "frame decrypt failed: " + error);
         auto decoded = flow::parsePlaintextFarsPacket(plaintext);
         require(decoded.parsed(), "plaintext packet failed to parse");
-        Packet packet{decoded.klass(), decoded.body, decoded.payload(), {}, static_cast<unsigned char>(plaintext[0]), -1};
+        Packet packet{
+            decoded.klass(), decoded.body, decoded.payload(), {}, static_cast<unsigned char>(plaintext[0]), -1};
         if (packet.klass == "DeviceDataPacket") {
             require(!bootstrap, "DeviceData used bootstrap rather than session outer encryption");
             packet.tail = flow::extractDeviceDataSettingsTail(packet.payload, bootstrapId);
@@ -413,7 +427,8 @@ public:
         if (buffer_.empty() && !readable(socket.get(), milliseconds))
             return;
         char byte;
-        require(!buffer_.empty() || recv(socket.get(), &byte, 1, MSG_PEEK) > 0, "unexpected close during quiet interval");
+        require(!buffer_.empty() || recv(socket.get(), &byte, 1, MSG_PEEK) > 0,
+                "unexpected close during quiet interval");
         static_cast<void>(receive("<quiet interval>"));
     }
 
@@ -449,30 +464,28 @@ public:
     }
 
     Bytes settings(std::uint32_t counter = 100) {
-        return flow::makeSettingsDeviceDataFrame(kRemoteHost, 1, 1, kLocalHost, 0, 1, counter, true, true,
-                                                 bootstrapId, bootstrapKey, Bytes(84, 'T'), keyId, key, &error);
+        return flow::makeSettingsDeviceDataFrame(kRemoteHost, 1, 1, kLocalHost, 0, 1, counter, true, true, bootstrapId,
+                                                 bootstrapKey, Bytes(84, 'T'), keyId, key, &error);
     }
 
     Bytes vacantSlotSettings(std::uint32_t counter = 100) {
         // Windows topology observed on 2026-10-18: channels 0/1 occupied, 2 vacant.
         const std::vector<flow::SettingsRow> rows{
             {.isCompact = false, .channel = 0, .keyboardChannel = 0xffffffffu, .hostName = kLocalHost, .enabled = 1},
-            {.isCompact = false, .channel = 1, .keyboardChannel = 0xffffffffu,
-             .hostName = kRemoteHost, .enabled = 1},
+            {.isCompact = false, .channel = 1, .keyboardChannel = 0xffffffffu, .hostName = kRemoteHost, .enabled = 1},
             {.isCompact = false, .channel = 2, .keyboardChannel = 0xffffffffu, .hostName = "", .enabled = 1},
         };
-        return flow::makeSettingsDeviceDataFrameFromTemplateRows(
-            rows, kLocalHost, 0, 0xffffffffu, kRemoteHost, 1, 0xffffffffu, counter, true, true,
-            bootstrapId, bootstrapKey, Bytes(84, 'T'), keyId, key, &error);
+        return flow::makeSettingsDeviceDataFrameFromTemplateRows(rows, kLocalHost, 0, 0xffffffffu, kRemoteHost, 1,
+                                                                 0xffffffffu, counter, true, true, bootstrapId,
+                                                                 bootstrapKey, Bytes(84, 'T'), keyId, key, &error);
     }
 
     Bytes peerOnlySettings(std::uint32_t counter) {
         const std::vector<flow::SettingsRow> rows{
-            {false, 0, 0xffffffffu, "", 1}, {false, 1, 1, kRemoteHost, 1},
-            {false, 2, 0xffffffffu, "", 1}};
-        return flow::makeSettingsDeviceDataFrameFromTemplateRows(
-            rows, kRemoteHost, 1, 1, "", 0, 0xffffffffu, counter, true, true,
-            bootstrapId, bootstrapKey, Bytes(84, 'T'), keyId, key, &error);
+            {false, 0, 0xffffffffu, "", 1}, {false, 1, 1, kRemoteHost, 1}, {false, 2, 0xffffffffu, "", 1}};
+        return flow::makeSettingsDeviceDataFrameFromTemplateRows(rows, kRemoteHost, 1, 1, "", 0, 0xffffffffu, counter,
+                                                                 true, true, bootstrapId, bootstrapKey, Bytes(84, 'T'),
+                                                                 keyId, key, &error);
     }
 
     Bytes removal() {
@@ -480,7 +493,10 @@ public:
                                                                &error);
     }
 
-    enum class Startup { Existing, Fresh };
+    enum class Startup {
+        Existing,
+        Fresh
+    };
 
     void outboundHandshake(Startup startup = Startup::Existing, std::uint32_t initialCounter = 0) {
         const auto hello = receive("ClientHelloPacket");
@@ -488,7 +504,7 @@ public:
         auto server = flow::makePeerServerHelloMaterial(hello.body, kRemoteHost, &error);
         require(!server.serverHelloBody.empty(), "test ServerHello material failed: " + error);
         keyId = server.sessionKeyId;
-        key = server.sessionKey;
+        key = server.sessionKey.asBytes();
         const Bytes response = flow::makeServerHelloFrame(server.serverHelloBody, bootstrapId, bootstrapKey, &error);
         // Fragment a real encrypted header and ciphertext across transport writes.
         send(response.substr(0, 17));
@@ -499,7 +515,7 @@ public:
         require(connect.outerPad == 9 && connect.innerPad == 81, "ClientDeviceConnect padding changed");
         const auto info = flow::parseDeviceConnectPayload(connect.payload);
         require(info && info->hostName == kLocalHost && info->channel == 0, "outbound DeviceConnect identity changed");
-        quiet(120); // No Settings burst before ServerDeviceConnect/Settings.
+        quiet(120);  // No Settings burst before ServerDeviceConnect/Settings.
         send(flow::makeServerConnectDeviceDataFrame(kRemoteHost, 1, bootstrapId, bootstrapKey, keyId, key, &error));
         if (startup == Startup::Fresh) {
             // Do not send any peer Settings until Linux originates its current
@@ -509,15 +525,17 @@ public:
             const auto settings = codec.settings(initial.payload).value();
             require(settings.counter == initialCounter && settings.senderChannel == 0 && settings.rows.size() == 3 &&
                         settings.rows[0].hostName == kLocalHost && settings.rows[1].hostName.empty() &&
-                        settings.rows[2].hostName.empty(), "initial Settings invented a peer row or revision");
+                        settings.rows[2].hostName.empty(),
+                    "initial Settings invented a peer row or revision");
             for (std::size_t i = 0; i < settings.rows.size(); ++i)
                 require(settings.rows[i].channel == i && settings.rows[i].enabled == 1 &&
                             (i == 0 || settings.rows[i].keyboardChannel == 0xffffffffu),
                         "initial Settings changed native vacant row encoding");
             require(settings.preferences.layout == "horizontal" && settings.preferences.on &&
-                        !settings.preferences.ctrlKey && settings.preferences.copyPaste && settings.preferences.dragDrop &&
-                        !settings.preferences.hotCorners && initial.outerPad == 26 && initial.innerPad == 84 &&
-                        initial.tail == Bytes(84, '\0'), "initial Settings preferences/framing changed");
+                        !settings.preferences.ctrlKey && settings.preferences.copyPaste &&
+                        settings.preferences.dragDrop && !settings.preferences.hotCorners && initial.outerPad == 26 &&
+                        initial.innerPad == 84 && initial.tail == Bytes(84, '\0'),
+                    "initial Settings preferences/framing changed");
         }
     }
 
@@ -527,7 +545,7 @@ public:
         const auto hello = flow::makeClientHelloFrame(client.clientHelloBody, bootstrapId, bootstrapKey, &error);
         send(hello.substr(0, 17));
         std::this_thread::sleep_for(30ms);
-        quiet(50); // A partial header is not a complete hello.
+        quiet(50);  // A partial header is not a complete hello.
         send(hello.substr(17));
         const auto server = receive("ServerHelloPacket");
         send(hello);
@@ -541,8 +559,9 @@ public:
                 "test client object extract failed");
         require(flow::extractClientHandshakeMaterial(server.body, &publicKey, &keyId, &serverObject, &error),
                 "test server object extract failed");
-        const Bytes secret = flow::deriveX25519SharedSecret(client.privateKey, publicKey, &error);
-        key = flow::deriveFromSecretAndSalt(secret, Bytes(1, '\x01') + clientObject + serverObject, 32, 1, "SHA512", &error);
+        const Bytes secret = flow::deriveX25519SharedSecret(client.privateKey.asBytes(), publicKey, &error);
+        key = flow::deriveFromSecretAndSalt(secret, Bytes(1, '\x01') + clientObject + serverObject, 32, 1, "SHA512",
+                                            &error);
         require(key.size() == 32, "test key derivation failed");
         // Coalesced bootstrap + session frames exercise both routing paths.
         send(flow::makePromoteConnectionFrame(kRemoteHost, bootstrapId, bootstrapKey, &error) +
@@ -550,6 +569,7 @@ public:
         const auto connect = receive("DeviceDataPacket/ServerDeviceConnectPacket");
         require(connect.outerPad == 9 && connect.innerPad == 81, "ServerDeviceConnect padding changed");
     }
+
 private:
     Bytes buffer_;
 };
@@ -581,10 +601,9 @@ void checkReconnectSuppressed(Daemon& daemon, int listener) {
     require(bind(udp.get(), reinterpret_cast<sockaddr*>(&source), sizeof(source)) == 0, "test UDP source bind failed");
     auto target = address(daemon.localIp, 59870);
     const auto beacon = flow::makeBeaconFrame(kRemoteHost, 1, flow::hexToBytes(flow::kBootstrapKeyIdHex),
-                                               flow::hexToBytes(flow::kBootstrapKeyHex));
-    require(!beacon.empty() && sendto(udp.get(), beacon.data(), beacon.size(), 0,
-                                    reinterpret_cast<sockaddr*>(&target), sizeof(target)) ==
-                                  static_cast<ssize_t>(beacon.size()),
+                                              flow::hexToBytes(flow::kBootstrapKeyHex));
+    require(!beacon.empty() && sendto(udp.get(), beacon.data(), beacon.size(), 0, reinterpret_cast<sockaddr*>(&target),
+                                      sizeof(target)) == static_cast<ssize_t>(beacon.size()),
             "could not send post-removal discovery");
     require(!readable(listener, 1200), "removed session initiated a stale outbound reconnect");
     auto stale = connectTo(daemon.localIp, kTunnelPort, daemon.remoteIp);
@@ -601,19 +620,19 @@ void ownershipRoundTrip(Daemon& daemon, Peer& peer) {
     // keyboard switches and SetCurrentHost ACKs must not claim clipboard owner.
     std::ofstream(daemon.directory.path / "owner-host") << "1\n";
     daemon.awaitStatus("flowMouseLocal=0");
-    peer.send(flow::makeGlobalSetOwnerFrame(kRemoteHost,
-        flow::SetOwnerPayload{kLocalHost, 2, kRemoteHost, 1}, peer.keyId, peer.key, &peer.error));
+    peer.send(flow::makeGlobalSetOwnerFrame(kRemoteHost, flow::SetOwnerPayload{kLocalHost, 2, kRemoteHost, 1},
+                                            peer.keyId, peer.key, &peer.error));
     daemon.awaitStatus("flowOwnerHostHex=" + flow::bytesToHex(kRemoteHost) + " flowOwnerOs=1");
-    peer.quiet(150); // No self-owner reply to the peer's authoritative announcement.
+    peer.quiet(150);  // No self-owner reply to the peer's authoritative announcement.
     std::ofstream(daemon.directory.path / "owner-host") << "-1\n";
     daemon.awaitStatus("flowMouseLocal=unknown");
-    peer.send(flow::makeSetCurrentHostDeviceDataFrame(1, peer.bootstrapId, peer.bootstrapKey,
-                                                     peer.keyId, peer.key, &peer.error));
-    peer.quiet(150); // A switch ACK plus unknown mouse must not invent local ownership.
+    peer.send(flow::makeSetCurrentHostDeviceDataFrame(1, peer.bootstrapId, peer.bootstrapKey, peer.keyId, peer.key,
+                                                      &peer.error));
+    peer.quiet(150);  // A switch ACK plus unknown mouse must not invent local ownership.
     auto switchesBeforeReturn = readFile(daemon.directory.path / "hid-switches");
     for (unsigned direction : {0u, 1u}) {
-        peer.send(flow::makeInitiateFlowDeviceDataFrame(1, direction, 0.5f, peer.bootstrapId,
-            peer.bootstrapKey, peer.keyId, peer.key, &peer.error));
+        peer.send(flow::makeInitiateFlowDeviceDataFrame(1, direction, 0.5f, peer.bootstrapId, peer.bootstrapKey,
+                                                        peer.keyId, peer.key, &peer.error));
         const auto ack = peer.receive("DeviceDataPacket/SetCurrentHostPacket");
         require(ack.payload == Bytes(4, '\0'), "repeated incoming handoff did not acknowledge the local slot");
         const auto expected = switchesBeforeReturn + "/dev/hidraw999:0\n";
@@ -631,13 +650,13 @@ void ownershipRoundTrip(Daemon& daemon, Peer& peer) {
                 localOwner.value().currentHostName == kLocalHost && localOwner.value().currentOs == 2,
             "mouse return did not publish the native previous/current owner and OS bytes");
     daemon.awaitStatus("flowOwnerHostHex=" + flow::bytesToHex(kLocalHost) + " flowOwnerOs=2 flowMouseLocal=1");
-    peer.quiet(150); // A stationary local mouse does not produce an owner packet storm.
+    peer.quiet(150);  // A stationary local mouse does not produce an owner packet storm.
 }
 
 void clipboardRoundTrip(Daemon& daemon, Peer& peer) {
     const std::string clipboardId = "0123456789abcdef0123456789abcdef";
-    peer.send(flow::makeClipboardUpdateFrame(kRemoteHost, clipboardId, {"text/plain"}, peer.keyId, peer.key,
-                                             &peer.error));
+    peer.send(
+        flow::makeClipboardUpdateFrame(kRemoteHost, clipboardId, {"text/plain"}, peer.keyId, peer.key, &peer.error));
     const auto request = peer.receive("GlobalDataPacket/GetFormatDataPacket");
     flow::GetFormatDataPayload parsed;
     require(flow::parseGetFormatDataPayload(request.payload, &parsed), "clipboard request did not parse");
@@ -656,13 +675,13 @@ void clipboardRoundTrip(Daemon& daemon, Peer& peer) {
         const auto split = inner.size() / 2;
         const auto chunk = index == 0 ? inner.substr(0, split) : inner.substr(split);
         const Bytes allocator = "DefaultAllocator";
-        const Bytes payload = sizeT(kRemoteHost.size()) + kRemoteHost + sizeT(index + 1) + sizeT(2) +
-                              Bytes(1, '\x02') + sizeT(chunk.size()) + sizeT(0) + sizeT(chunk.size()) +
-                              sizeT(allocator.size()) + allocator + chunk;
+        const Bytes payload = sizeT(kRemoteHost.size()) + kRemoteHost + sizeT(index + 1) + sizeT(2) + Bytes(1, '\x02') +
+                              sizeT(chunk.size()) + sizeT(0) + sizeT(chunk.size()) + sizeT(allocator.size()) +
+                              allocator + chunk;
         const Bytes klass = "GlobalDataPacket";
-        const Bytes body = "FARS" + sizeT(klass.size()) + klass + Bytes("\x00\x01", 2) + sizeT(payload.size()) + payload;
-        peer.send(flow::makeWrappedMarconiFrame(body, 15,
-                                                peer.keyId, peer.key, &peer.error));
+        const Bytes body =
+            "FARS" + sizeT(klass.size()) + klass + Bytes("\x00\x01", 2) + sizeT(payload.size()) + payload;
+        peer.send(flow::makeWrappedMarconiFrame(body, 15, peer.keyId, peer.key, &peer.error));
         if (index == 0) {
             peer.quiet(50);
             const auto incomplete = daemon.control("clipboard pull");
@@ -684,28 +703,29 @@ void clipboardRoundTrip(Daemon& daemon, Peer& peer) {
     const auto descriptorRequest = peer.receive("GlobalDataPacket/GetFileDescriptorsPacket");
     const auto requested = flow::parseGetFileDescriptorsPayloadResult(descriptorRequest.payload);
     require(bool(requested), "file descriptor request malformed");
-    const auto nativeDescriptors = flow::makeFileDescriptorsBody(kRemoteHost, fileClipboard,
-        requested.value().requestId, {descriptor}, flow::ClipboardSenderOS::Windows);
-    peer.send(flow::makeWrappedMarconiFrame(flow::makeGlobalDataBody(kRemoteHost, nativeDescriptors), 15,
-                                            peer.keyId, peer.key, &peer.error));
+    const auto nativeDescriptors = flow::makeFileDescriptorsBody(
+        kRemoteHost, fileClipboard, requested.value().requestId, {descriptor}, flow::ClipboardSenderOS::Windows);
+    peer.send(flow::makeWrappedMarconiFrame(flow::makeGlobalDataBody(kRemoteHost, nativeDescriptors), 15, peer.keyId,
+                                            peer.key, &peer.error));
     std::string previousId;
     for (std::uint64_t offset = 0; offset < descriptor.fileSize;) {
         const auto packet = peer.receive("GlobalDataPacket/GetFileDataPacket");
         const auto range = flow::parseGetFileDataPayloadResult(packet.payload);
         require(range && range.value().offset == offset && range.value().descriptor.fileSize == descriptor.fileSize &&
-                    range.value().requestedCount == std::min<std::uint64_t>(flow::kDefaultClipboardRequestedCount,
-                                                                           descriptor.fileSize - offset),
+                    range.value().requestedCount ==
+                        std::min<std::uint64_t>(flow::kDefaultClipboardRequestedCount, descriptor.fileSize - offset),
                 "file range count was confused with full file size");
         require(range.value().requestId != previousId, "file continuation reused a request ID");
         previousId = range.value().requestId;
         const Bytes data(range.value().requestedCount, offset == 0 ? 'A' : 'Z');
-        peer.send(flow::makeFileDataFrame(kRemoteHost, fileClipboard, previousId, descriptor.filePath, descriptor,
-            data, offset, range.value().requestedCount, peer.keyId, peer.key, &peer.error));
+        peer.send(flow::makeFileDataFrame(kRemoteHost, fileClipboard, previousId, descriptor.filePath, descriptor, data,
+                                          offset, range.value().requestedCount, peer.keyId, peer.key, &peer.error));
         offset += data.size();
     }
     peer.quiet(150);
     require(daemon.control("clipboard pull file-index=0 offset=" +
-                std::to_string(flow::kDefaultClipboardRequestedCount) + " length=1").find("hex=5a") != Bytes::npos,
+                           std::to_string(flow::kDefaultClipboardRequestedCount) + " length=1")
+                    .find("hex=5a") != Bytes::npos,
             "final file range did not reach control IPC");
     require(daemon.control("clipboard ack clipboardId=" + fileClipboard) == "ok clipboard acknowledged\n",
             "file transfer acknowledgement failed");
@@ -721,14 +741,15 @@ void clipboardRoundTrip(Daemon& daemon, Peer& peer) {
     const auto update = flow::parseClipboardUpdatePayloadResult(updatePacket.payload);
     require(update && update.value().formats == std::vector<std::string>{"file"}, "local file routed as text");
     peer.send(flow::makeGetFileDescriptorsFrame(kRemoteHost, update.value().clipboardId, "local-descriptor", peer.keyId,
-                                               peer.key, &peer.error));
+                                                peer.key, &peer.error));
     const auto localDescriptorsPacket = peer.receive("GlobalDataPacket/FileDescriptorsPacket");
     const auto localDescriptors = flow::parseFileDescriptorsPayloadResult(localDescriptorsPacket.payload);
     require(localDescriptors && localDescriptors.value().senderOS == flow::ClipboardSenderOS::Linux &&
-                localDescriptors.value().descriptors.size() == 1, "Linux descriptor OS/count mismatch");
+                localDescriptors.value().descriptors.size() == 1,
+            "Linux descriptor OS/count mismatch");
     const auto& localFile = localDescriptors.value().descriptors.front();
     peer.send(flow::makeGetFileDataFrame(kRemoteHost, update.value().clipboardId, "local-range", localFile.filePath,
-                                        localFile, 3, 4, peer.keyId, peer.key, &peer.error));
+                                         localFile, 3, 4, peer.keyId, peer.key, &peer.error));
     const auto dataPacket = peer.receive("GlobalDataPacket/FileDataPacket");
     const auto data = flow::parseFileDataPayloadResult(dataPacket.payload);
     require(data && data.value().offset == 3 && data.value().requestedCount == 4 && data.value().data == "3456",
@@ -748,18 +769,19 @@ void clipboardRoundTrip(Daemon& daemon, Peer& peer) {
         require(bool(output), "cannot create fragmented clipboard fixture");
     }
     daemon.control("clipboard format=file file-hex=" + flow::bytesToHex(largePath.string()));
-    const auto largeUpdate = flow::parseClipboardUpdatePayloadResult(
-        peer.receive("GlobalDataPacket/ClipboardUpdatePacket").payload);
+    const auto largeUpdate =
+        flow::parseClipboardUpdatePayloadResult(peer.receive("GlobalDataPacket/ClipboardUpdatePacket").payload);
     require(bool(largeUpdate), "large clipboard advertisement malformed");
-    peer.send(flow::makeGetFileDescriptorsFrame(kRemoteHost, largeUpdate.value().clipboardId,
-        "large-descriptor", peer.keyId, peer.key, &peer.error));
-    const auto largeDescriptors = flow::parseFileDescriptorsPayloadResult(
-        peer.receive("GlobalDataPacket/FileDescriptorsPacket").payload);
+    peer.send(flow::makeGetFileDescriptorsFrame(kRemoteHost, largeUpdate.value().clipboardId, "large-descriptor",
+                                                peer.keyId, peer.key, &peer.error));
+    const auto largeDescriptors =
+        flow::parseFileDescriptorsPayloadResult(peer.receive("GlobalDataPacket/FileDescriptorsPacket").payload);
     require(largeDescriptors && largeDescriptors.value().descriptors.size() == 1,
             "large local file descriptor missing");
     const auto& largeFile = largeDescriptors.value().descriptors.front();
     peer.send(flow::makeGetFileDataFrame(kRemoteHost, largeUpdate.value().clipboardId, "large-range",
-        largeFile.filePath, largeFile, 0, largeSource.size(), peer.keyId, peer.key, &peer.error));
+                                         largeFile.filePath, largeFile, 0, largeSource.size(), peer.keyId, peer.key,
+                                         &peer.error));
     flow::GlobalDataReassembler fragments;
     std::size_t fragmentCount = 0;
     for (;;) {
@@ -767,7 +789,8 @@ void clipboardRoundTrip(Daemon& daemon, Peer& peer) {
         flow::Frame frame;
         Bytes plaintext;
         require(flow::parseMarconiFrame(peer.frame(), &frame, &peer.error) && frame.keyId == peer.keyId &&
-                    flow::decryptAesGcm(frame, peer.key, &plaintext, &peer.error), "worker fragment decrypt failed");
+                    flow::decryptAesGcm(frame, peer.key, &plaintext, &peer.error),
+                "worker fragment decrypt failed");
         const auto packet = flow::parsePlaintextFarsPacket(plaintext);
         require(packet.parsed() && packet.klass() == "GlobalDataPacket", "worker fragment class wrong");
         auto assembled = fragments.accept(packet.payload());
@@ -807,10 +830,10 @@ void inbound(const std::string& executable, bool peerRemoval) {
             "incomplete inbound unpair did not retain state");
     Bytes corrupt = flow::makeHeartbeatFrame(0, 99, peer.keyId, peer.key, &peer.error);
     require(!corrupt.empty(), "test corrupt heartbeat build failed");
-    corrupt.back() ^= 1; // Authentication failure must not consume the next valid frame.
+    corrupt.back() ^= 1;  // Authentication failure must not consume the next valid frame.
     peer.send(corrupt + peer.settings());
     checkSettings(peer.receive("DeviceDataPacket/SettingsPacket"), 101);
-    peer.receive("GlobalDataPacket/SetOwnerPacket"); // Positive local mouse, not a switch ACK.
+    peer.receive("GlobalDataPacket/SetOwnerPacket");  // Positive local mouse, not a switch ACK.
     peer.quiet(150);
     if (peerRemoval) {
         peer.send(peer.removal());
@@ -821,7 +844,7 @@ void inbound(const std::string& executable, bool peerRemoval) {
     }
     // A switch acknowledgement must not originate another owner claim.
     peer.send(flow::makeSetCurrentHostDeviceDataFrame(0, peer.bootstrapId, peer.bootstrapKey, peer.keyId, peer.key,
-                                                     &peer.error));
+                                                      &peer.error));
     peer.quiet(100);
     const auto status = daemon.control("status");
     require(status.find("ready=1 paired=1") != Bytes::npos, "confirmed inbound session not ready: " + status);
@@ -830,8 +853,8 @@ void inbound(const std::string& executable, bool peerRemoval) {
     const auto heartbeat = peer.receive("HeartbeatPacket", 19000);
     const auto elapsed = Clock::now() - start;
     require(elapsed >= 14s && elapsed < 22s, "inbound idle heartbeat timing changed");
-    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto now =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     const auto receivedAt = heartbeatTimestamp(heartbeat.payload, 0);
     const auto sentAt = heartbeatTimestamp(heartbeat.payload, 8);
     require(sentAt >= static_cast<std::uint64_t>(now - 5) && sentAt <= static_cast<std::uint64_t>(now) &&
@@ -855,7 +878,7 @@ void inbound(const std::string& executable, bool peerRemoval) {
                 flow::SettingsReplyPlan::Action::RemoveFromFlow,
             "local unpair did not send removal Settings");
     require(flow::settingsCounterFromPayload(removed.payload, 0) == 101, "local removal counter changed");
-    peer.closed(); // No owner, InitiateFlow, counter follow-up, or trailing frames.
+    peer.closed();  // No owner, InitiateFlow, counter follow-up, or trailing frames.
     daemon.requireStateCleared();
     checkReconnectSuppressed(daemon, reconnectListener.get());
 }
@@ -874,8 +897,7 @@ void outbound(const std::string& executable, const std::string& mode) {
         // The exact ordinary UI Connect command: no force-pair or control peer.
         daemon.control("advertise ms 30000");
     } else if (!saved)
-        daemon.control("advertise ms=30000 peer=" + daemon.remoteIp +
-                       (afterRemove ? " pair after-remove" : " pair"));
+        daemon.control("advertise ms=30000 peer=" + daemon.remoteIp + (afterRemove ? " pair after-remove" : " pair"));
     Peer peer(acceptPeer(listener.get()));
     peer.outboundHandshake(!saved && !afterRemove ? Peer::Startup::Fresh : Peer::Startup::Existing);
     if (saved) {
@@ -892,7 +914,7 @@ void outbound(const std::string& executable, const std::string& mode) {
     }
     peer.send(vacantSlot ? peer.vacantSlotSettings() : peer.settings());
     if (afterRemove) {
-        peer.closed(); // Final confirmed rows are accepted without a Settings echo.
+        peer.closed();  // Final confirmed rows are accepted without a Settings echo.
     } else {
         // Current outbound code echoes 100; the reference notes say counter+1.
         // Keep that discrepancy visible instead of fixing it during extraction.
@@ -922,9 +944,9 @@ void outbound(const std::string& executable, const std::string& mode) {
     // Current saved-reconnect branch replies only once.
     peer.send(vacantSlot ? peer.vacantSlotSettings(101) : peer.settings(101));
     peer.quiet(200);
-    peer.send(flow::makeGlobalSetOwnerFrame(kRemoteHost, flow::SetOwnerPayload{"", 0, kRemoteHost, 1},
-                                            peer.keyId, peer.key, &peer.error));
-    peer.quiet(mode == "outbound" ? 16000 : 150); // Outbound must not initiate heartbeats.
+    peer.send(flow::makeGlobalSetOwnerFrame(kRemoteHost, flow::SetOwnerPayload{"", 0, kRemoteHost, 1}, peer.keyId,
+                                            peer.key, &peer.error));
+    peer.quiet(mode == "outbound" ? 16000 : 150);  // Outbound must not initiate heartbeats.
     peer.send(flow::makeHeartbeatFrame(0, 9, peer.keyId, peer.key, &peer.error));
     require(peer.receive("HeartbeatPacket").payload == heartbeatPayload(9), "outbound heartbeat not echoed");
     const auto status = daemon.control("status");
@@ -937,7 +959,7 @@ void outbound(const std::string& executable, const std::string& mode) {
         const auto removed = peer.receive("DeviceDataPacket/SettingsPacket");
         require(flow::settingsCounterFromPayload(removed.payload, 0) == 102, "outbound removal counter changed");
         require(flow::analyzeSettingsReplyPlan(flow::parseSettingsRows(removed.payload), kLocalHost, 0, kRemoteHost, 1)
-                    .action == flow::SettingsReplyPlan::Action::RemoveFromFlow,
+                        .action == flow::SettingsReplyPlan::Action::RemoveFromFlow,
                 "outbound local unpair did not send removal Settings");
     } else {
         peer.send(peer.removal());
@@ -956,14 +978,14 @@ void readinessOrdering(const std::string& executable) {
     peer.send(flow::makeHeartbeatFrame(0, 7, peer.keyId, peer.key, &peer.error));
     require(peer.receive("HeartbeatPacket").payload == heartbeatPayload(7), "provisional heartbeat was not echoed");
     daemon.awaitStatus("connected=1 ready=0 paired=0");
-    peer.send(flow::makeGlobalSetOwnerFrame(kRemoteHost, flow::SetOwnerPayload{"", 0, kRemoteHost, 1},
-                                            peer.keyId, peer.key, &peer.error));
-    peer.quiet(100); // Native owner updates do not solicit a self-owner echo.
+    peer.send(flow::makeGlobalSetOwnerFrame(kRemoteHost, flow::SetOwnerPayload{"", 0, kRemoteHost, 1}, peer.keyId,
+                                            peer.key, &peer.error));
+    peer.quiet(100);  // Native owner updates do not solicit a self-owner echo.
     daemon.awaitStatus("connected=1 ready=0 paired=0");
     daemon.control("unpair", false);
     peer.send(peer.vacantSlotSettings());
     checkSettings(peer.receive("DeviceDataPacket/SettingsPacket"), 100);
-    peer.quiet(150); // No owner reply is produced from a Settings refresh.
+    peer.quiet(150);  // No owner reply is produced from a Settings refresh.
     // Preserve the existing saved-reconnect refresh boundary: confirmation does
     // not update control readiness until the next owner/heartbeat transition.
     daemon.awaitStatus("connected=1 ready=0 paired=1");
@@ -989,7 +1011,7 @@ void freshSettingsContinuation(const std::string& executable) {
         require(fresh.receive("HeartbeatPacket").payload == heartbeatPayload(20 + i),
                 "fresh startup stopped echoing heartbeats");
         daemon.awaitStatus("connected=1 ready=0 paired=0");
-        fresh.quiet(14000); // No additional Settings, owner or InitiateFlow after the single announcement.
+        fresh.quiet(14000);  // No additional Settings, owner or InitiateFlow after the single announcement.
     }
     fresh.closed();
     require(Clock::now() - began >= 55s && Clock::now() - began < 75s,
@@ -1013,8 +1035,8 @@ void freshSettingsContinuation(const std::string& executable) {
     require(continuation.receive("HeartbeatPacket").payload == heartbeatPayload(31),
             "confirmed continuation heartbeat was not echoed");
     daemon.awaitStatus("connected=1 ready=1 paired=1");
-    require(readFile(daemon.state).find("confirmed=true") != Bytes::npos &&
-                !readable(listener.get(), 100), "continuation did not confirm or queued another startup attempt");
+    require(readFile(daemon.state).find("confirmed=true") != Bytes::npos && !readable(listener.get(), 100),
+            "continuation did not confirm or queued another startup attempt");
     continuation.send(continuation.removal());
     continuation.closed();
     daemon.requireStateCleared();
@@ -1038,23 +1060,23 @@ void freshVacantLocalRow(const std::string& executable) {
                 "correction did not persist an unconfirmed newer revision");
         peer.send(original);
         peer.quiet(100);
-        peer.send(flow::makeGlobalSetOwnerFrame(kRemoteHost, flow::SetOwnerPayload{"", 0, kRemoteHost, 1},
-                                               peer.keyId, peer.key, &peer.error));
+        peer.send(flow::makeGlobalSetOwnerFrame(kRemoteHost, flow::SetOwnerPayload{"", 0, kRemoteHost, 1}, peer.keyId,
+                                                peer.key, &peer.error));
         peer.send(flow::makeHeartbeatFrame(0, 32, peer.keyId, peer.key, &peer.error));
         require(peer.receive("HeartbeatPacket").payload == heartbeatPayload(32), "correction blocked heartbeat");
         daemon.awaitStatus("connected=1 ready=0 paired=0");
         if (confirms) {
             peer.send(peer.settings(16071));
-            peer.closed(); // Matching rows finalize without a second correction.
+            peer.closed();  // Matching rows finalize without a second correction.
             daemon.awaitStatus("connected=0 ready=0 paired=1");
             require(readFile(daemon.state).find("confirmed=true") != Bytes::npos,
                     "peer confirmation after correction was not persisted");
         } else {
-            peer.socket.reset(); // Remote EOF after Settings/owner/heartbeat, not a no-Settings timeout.
+            peer.socket.reset();  // Remote EOF after Settings/owner/heartbeat, not a no-Settings timeout.
             daemon.awaitStatus("connected=0 ready=0 paired=0");
             const auto status = daemon.control("status");
-            require(status.find("advertising=0 pairing=0") != Bytes::npos &&
-                        !fs::exists(daemon.state) && !fs::exists(daemon.state.string() + ".last"),
+            require(status.find("advertising=0 pairing=0") != Bytes::npos && !fs::exists(daemon.state) &&
+                        !fs::exists(daemon.state.string() + ".last"),
                     "unconfirmed correction/EOF retained or falsely finalized partial pairing");
             const auto log = readFile(daemon.directory.path / "peer.log");
             require(log.find("queued one saved-peer continuation") == Bytes::npos &&
@@ -1071,9 +1093,10 @@ void deviceSettingsHistory(const std::string& executable, bool offlineUnpair = f
     fs::create_directories(config);
     // Stable full physical identity, with the same wire suffix as this test's
     // existing codec. HID is stubbed; no device is opened by the fixture.
-    std::ofstream(config / "settings.conf") << "flowDevicePath=/dev/hidraw999\n"
-        "flowDeviceUniq=01:02:4c:47:74:93\nflowDeviceVendorId=1133\nflowDeviceProductId=45108\n"
-        "flowDeviceLastKnownFlowChannel=0\n";
+    std::ofstream(config / "settings.conf")
+        << "flowDevicePath=/dev/hidraw999\n"
+           "flowDeviceUniq=01:02:4c:47:74:93\nflowDeviceVendorId=1133\nflowDeviceProductId=45108\n"
+           "flowDeviceLastKnownFlowChannel=0\n";
     auto listener = listenOn(daemon.remoteIp, kTunnelPort);
     daemon.start(executable, false, true);
     {
@@ -1091,18 +1114,17 @@ void deviceSettingsHistory(const std::string& executable, bool offlineUnpair = f
             daemon.start(executable, true, false, false, false, false);
             daemon.awaitStatus("connected=0 ready=0 paired=1");
             daemon.control("unpair");
-            daemon.control("unpair"); // Explicit offline reset is idempotent.
+            daemon.control("unpair");  // Explicit offline reset is idempotent.
             require(!readable(listener.get(), 150), "offline unpair initiated a connection");
         } else {
             require(daemon.control("unpair").find("remote removal unconfirmed") != Bytes::npos,
                     "retained Settings was confused with remote removal confirmation");
             const auto removal = paired.receive("DeviceDataPacket/SettingsPacket");
-            const auto removed = flow::ProtocolContext::create(flow::legacyIdentitySnapshot()).value()
-                                     .settings(removal.payload).value();
+            const auto removed =
+                flow::ProtocolContext::create(flow::legacyIdentitySnapshot()).value().settings(removal.payload).value();
             require(removed.counter == 101 && !removed.keyboardIdentity && !removed.preferences.keyboardLink &&
-                        std::count_if(removed.rows.begin(), removed.rows.end(), [](const auto& row) {
-                            return row.hostName == "--remove-from-flow";
-                        }) == 2,
+                        std::count_if(removed.rows.begin(), removed.rows.end(),
+                                      [](const auto& row) { return row.hostName == "--remove-from-flow"; }) == 2,
                     "unpair changed the native removal revision/topology");
             paired.closed();
         }
@@ -1112,8 +1134,8 @@ void deviceSettingsHistory(const std::string& executable, bool offlineUnpair = f
     daemon.stop();
     daemon.start(executable, true, false, false, false, false, true);
     daemon.awaitStatus("connected=0 ready=0 paired=0");
-    require(!fs::exists(daemon.state) && !fs::exists(daemon.state.string() + ".last") &&
-                !readable(listener.get(), 150), "device history recreated peer state or initiated reconnect");
+    require(!fs::exists(daemon.state) && !fs::exists(daemon.state.string() + ".last") && !readable(listener.get(), 150),
+            "device history recreated peer state or initiated reconnect");
     daemon.control("advertise ms 30000");
     Peer fresh(acceptPeer(listener.get()));
     fresh.outboundHandshake(Peer::Startup::Fresh, 101);
@@ -1166,9 +1188,9 @@ void startupReconnect(const std::string& executable, const std::string& mode) {
             char bytes[4096];
             const auto n = recv(discovery.get(), bytes, sizeof(bytes), 0);
             require(n > 0, "startup discovery receive failed");
-            const auto observation = flow::parseDiscoveryDatagram(
-                Bytes(bytes, static_cast<std::size_t>(n)), flow::hexToBytes(flow::kBootstrapKeyIdHex),
-                flow::hexToBytes(flow::kBootstrapKeyHex));
+            const auto observation = flow::parseDiscoveryDatagram(Bytes(bytes, static_cast<std::size_t>(n)),
+                                                                  flow::hexToBytes(flow::kBootstrapKeyIdHex),
+                                                                  flow::hexToBytes(flow::kBootstrapKeyHex));
             require(observation && observation->packetClass == expected && observation->flowChannel == 0,
                     "startup changed the existing directed presence sequence");
         }
@@ -1221,11 +1243,11 @@ void readyFailureSession(Daemon& daemon, Peer& peer, bool outboundDirection, boo
     checkSettings(peer.receive("DeviceDataPacket/SettingsPacket"), outboundDirection ? 100 : 101);
     if (outboundDirection) {
         peer.receive("GlobalDataPacket/SetOwnerPacket");
-        peer.send(flow::makeGlobalSetOwnerFrame(kRemoteHost, flow::SetOwnerPayload{"", 0, kRemoteHost, 1},
-                                                peer.keyId, peer.key, &peer.error));
+        peer.send(flow::makeGlobalSetOwnerFrame(kRemoteHost, flow::SetOwnerPayload{"", 0, kRemoteHost, 1}, peer.keyId,
+                                                peer.key, &peer.error));
     } else {
         peer.send(flow::makeSetCurrentHostDeviceDataFrame(0, peer.bootstrapId, peer.bootstrapKey, peer.keyId, peer.key,
-                                                      &peer.error));
+                                                          &peer.error));
         peer.receive("GlobalDataPacket/SetOwnerPacket");
     }
     daemon.awaitStatus("connected=1 ready=1 paired=1");
@@ -1278,9 +1300,9 @@ void settingsWriteFailure(const std::string& executable, bool outboundDirection,
         peer.closed();
         daemon.requireFaultTrace("epipe\n");
         require(daemon.awaitStatus("ready=0 paired=0").find("paired=0") != Bytes::npos,
-                 "failed outbound Settings write reported finalized pairing");
+                "failed outbound Settings write reported finalized pairing");
         require(readFile(daemon.state).find("confirmed=true") == Bytes::npos,
-                 "failed outbound Settings write confirmed provisional state");
+                "failed outbound Settings write confirmed provisional state");
         daemon.control("unpair");
         daemon.requireStateCleared();
         checkReconnectSuppressed(daemon, listener.get());
@@ -1317,15 +1339,15 @@ struct BlockedSnapshot {
     }
 
     void requireUntouched() const {
-        require(fs::is_directory(path) && readFile(path / "marker") == "preserve blocker" &&
-                    readFile(backup) == original,
-                "failed persistence changed the blocking directory or previous snapshot");
+        require(
+            fs::is_directory(path) && readFile(path / "marker") == "preserve blocker" && readFile(backup) == original,
+            "failed persistence changed the blocking directory or previous snapshot");
     }
 
     void restore() const {
         requireUntouched();
         fs::remove(path / "marker");
-        fs::remove(path); // Only the empty directory owned by this fault fixture.
+        fs::remove(path);  // Only the empty directory owned by this fault fixture.
         fs::rename(backup, path);
     }
 };
@@ -1341,7 +1363,7 @@ void savedConfirmationPersistenceFailure(const std::string& executable) {
     const auto mirror = readFile(daemon.state.string() + ".last");
     peer.send(peer.settings());
     checkSettings(peer.receive("DeviceDataPacket/SettingsPacket"), 100);
-    peer.quiet(100); // Mouse ownership is not advertised before pairing confirmation is persisted.
+    peer.quiet(100);  // Mouse ownership is not advertised before pairing confirmation is persisted.
     peer.send(flow::makeHeartbeatFrame(0, 9, peer.keyId, peer.key, &peer.error));
     require(peer.receive("HeartbeatPacket").payload == heartbeatPayload(9), "storage failure stopped heartbeat echo");
     daemon.awaitStatus("connected=1 ready=0 paired=0");
@@ -1481,7 +1503,7 @@ void disconnectDuringPairing(const std::string& executable, bool outboundDirecti
         require(second.key != oldKey, "new inbound session reused the old session key");
         second.send(oldHeartbeat + second.settings());
         checkSettings(second.receive("DeviceDataPacket/SettingsPacket"), 101);
-        second.quiet(120); // No echo of a heartbeat encrypted with the old key.
+        second.quiet(120);  // No echo of a heartbeat encrypted with the old key.
         second.send(second.removal());
         second.closed();
         daemon.requireStateCleared();
@@ -1496,16 +1518,17 @@ void inboundPersistenceFailure(const std::string& executable) {
     peer.send(peer.settings());
     checkSettings(peer.receive("DeviceDataPacket/SettingsPacket"), 101);
     peer.send(flow::makeSetCurrentHostDeviceDataFrame(0, peer.bootstrapId, peer.bootstrapKey, peer.keyId, peer.key,
-                                                     &peer.error));
-    peer.quiet(100); // Unconfirmed Settings must not publish ownership.
+                                                      &peer.error));
+    peer.quiet(100);  // Unconfirmed Settings must not publish ownership.
     require(daemon.control("status").find("connected=1 ready=0 paired=0") != Bytes::npos,
             "inbound storage failure reported confirmed/ready pairing");
     daemon.control("unpair", false);
     peer.send(peer.removal());
     peer.closed();
     daemon.awaitStatus("connected=0 ready=0 paired=0");
-    require(!fs::exists(daemon.state) && readFile(daemon.directory.path / "not-a-directory") == "storage failure fixture",
-            "inbound storage failure changed the blocking file or created peer state");
+    require(
+        !fs::exists(daemon.state) && readFile(daemon.directory.path / "not-a-directory") == "storage failure fixture",
+        "inbound storage failure changed the blocking file or created peer state");
     // Persisting the guard also fails, but its in-memory policy still rejects
     // stale inbound handshakes during this daemon lifetime.
     auto stale = connectTo(daemon.localIp, kTunnelPort, daemon.remoteIp);
@@ -1521,40 +1544,41 @@ void adaptiveRetry(const std::string& executable, bool outboundDirection, const 
     readyFailureSession(daemon, peer, outboundDirection);
     if (outcome != "retry")
         daemon.armFault("gate\n");
-    daemon.control("switch direction=0 pos=0.5"); // Omitted count selects the existing adaptive path.
+    daemon.control("switch direction=0 pos=0.5");  // Omitted count selects the existing adaptive path.
     const auto initial = peer.receive("DeviceDataPacket/InitiateFlowPacket");
     if (outcome == "retry") {
         const auto retry = peer.receive("DeviceDataPacket/InitiateFlowPacket");
         require(initial.payload == retry.payload, "adaptive retry changed the Flow command payload");
-        peer.quiet(250); // Exactly one existing retry, not a new retry policy.
+        peer.quiet(250);  // Exactly one existing retry, not a new retry policy.
     } else {
         daemon.awaitReadGate();
-        std::this_thread::sleep_for(150ms); // Ensure the existing nominal 75ms deadline has passed.
+        std::this_thread::sleep_for(150ms);  // Ensure the existing nominal 75ms deadline has passed.
         if (outcome == "ack") {
             peer.send(flow::makeSetCurrentHostDeviceDataFrame(1, peer.bootstrapId, peer.bootstrapKey, peer.keyId,
-                                                             peer.key, &peer.error));
+                                                              peer.key, &peer.error));
         } else if (outcome == "reverse") {
             peer.send(flow::makeInitiateFlowDeviceDataFrame(1, 0u, 0.5f, peer.bootstrapId, peer.bootstrapKey,
-                peer.keyId, peer.key, &peer.error));
+                                                            peer.keyId, peer.key, &peer.error));
         } else {
             // Coalesce stale post-removal packets behind the removal frame.
-            const auto staleConnect = outboundDirection
-                ? flow::makeServerConnectDeviceDataFrame(kRemoteHost, 1, peer.bootstrapId, peer.bootstrapKey,
-                                                         peer.keyId, peer.key, &peer.error)
-                : flow::makeClientConnectDeviceDataFrame(kRemoteHost, 1, peer.bootstrapId, peer.bootstrapKey,
-                                                         peer.keyId, peer.key, &peer.error);
+            const auto staleConnect =
+                outboundDirection
+                    ? flow::makeServerConnectDeviceDataFrame(kRemoteHost, 1, peer.bootstrapId, peer.bootstrapKey,
+                                                             peer.keyId, peer.key, &peer.error)
+                    : flow::makeClientConnectDeviceDataFrame(kRemoteHost, 1, peer.bootstrapId, peer.bootstrapKey,
+                                                             peer.keyId, peer.key, &peer.error);
             peer.send(peer.removal() + staleConnect + peer.settings(151));
         }
         daemon.releaseReadGate();
         if (outcome == "reverse") {
             peer.receive("DeviceDataPacket/SetCurrentHostPacket");
-            peer.quiet(250); // Reverse handoff cancels the overdue departure request.
+            peer.quiet(250);  // Reverse handoff cancels the overdue departure request.
         } else if (outcome == "ack") {
             peer.quiet(250);
             const auto status = daemon.control("status");
             require(status.find("peerFlow.ackSeq=1") != Bytes::npos, "switch acknowledgment was not processed");
         } else {
-            peer.closed(); // No overdue retry or response to the stale buffered packets.
+            peer.closed();  // No overdue retry or response to the stale buffered packets.
         }
         daemon.requireFaultTrace("gate\ngate-entered\ngate-released\n");
     }
@@ -1597,8 +1621,8 @@ void inputSafety(const std::string& executable) {
     checkSettings(peer.receive("DeviceDataPacket/SettingsPacket"), 101);
     peer.receive("GlobalDataPacket/SetOwnerPacket");
     std::this_thread::sleep_for(1100ms);
-    const auto receivedAfter = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto receivedAfter =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     peer.send(flow::makeHeartbeatFrame(0, 77, peer.keyId, peer.key));
     peer.receive("HeartbeatPacket");
     const auto generated = peer.receive("HeartbeatPacket", 17000);
@@ -1634,8 +1658,7 @@ void scanResponsiveness(const std::string& executable, bool outboundDirection) {
     const auto began = Clock::now();
     require(daemon.control("status").find("connected=1") != Bytes::npos, "scan disconnected the session");
     peer.send(flow::makeHeartbeatFrame(0, 71, peer.keyId, peer.key, &peer.error));
-    require(peer.receive("HeartbeatPacket", 1500).payload == heartbeatPayload(71),
-            "scan blocked heartbeat echo");
+    require(peer.receive("HeartbeatPacket", 1500).payload == heartbeatPayload(71), "scan blocked heartbeat echo");
     require(Clock::now() - began < 2500ms, "scan blocked control/session servicing");
     require(!readable(scan.get(), 0), "scan completed before its deadline");
     require(readable(scan.get(), 5500), "scan never returned");
@@ -1660,14 +1683,17 @@ void hidControlSafety(const std::string& executable, bool outboundDirection) {
     for (const std::string mode : {"peer-disable", "peer-enable"}) {
         daemon.control(mode);
         const auto rows = flow::parseSettingsRows(peer.receive("DeviceDataPacket/SettingsPacket").payload);
-        const auto row = std::find_if(rows.begin(), rows.end(), [](const auto& r) { return r.hostName == kRemoteHost; });
-        require(row != rows.end() && bool(row->enabled) == (mode == "peer-enable"), "peer command did not update Settings");
+        const auto row =
+            std::find_if(rows.begin(), rows.end(), [](const auto& r) { return r.hostName == kRemoteHost; });
+        require(row != rows.end() && bool(row->enabled) == (mode == "peer-enable"),
+                "peer command did not update Settings");
     }
     const auto before = readFile(daemon.directory.path / "hid-switches");
     for (const std::string option : {"no-hid", "hid-dry-run"}) {
         daemon.control("switch direction=1 count=1 " + option);
         peer.receive("DeviceDataPacket/InitiateFlowPacket");
-        peer.send(flow::makeSetCurrentHostDeviceDataFrame(1, peer.bootstrapId, peer.bootstrapKey, peer.keyId, peer.key));
+        peer.send(
+            flow::makeSetCurrentHostDeviceDataFrame(1, peer.bootstrapId, peer.bootstrapKey, peer.keyId, peer.key));
         peer.quiet(150);
         require(readFile(daemon.directory.path / "hid-switches") == before,
                 "no-hid/dry-run wrote local HID on dispatch or acknowledgment");
@@ -1680,15 +1706,16 @@ void keyboardIdentityAndRefresh(const std::string& executable) {
     const auto config = daemon.directory.path / "config/logi-flow-cli";
     fs::create_directories(config);
     std::ofstream(config / "settings.conf") << "keyboardDevicePath=/dev/hidraw998\n"
-        "keyboardDeviceUniq=01-02-03-04\nkeyboardDeviceLastKnownFlowChannel=0\n";
+                                               "keyboardDeviceUniq=01-02-03-04\nkeyboardDeviceLastKnownFlowChannel=0\n";
     auto listener = listenOn(daemon.remoteIp, kTunnelPort);
     daemon.start(executable, false, true);
     Peer peer(acceptPeer(listener.get()));
     peer.outboundHandshake();
     const auto identity = flow::hexToBytes("0012345601020304");
     flow::setConfiguredKeyboardIdentity(identity);
-    const auto settings = flow::makeSettingsDeviceDataFrame(kRemoteHost, 1, 0, kLocalHost, 0, 0, 100, true, true,
-        peer.bootstrapId, peer.bootstrapKey, {}, peer.keyId, peer.key);
+    const auto settings =
+        flow::makeSettingsDeviceDataFrame(kRemoteHost, 1, 0, kLocalHost, 0, 0, 100, true, true, peer.bootstrapId,
+                                          peer.bootstrapKey, {}, peer.keyId, peer.key);
     flow::setConfiguredKeyboardIdentity({});
     peer.send(settings);
     auto response = peer.receive("DeviceDataPacket/SettingsPacket");
@@ -1696,11 +1723,13 @@ void keyboardIdentityAndRefresh(const std::string& executable) {
             "configured keyboard did not learn the matching native protocol identity");
     require(readFile(config / "settings.conf").find("keyboardDeviceProtocolDeviceId=1193046") != Bytes::npos,
             "verified keyboard protocol identity was not persisted");
-    peer.send(flow::makeGlobalSetOwnerFrame(kRemoteHost, flow::SetOwnerPayload{"", 0, kRemoteHost, 1}, peer.keyId, peer.key));
+    peer.send(
+        flow::makeGlobalSetOwnerFrame(kRemoteHost, flow::SetOwnerPayload{"", 0, kRemoteHost, 1}, peer.keyId, peer.key));
     daemon.awaitStatus("connected=1 ready=1 paired=1");
     daemon.control("refresh-devices");
     response = peer.receive("DeviceDataPacket/SettingsPacket");
-    require(flow::parseSettingsKeyboardIdentity(response.payload) == identity, "device reload lost the verified identity");
+    require(flow::parseSettingsKeyboardIdentity(response.payload) == identity,
+            "device reload lost the verified identity");
     for (const auto& row : flow::parseSettingsRows(response.payload))
         if (row.hostName == kRemoteHost)
             require(row.keyboardChannel == 0, "refresh replaced explicit peer keyboard zero with the mouse slot");
@@ -1714,14 +1743,15 @@ void keyboardIdentityAndRefresh(const std::string& executable) {
     response = peer.receive("DeviceDataPacket/SettingsPacket");
     const auto reloadedRows = flow::parseSettingsRows(response.payload);
     const auto localRow = std::find_if(reloadedRows.begin(), reloadedRows.end(),
-        [](const auto& row) { return row.hostName == kLocalHost; });
+                                       [](const auto& row) { return row.hostName == kLocalHost; });
     require(localRow != reloadedRows.end() && localRow->keyboardChannel == 2,
             "active session froze reloadable keyboard metadata in startup configuration");
     require(flow::parseSettingsKeyboardIdentity(response.payload) == identity,
             "keyboard channel reload lost the verified identity");
     flow::setConfiguredKeyboardIdentity(flow::hexToBytes("0065432104030201"));
-    const auto mismatched = flow::makeSettingsDeviceDataFrame(kRemoteHost, 1, 0, kLocalHost, 0, 0, 102, true, true,
-        peer.bootstrapId, peer.bootstrapKey, {}, peer.keyId, peer.key);
+    const auto mismatched =
+        flow::makeSettingsDeviceDataFrame(kRemoteHost, 1, 0, kLocalHost, 0, 0, 102, true, true, peer.bootstrapId,
+                                          peer.bootstrapKey, {}, peer.keyId, peer.key);
     flow::setConfiguredKeyboardIdentity({});
     peer.send(mismatched);
     peer.quiet(100);

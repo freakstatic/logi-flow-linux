@@ -102,7 +102,7 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
     }
     if (settingsDirty) {
         if (!saveDaemonSettings(defaultDaemonSettingsFilePath(), cfg.daemonSettings))
-            std::cerr << "warning: failed to save daemon settings\n";
+            err << "warning: failed to save daemon settings\n";
     }
 
     cfg.flowDevicePath = argValue(args, "--flow-device");
@@ -213,6 +213,9 @@ std::string formatServeConfigBanner(const ServeConfig& cfg) {
     out << (cfg.manualAdvertise ? "listening as " : "advertising/listening as ") << cfg.localHostName
         << " flowChannel=" << cfg.localChannel
         << " flowSlot=" << flowSlotFromLocalChannel(static_cast<std::uint32_t>(cfg.localChannel));
+    std::error_code removeGuardEc;
+    const bool removePending =
+        !cfg.removeGuardFile.empty() && std::filesystem::exists(cfg.removeGuardFile, removeGuardEc) && !removeGuardEc;
     out << " tcp=" << cfg.bindAddress << ":" << kFlowTunnelPort << " broadcast=" << cfg.broadcastAddress
         << (cfg.runForever ? " forever" : "")
         << (cfg.controlPort > 0 ? " control=" + cfg.controlBindAddress + ":" + std::to_string(cfg.controlPort) : "")
@@ -220,7 +223,7 @@ std::string formatServeConfigBanner(const ServeConfig& cfg) {
         << (cfg.keyboardDevicePath.empty() ? "" : " keyboardDevice=" + cfg.keyboardDevicePath)
         << (cfg.manualAdvertise ? " manual-advertise" : "")
         << (cfg.reconnectEnabled ? " reconnect=" + cfg.peerState.peerHostName + "@" + cfg.peerState.peerAddress : "")
-        << (std::filesystem::exists(cfg.removeGuardFile) ? " remove-pending" : "") << "\n";
+        << (removePending ? " remove-pending" : "") << "\n";
     return out.str();
 }
 

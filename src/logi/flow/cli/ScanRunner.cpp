@@ -12,8 +12,8 @@ PendingControlReply ScanRunner::begin(int scanMs, bool active, bool debug, Clock
     scan->deadline = now + std::chrono::milliseconds(scanMs);
     scans.push_back(scan);
     if (active) {
-        const auto frame = lib::makeDiscoveryFrame(static_cast<std::uint32_t>(localChannel),
-                                                   bootstrapKeyId, bootstrapKey, &error);
+        const auto frame =
+            lib::makeDiscoveryFrame(static_cast<std::uint32_t>(localChannel), bootstrapKeyId, bootstrapKey, &error);
         if (!frame.empty()) {
             for (int i = 0; i < 3; ++i) {
                 static_cast<void>(writeUdpDatagram(frame, broadcastAddress, kFlowDiscoveryPort));
@@ -32,8 +32,8 @@ PendingControlReply ScanRunner::begin(int scanMs, bool active, bool debug, Clock
     };
 }
 
-void ScanRunner::observe(const UdpDatagram& datagram, std::uint16_t port,
-                          const lib::DiscoveryObservation& observation, Clock::time_point now) {
+void ScanRunner::observe(const UdpDatagram& datagram, std::uint16_t port, const lib::DiscoveryObservation& observation,
+                         Clock::time_point now) {
     // The original daemon scan reports only broadcast-discovery observations.
     if (port != kFlowDiscoveryPort || datagram.senderAddress.empty() || localIps.contains(datagram.senderAddress))
         return;
@@ -47,10 +47,13 @@ void ScanRunner::observe(const UdpDatagram& datagram, std::uint16_t port,
         auto id = datagram.senderAddress + "|" + observation.hostName + "|" + observation.packetClass;
         if (scan->seen.size() >= 1024 || !scan->seen.insert(std::move(id)).second)
             continue;
-        scan->peers.push_back({.address = datagram.senderAddress, .port = datagram.senderPort,
-                              .hostName = observation.hostName, .flowChannel = observation.flowChannel,
-                              .packetClass = observation.packetClass, .keyId = lib::bytesToHex(observation.keyId),
-                              .packetSize = static_cast<int>(datagram.data.size())});
+        scan->peers.push_back({.address = datagram.senderAddress,
+                               .port = datagram.senderPort,
+                               .hostName = observation.hostName,
+                               .flowChannel = observation.flowChannel,
+                               .packetClass = observation.packetClass,
+                               .keyId = lib::bytesToHex(observation.keyId),
+                               .packetSize = static_cast<int>(datagram.data.size())});
     }
 }
 

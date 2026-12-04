@@ -150,6 +150,8 @@ bool extractClientHandshakeMaterial(const Bytes& clientBody, Bytes* clientPublic
     return true;
 }
 
+namespace {
+
 bool copyLiveDhePrefix(Bytes* serverBody, const Bytes& clientBody, std::string* error) {
     if (!serverBody) {
         setFlowProtocolError(error, "server body is null");
@@ -173,6 +175,8 @@ bool copyLiveDhePrefix(Bytes* serverBody, const Bytes& clientBody, std::string* 
     return true;
 }
 
+}  // namespace
+
 PeerServerHandshakeMaterial makePeerServerHelloMaterial(const Bytes& clientBody, const std::string& localHostName,
                                                         std::string* error) {
     PeerServerHandshakeMaterial material;
@@ -188,8 +192,9 @@ PeerServerHandshakeMaterial makePeerServerHelloMaterial(const Bytes& clientBody,
         return material;
 
     auto keyPair = generateX25519KeyPair(error);
+    core::SecureBytes privateKey(std::move(keyPair.privateKey));
     const Bytes serverObjectId = randomBytes(kX25519KeySize, error);
-    if (keyPair.privateKey.size() != kX25519KeySize || keyPair.publicKey.size() != kX25519KeySize ||
+    if (privateKey.size() != kX25519KeySize || keyPair.publicKey.size() != kX25519KeySize ||
         serverObjectId.size() != kX25519KeySize) {
         return material;
     }
@@ -201,7 +206,7 @@ PeerServerHandshakeMaterial makePeerServerHelloMaterial(const Bytes& clientBody,
     }
 
     const Bytes serverObject = firstSerializedX25519Object(body);
-    const Bytes secret = deriveX25519SharedSecret(keyPair.privateKey, clientPublic, error);
+    core::SecureBytes secret(deriveX25519SharedSecret(privateKey.asBytes(), clientPublic, error));
     if (secret.size() != kX25519KeySize)
         return material;
 
@@ -209,13 +214,13 @@ PeerServerHandshakeMaterial makePeerServerHelloMaterial(const Bytes& clientBody,
     salt += clientObject;
     salt += serverObject;
 
-    Bytes sessionKey = deriveFromSecretAndSalt(secret, salt, 32, 1, "SHA512", error);
+    core::SecureBytes sessionKey(deriveFromSecretAndSalt(secret.asBytes(), salt, 32, 1, "SHA512", error));
     if (sessionKey.size() != 32)
         return material;
 
     material.serverHelloBody = std::move(body);
-    material.privateKey = std::move(keyPair.privateKey);
-    material.publicKey = keyPair.publicKey;
+    material.privateKey = std::move(privateKey);
+    material.publicKey = std::move(keyPair.publicKey);
     material.sessionKeyId = std::move(sessionKeyId);
     material.sessionKey = std::move(sessionKey);
     material.clientObject = std::move(clientObject);
@@ -232,8 +237,9 @@ PeerClientHelloMaterial makePeerClientHelloMaterial(const std::string& localHost
         return material;
 
     auto keyPair = generateX25519KeyPair(error);
+    core::SecureBytes privateKey(std::move(keyPair.privateKey));
     const Bytes clientObjectId = randomBytes(kX25519KeySize, error);
-    if (keyPair.privateKey.size() != kX25519KeySize || keyPair.publicKey.size() != kX25519KeySize ||
+    if (privateKey.size() != kX25519KeySize || keyPair.publicKey.size() != kX25519KeySize ||
         clientObjectId.size() != kX25519KeySize) {
         return material;
     }
@@ -244,8 +250,8 @@ PeerClientHelloMaterial makePeerClientHelloMaterial(const std::string& localHost
     }
 
     material.clientHelloBody = std::move(body);
-    material.privateKey = std::move(keyPair.privateKey);
-    material.publicKey = keyPair.publicKey;
+    material.privateKey = std::move(privateKey);
+    material.publicKey = std::move(keyPair.publicKey);
     return material;
 }
 

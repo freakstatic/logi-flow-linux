@@ -24,7 +24,8 @@ void sharedPolicyAndQueue() {
     bool active = false;
     const std::string requested, guard;
     std::ostringstream output;
-    cli::OutboundQueue queue{advertising, matcher, peer, active, requested, guard, connection, output, cli::Clock::now()};
+    cli::OutboundQueue queue{advertising, matcher,    peer,   active,           requested,
+                             guard,       connection, output, cli::Clock::now()};
     require(connection.lastSavedPeerOutboundMs == -30000, "initial saved-peer backdate changed");
     for (int flags = 0; flags < 8; ++flags) {
         connection.reconnectEnabled = flags & 1;

@@ -1,10 +1,10 @@
 #include "logi/flow/lib/protocol/ClipboardInflate.hpp"
 #include "logi/flow/lib/protocol/FlowProtocolInternal.hpp"
+#include "logi/flow/lib/protocol/WireReader.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <limits>
-#include <stdexcept>
 #include <string_view>
 
 namespace logi::flow::lib {
@@ -18,209 +18,193 @@ constexpr std::size_t kMaxMessage = std::size_t{64} * 1024;
 constexpr std::size_t kMaxTraceback = 64;
 constexpr std::size_t kMaxBuffer = kMaxClipboardTextSize + (std::size_t{1024} * 1024);
 
-void check(bool valid, const char* message) {
-    if (!valid)
-        throw std::runtime_error(message);
-}
-
-struct Reader {
-    std::string_view bytes;
-    std::size_t pos = 0;
-
-    std::string_view take(std::uint64_t n) {
-        check(n <= bytes.size() - pos, "clipboard field truncated");
-        auto value = bytes.substr(pos, static_cast<std::size_t>(n));
-        pos += static_cast<std::size_t>(n);
-        return value;
-    }
-    std::uint8_t byte() { return static_cast<unsigned char>(take(1)[0]); }
-    std::uint64_t integer(unsigned width) {
-        std::uint64_t value = 0;
-        for (unsigned i = 0; i < width; ++i)
-            value = (value << 8) | byte();
-        return value;
-    }
-    std::uint64_t size() {
-        const auto first = byte();
-        if (first == 0)
-            return integer(8);
-        unsigned width = 1;
-        while ((first & (1u << (width - 1))) == 0)
-            ++width;
-        std::uint64_t value = first;
-        for (unsigned i = 1; i < width; ++i)
-            value |= static_cast<std::uint64_t>(byte()) << (i * 8);
-        return value >> width;
-    }
-    std::string string(std::size_t limit = kMaxString) {
-        const auto n = size();
-        check(n <= limit, "clipboard string exceeds limit");
-        return std::string(take(n));
-    }
-    bool boolean() {
-        const auto value = byte();
-        check(value <= 1, "clipboard bool invalid");
-        return value != 0;
-    }
-    void end() const { check(pos == bytes.size(), "clipboard trailing payload bytes"); }
-};
-
 struct Writer {
     Bytes bytes;
-    void byte(std::uint8_t value) { bytes.push_back(static_cast<char>(value)); }
+    bool failed = false;
+
+    void check(bool valid) {
+        if (!valid)
+            failed = true;
+    }
+    void byte(std::uint8_t value) {
+        if (!failed)
+            bytes.push_back(static_cast<char>(value));
+    }
     void integer(std::uint64_t value, unsigned width) {
         for (unsigned i = width; i > 0; --i)
             byte(static_cast<std::uint8_t>(value >> ((i - 1) * 8)));
     }
-    void size(std::uint64_t value) { bytes += encodeSizeT(value); }
+    void size(std::uint64_t value) {
+        if (!failed)
+            bytes += encodeSizeT(value);
+    }
     void string(const std::string& value, std::size_t limit = kMaxString) {
-        check(value.size() <= limit, "clipboard string exceeds limit");
-        size(value.size());
-        bytes += value;
+        check(value.size() <= limit);
+        if (!failed) {
+            size(value.size());
+            bytes += value;
+        }
     }
 };
 
-template <class T> void readCommon(Reader& reader, T& parsed) {
-    parsed.hostName = reader.string();
-    parsed.clipboardId = reader.string();
-    parsed.requestId = reader.string();
+std::string readBoundedStr(WireCursor& reader, std::size_t limit = kMaxString) {
+    return reader.string(limit, "clipboard string exceeds limit", "clipboard field truncated");
 }
 
-void writeCommon(Writer& writer, const std::string& host, const std::string& clipboard,
-                 const std::string& request) {
+template <class T>
+void readCommon(WireCursor& reader, T& parsed) {
+    parsed.hostName = readBoundedStr(reader);
+    parsed.clipboardId = readBoundedStr(reader);
+    parsed.requestId = readBoundedStr(reader);
+}
+
+void writeCommon(Writer& writer, const std::string& host, const std::string& clipboard, const std::string& request) {
     writer.string(host);
     writer.string(clipboard);
     writer.string(request);
 }
 
-template <class T, class F> core::Result<T> parseChecked(const Bytes& payload, F parse) {
-    try {
-        check(payload.size() <= kMaxBuffer + (std::size_t{1024} * 1024), "clipboard packet exceeds limit");
-        Reader reader{payload};
-        T parsed;
-        parse(reader, parsed);
-        reader.end();
-        return parsed;
-    } catch (const std::exception& ex) {
-        return core::Error(core::ErrorCode::Protocol, ex.what());
-    } catch (...) {
-        return core::Error(core::ErrorCode::Protocol, "clipboard parse failed");
-    }
+template <class T, class F>
+core::Result<T> parseChecked(const Bytes& payload, F parse) {
+    if (payload.size() > kMaxBuffer + (std::size_t{1024} * 1024))
+        return core::Error(core::ErrorCode::Protocol, "clipboard packet exceeds limit");
+    WireCursor reader(payload);
+    T parsed;
+    parse(reader, parsed);
+    reader.requireEnd("clipboard trailing payload bytes");
+    return reader.finish(std::move(parsed));
 }
 
-template <class F> Bytes build(const char* name, F write) {
-    try {
-        Writer writer;
-        write(writer);
-        return makeFarsPacket(name, 1, writer.bytes);
-    } catch (...) {
+template <class F>
+Bytes build(const char* name, F write) {
+    Writer writer;
+    write(writer);
+    if (writer.failed)
         return {};
-    }
+    return makeFarsPacket(name, 1, writer.bytes);
 }
 
-void validPath(const std::string& path) {
-    check(!path.empty() && path.size() <= kMaxString && path.find('\0') == std::string::npos,
-          "clipboard path invalid");
+bool isValidPath(std::string_view path) noexcept {
+    return !path.empty() && path.size() <= kMaxString && path.find('\0') == std::string_view::npos;
 }
 
-void validDescriptor(const FileDescriptor& desc) {
-    validPath(desc.fileName);
-    check(desc.fileSystem <= FileDescriptor::POSIX && desc.entryType <= FileDescriptor::Link,
-          "clipboard Directory::Entry enum invalid");
+bool isValidDescriptor(const FileDescriptor& desc) noexcept {
+    return isValidPath(desc.fileName) && desc.fileSystem <= FileDescriptor::POSIX &&
+           desc.entryType <= FileDescriptor::Link;
 }
 
-FileDescriptor readEntry(Reader& reader) {
-    check(reader.take(4) == "FARS", "Directory::Entry FARS missing");
-    check(reader.string(64) == "Directory::Entry", "Directory::Entry type invalid");
-    check(reader.integer(2) == 1, "Directory::Entry version invalid");
-    const auto length = reader.size();
-    check(length <= kMaxString + 64, "Directory::Entry size exceeds limit");
-    Reader entry{reader.take(length)};
+FileDescriptor readEntry(WireCursor& reader) {
+    reader.check(reader.take(4, "clipboard field truncated") == "FARS", "Directory::Entry FARS missing");
+    reader.check(readBoundedStr(reader, 64) == "Directory::Entry", "Directory::Entry type invalid");
+    reader.check(reader.be(2, "clipboard field truncated") == 1, "Directory::Entry version invalid");
+    const auto length = reader.sizeT("clipboard field truncated");
+    reader.check(length <= kMaxString + 64, "Directory::Entry size exceeds limit");
+    const auto rawEntry = reader.take(length, "clipboard field truncated");
+    if (!reader.ok())
+        return {};
+    WireCursor entry(rawEntry);
     FileDescriptor desc;
-    desc.fileSystem = entry.byte();
-    desc.entryType = entry.byte();
-    desc.fileName = entry.string();
-    validDescriptor(desc);
-    const auto metadata = static_cast<std::uint32_t>(entry.integer(4));
+    desc.fileSystem = entry.byte("clipboard field truncated");
+    desc.entryType = entry.byte("clipboard field truncated");
+    desc.fileName = readBoundedStr(entry);
+    entry.check(isValidDescriptor(desc), "clipboard Directory::Entry enum invalid");
+    const auto metadata = static_cast<std::uint32_t>(entry.be(4, "clipboard field truncated"));
     if (desc.fileSystem == FileDescriptor::Windows)
         desc.attributes = metadata;
     else
         desc.mode = std::bit_cast<std::int32_t>(metadata);
-    desc.creationTime = std::bit_cast<std::int64_t>(entry.integer(8));
-    desc.lastAccessTime = std::bit_cast<std::int64_t>(entry.integer(8));
-    desc.lastWriteTime = std::bit_cast<std::int64_t>(entry.integer(8));
-    desc.fileSize = entry.size();
-    entry.end();
+    desc.creationTime = std::bit_cast<std::int64_t>(entry.be(8, "clipboard field truncated"));
+    desc.lastAccessTime = std::bit_cast<std::int64_t>(entry.be(8, "clipboard field truncated"));
+    desc.lastWriteTime = std::bit_cast<std::int64_t>(entry.be(8, "clipboard field truncated"));
+    desc.fileSize = entry.sizeT("clipboard field truncated");
+    entry.requireEnd("clipboard trailing payload bytes");
+    if (const auto& err = entry.error())
+        reader.fail(err->message(), err->code());
     return desc;
 }
 
 void writeEntry(Writer& writer, const FileDescriptor& desc) {
-    validDescriptor(desc);
+    writer.check(isValidDescriptor(desc));
+    if (writer.failed)
+        return;
     Writer entry;
     entry.byte(desc.fileSystem);
     entry.byte(desc.entryType);
     entry.string(desc.fileName);
-    entry.integer(desc.fileSystem == FileDescriptor::Windows ? desc.attributes :
-                  std::bit_cast<std::uint32_t>(desc.mode), 4);
+    entry.integer(
+        desc.fileSystem == FileDescriptor::Windows ? desc.attributes : std::bit_cast<std::uint32_t>(desc.mode), 4);
     entry.integer(static_cast<std::uint64_t>(desc.creationTime), 8);
     entry.integer(static_cast<std::uint64_t>(desc.lastAccessTime), 8);
     entry.integer(static_cast<std::uint64_t>(desc.lastWriteTime), 8);
     entry.size(desc.fileSize);
+    if (entry.failed) {
+        writer.failed = true;
+        return;
+    }
     writer.bytes += makeFarsPacket("Directory::Entry", 1, entry.bytes);
 }
 
-Bytes readBuffer(Reader& reader, std::size_t maxOutput, std::uint8_t& endian) {
-    endian = reader.byte();
-    check(endian <= 2, "clipboard Buffer endian invalid");
-    const auto length = reader.size();
-    const auto readOffset = reader.size();
-    const auto writeOffset = reader.size();
-    check(length <= kMaxBuffer && readOffset <= writeOffset && writeOffset <= length,
-          "clipboard Buffer bounds invalid");
-    const auto allocator = reader.string(128);
+Bytes readBuffer(WireCursor& reader, std::size_t maxOutput, std::uint8_t& endian) {
+    endian = reader.byte("clipboard field truncated");
+    reader.check(endian <= 2, "clipboard Buffer endian invalid");
+    const auto length = reader.sizeT("clipboard field truncated");
+    const auto readOffset = reader.sizeT("clipboard field truncated");
+    const auto writeOffset = reader.sizeT("clipboard field truncated");
+    reader.check(length <= kMaxBuffer && readOffset <= writeOffset && writeOffset <= length,
+                 "clipboard Buffer bounds invalid");
+    const auto allocator = readBoundedStr(reader, 128);
     // Metadata only. Never invoke a peer-selected allocator constructor.
-    check(allocator == "DefaultAllocator" || allocator == "thekogans::util::DefaultAllocator",
-          "clipboard Buffer allocator unsupported");
-    const auto backing = reader.take(length);
-    const auto used = backing.substr(static_cast<std::size_t>(readOffset),
-                                     static_cast<std::size_t>(writeOffset - readOffset));
+    reader.check(allocator == "DefaultAllocator" || allocator == "thekogans::util::DefaultAllocator",
+                 "clipboard Buffer allocator unsupported");
+    const auto backing = reader.take(length, "clipboard field truncated");
+    if (!reader.ok())
+        return {};
+    const auto used =
+        backing.substr(static_cast<std::size_t>(readOffset), static_cast<std::size_t>(writeOffset - readOffset));
     // Native Buffer::Inflate has an explicit empty-used-region no-data path.
     if (used.empty())
         return {};
     auto inflated = inflateClipboardPayloadChecked(Bytes(used), maxOutput);
-    if (!inflated.has_value())
-        throw std::runtime_error("clipboard zlib stream invalid or exceeds limit");
+    if (!inflated.has_value()) {
+        reader.fail("clipboard zlib stream invalid or exceeds limit");
+        return {};
+    }
     return std::move(*inflated);
 }
 
 void writeBuffer(Writer& writer, const Bytes& data) {
-    check(data.size() <= kMaxClipboardTextSize, "clipboard data exceeds limit");
+    writer.check(data.size() <= kMaxClipboardTextSize);
+    if (writer.failed)
+        return;
     const auto compressed = deflateClipboardPayload(data);
-    check(!compressed.empty() && compressed.size() <= kMaxBuffer, "clipboard compression failed");
+    writer.check(!compressed.empty() && compressed.size() <= kMaxBuffer);
+    if (writer.failed)
+        return;
     writer.byte(2);
     writer.size(compressed.size());
     writer.size(0);
     writer.size(compressed.size());
     writer.string("DefaultAllocator");
-    writer.bytes += compressed;
+    if (!writer.failed)
+        writer.bytes += compressed;
 }
 
-template <class T> void readRange(Reader& reader, T& parsed) {
+template <class T>
+void readRange(WireCursor& reader, T& parsed) {
     readCommon(reader, parsed);
-    parsed.filePath = reader.string();
-    validPath(parsed.filePath);
+    parsed.filePath = readBoundedStr(reader);
+    reader.check(isValidPath(parsed.filePath), "clipboard path invalid");
     parsed.descriptor = readEntry(reader);
     parsed.descriptor.filePath = parsed.filePath;
-    parsed.offset = reader.integer(8);
-    parsed.requestedCount = static_cast<std::uint32_t>(reader.integer(4));
-    check(parsed.offset <= parsed.descriptor.fileSize, "clipboard range offset beyond EOF");
+    parsed.offset = reader.be(8, "clipboard field truncated");
+    parsed.requestedCount = static_cast<std::uint32_t>(reader.be(4, "clipboard field truncated"));
+    reader.check(parsed.offset <= parsed.descriptor.fileSize, "clipboard range offset beyond EOF");
 }
 
-void writeRange(Writer& writer, const std::string& host, const std::string& clipboard,
-                const std::string& request, const std::string& path, const FileDescriptor& descriptor,
-                std::uint64_t offset, std::uint32_t count) {
-    validPath(path);
-    check(offset <= descriptor.fileSize, "clipboard range offset beyond EOF");
+void writeRange(Writer& writer, const std::string& host, const std::string& clipboard, const std::string& request,
+                const std::string& path, const FileDescriptor& descriptor, std::uint64_t offset, std::uint32_t count) {
+    writer.check(isValidPath(path));
+    writer.check(offset <= descriptor.fileSize);
     writeCommon(writer, host, clipboard, request);
     writer.string(path);
     writeEntry(writer, descriptor);
@@ -228,8 +212,8 @@ void writeRange(Writer& writer, const std::string& host, const std::string& clip
     writer.integer(count, 4);
 }
 
-Bytes clipboardFrame(const std::string& host, const Bytes& body, const Bytes& keyId,
-                     const Bytes& key, std::string* error) {
+Bytes clipboardFrame(const std::string& host, const Bytes& body, const Bytes& keyId, const Bytes& key,
+                     std::string* error) {
     if (body.empty()) {
         setFlowProtocolError(error, "invalid clipboard packet metadata, range or compression");
         return {};
@@ -255,15 +239,24 @@ Bytes clipboardFrame(const std::string& host, const Bytes& body, const Bytes& ke
 }  // namespace
 
 ClipboardPacketKind classifyClipboardPacket(const std::string& name) {
-    if (name == "ClipboardUpdatePacket") return ClipboardPacketKind::Update;
-    if (name == "FormatDataPacket") return ClipboardPacketKind::FormatData;
-    if (name == "GetFormatDataPacket") return ClipboardPacketKind::GetFormatData;
-    if (name == "ErrorPacket") return ClipboardPacketKind::Error;
-    if (name == "FileDescriptorsPacket") return ClipboardPacketKind::FileDescriptors;
-    if (name == "FileDataPacket") return ClipboardPacketKind::FileData;
-    if (name == "GetFileDataPacket") return ClipboardPacketKind::GetFileData;
-    if (name == "GetFileDescriptorsPacket") return ClipboardPacketKind::GetFileDescriptors;
-    if (name == "GetFolderFileDescriptorsPacket") return ClipboardPacketKind::GetFolderFileDescriptors;
+    if (name == "ClipboardUpdatePacket")
+        return ClipboardPacketKind::Update;
+    if (name == "FormatDataPacket")
+        return ClipboardPacketKind::FormatData;
+    if (name == "GetFormatDataPacket")
+        return ClipboardPacketKind::GetFormatData;
+    if (name == "ErrorPacket")
+        return ClipboardPacketKind::Error;
+    if (name == "FileDescriptorsPacket")
+        return ClipboardPacketKind::FileDescriptors;
+    if (name == "FileDataPacket")
+        return ClipboardPacketKind::FileData;
+    if (name == "GetFileDataPacket")
+        return ClipboardPacketKind::GetFileData;
+    if (name == "GetFileDescriptorsPacket")
+        return ClipboardPacketKind::GetFileDescriptors;
+    if (name == "GetFolderFileDescriptorsPacket")
+        return ClipboardPacketKind::GetFolderFileDescriptors;
     return ClipboardPacketKind::Unknown;
 }
 
@@ -272,143 +265,170 @@ bool isClipboardPacket(const std::string& name) {
 }
 
 core::Result<ClipboardUpdatePayload> parseClipboardUpdatePayloadResult(const Bytes& payload) {
-    return parseChecked<ClipboardUpdatePayload>(payload, [](Reader& reader, auto& parsed) {
-        parsed.hostName = reader.string();
-        parsed.clipboardId = reader.string();
-        const auto count = reader.size();
-        check(count <= 64 && count <= reader.bytes.size() - reader.pos, "clipboard format count exceeds limit");
-        for (std::uint64_t i = 0; i < count; ++i)
-            parsed.formats.push_back(reader.string());
+    return parseChecked<ClipboardUpdatePayload>(payload, [](WireCursor& reader, auto& parsed) {
+        parsed.hostName = readBoundedStr(reader);
+        parsed.clipboardId = readBoundedStr(reader);
+        const auto count = reader.sizeT("clipboard field truncated");
+        if (!reader.check(count <= 64 && count <= reader.remaining(), "clipboard format count exceeds limit"))
+            return;
+        for (std::uint64_t i = 0; i < count && reader.ok(); ++i)
+            parsed.formats.push_back(readBoundedStr(reader));
     });
 }
 
 bool parseClipboardUpdatePayload(const Bytes& payload, ClipboardUpdatePayload* parsed) {
     auto result = parseClipboardUpdatePayloadResult(payload);
-    if (!result) return false;
-    if (parsed) *parsed = std::move(result.value());
+    if (!result)
+        return false;
+    if (parsed)
+        *parsed = std::move(result.value());
     return true;
 }
 
 bool parseClipboardUpdatePayload(const Bytes& payload, std::string* host, std::string* clipboard,
                                  std::vector<std::string>* formats) {
     ClipboardUpdatePayload parsed;
-    if (!parseClipboardUpdatePayload(payload, &parsed)) return false;
-    if (host) *host = std::move(parsed.hostName);
-    if (clipboard) *clipboard = std::move(parsed.clipboardId);
-    if (formats) *formats = std::move(parsed.formats);
+    if (!parseClipboardUpdatePayload(payload, &parsed))
+        return false;
+    if (host)
+        *host = std::move(parsed.hostName);
+    if (clipboard)
+        *clipboard = std::move(parsed.clipboardId);
+    if (formats)
+        *formats = std::move(parsed.formats);
     return true;
 }
 
 bool parseGetFormatDataPayload(const Bytes& payload, GetFormatDataPayload* parsed) {
-    auto result = parseChecked<GetFormatDataPayload>(payload, [](Reader& reader, auto& value) {
+    auto result = parseChecked<GetFormatDataPayload>(payload, [](WireCursor& reader, auto& value) {
         readCommon(reader, value);
-        value.formatName = reader.string();
+        value.formatName = readBoundedStr(reader);
     });
-    if (!result) return false;
-    if (parsed) *parsed = std::move(result.value());
+    if (!result)
+        return false;
+    if (parsed)
+        *parsed = std::move(result.value());
     return true;
 }
 
-bool parseGetFormatDataPayload(const Bytes& payload, std::string* host, std::string* clipboard,
-                               std::string* request, std::string* format) {
+bool parseGetFormatDataPayload(const Bytes& payload, std::string* host, std::string* clipboard, std::string* request,
+                               std::string* format) {
     GetFormatDataPayload parsed;
-    if (!parseGetFormatDataPayload(payload, &parsed)) return false;
-    if (host) *host = std::move(parsed.hostName);
-    if (clipboard) *clipboard = std::move(parsed.clipboardId);
-    if (request) *request = std::move(parsed.requestId);
-    if (format) *format = std::move(parsed.formatName);
+    if (!parseGetFormatDataPayload(payload, &parsed))
+        return false;
+    if (host)
+        *host = std::move(parsed.hostName);
+    if (clipboard)
+        *clipboard = std::move(parsed.clipboardId);
+    if (request)
+        *request = std::move(parsed.requestId);
+    if (format)
+        *format = std::move(parsed.formatName);
     return true;
 }
 
 core::Result<FormatDataPayload> parseFormatDataPayloadResult(const Bytes& payload) {
-    return parseChecked<FormatDataPayload>(payload, [](Reader& reader, auto& parsed) {
+    return parseChecked<FormatDataPayload>(payload, [](WireCursor& reader, auto& parsed) {
         readCommon(reader, parsed);
-        parsed.formatName = reader.string();
+        parsed.formatName = readBoundedStr(reader);
         parsed.data = readBuffer(reader, kMaxClipboardTextSize, parsed.dataEndianness);
     });
 }
 
 bool parseFormatDataPayload(const Bytes& payload, FormatDataPayload* parsed) {
     auto result = parseFormatDataPayloadResult(payload);
-    if (!result) return false;
-    if (parsed) *parsed = std::move(result.value());
+    if (!result)
+        return false;
+    if (parsed)
+        *parsed = std::move(result.value());
     return true;
 }
 
-bool parseFormatDataPayload(const Bytes& payload, std::string* host, std::string* clipboard,
-                            std::string* request, std::string* format, Bytes* data) {
+bool parseFormatDataPayload(const Bytes& payload, std::string* host, std::string* clipboard, std::string* request,
+                            std::string* format, Bytes* data) {
     FormatDataPayload parsed;
-    if (!parseFormatDataPayload(payload, &parsed)) return false;
-    if (host) *host = std::move(parsed.hostName);
-    if (clipboard) *clipboard = std::move(parsed.clipboardId);
-    if (request) *request = std::move(parsed.requestId);
-    if (format) *format = std::move(parsed.formatName);
-    if (data) *data = std::move(parsed.data);
+    if (!parseFormatDataPayload(payload, &parsed))
+        return false;
+    if (host)
+        *host = std::move(parsed.hostName);
+    if (clipboard)
+        *clipboard = std::move(parsed.clipboardId);
+    if (request)
+        *request = std::move(parsed.requestId);
+    if (format)
+        *format = std::move(parsed.formatName);
+    if (data)
+        *data = std::move(parsed.data);
     return true;
 }
 
 core::Result<FileDescriptorsPayload> parseFileDescriptorsPayloadResult(const Bytes& payload) {
-    return parseChecked<FileDescriptorsPayload>(payload, [](Reader& reader, auto& parsed) {
+    return parseChecked<FileDescriptorsPayload>(payload, [](WireCursor& reader, auto& parsed) {
         readCommon(reader, parsed);
-        const auto count = reader.size();
-        check(count <= kMaxClipboardFileCount && count <= reader.bytes.size() - reader.pos,
-              "clipboard descriptor count exceeds limit");
-        for (std::uint64_t i = 0; i < count; ++i) {
-            auto path = reader.string();
-            validPath(path);
+        const auto count = reader.sizeT("clipboard field truncated");
+        if (!reader.check(count <= kMaxClipboardFileCount && count <= reader.remaining(),
+                          "clipboard descriptor count exceeds limit"))
+            return;
+        for (std::uint64_t i = 0; i < count && reader.ok(); ++i) {
+            auto path = readBoundedStr(reader);
+            reader.check(isValidPath(path), "clipboard path invalid");
             auto desc = readEntry(reader);
             desc.filePath = std::move(path);
             parsed.descriptors.push_back(std::move(desc));
         }
-        const auto os = reader.byte();
-        check(os <= 3, "clipboard sender OS invalid");
+        const auto os = reader.byte("clipboard field truncated");
+        reader.check(os <= 3, "clipboard sender OS invalid");
         parsed.senderOS = static_cast<ClipboardSenderOS>(os);
     });
 }
 
 core::Result<GetFileDescriptorsPayload> parseGetFileDescriptorsPayloadResult(const Bytes& payload) {
-    return parseChecked<GetFileDescriptorsPayload>(payload, [](Reader& reader, auto& parsed) {
+    return parseChecked<GetFileDescriptorsPayload>(payload, [](WireCursor& reader, auto& parsed) {
         readCommon(reader, parsed);
-        parsed.topLevelOnly = reader.boolean();
+        parsed.topLevelOnly = reader.boolean("clipboard bool invalid");
     });
 }
 
 core::Result<GetFolderFileDescriptorsPayload> parseGetFolderFileDescriptorsPayloadResult(const Bytes& payload) {
-    return parseChecked<GetFolderFileDescriptorsPayload>(payload, [](Reader& reader, auto& parsed) {
+    return parseChecked<GetFolderFileDescriptorsPayload>(payload, [](WireCursor& reader, auto& parsed) {
         readCommon(reader, parsed);
-        parsed.folderPath = reader.string();
-        validPath(parsed.folderPath);
-        parsed.topLevelOnly = reader.boolean();
+        parsed.folderPath = readBoundedStr(reader);
+        reader.check(isValidPath(parsed.folderPath), "clipboard path invalid");
+        parsed.topLevelOnly = reader.boolean("clipboard bool invalid");
     });
 }
 
 core::Result<GetFileDataPayload> parseGetFileDataPayloadResult(const Bytes& payload) {
-    return parseChecked<GetFileDataPayload>(payload, [](Reader& reader, auto& parsed) { readRange(reader, parsed); });
+    return parseChecked<GetFileDataPayload>(payload,
+                                            [](WireCursor& reader, auto& parsed) { readRange(reader, parsed); });
 }
 
 core::Result<FileDataPayload> parseFileDataPayloadResult(const Bytes& payload) {
-    return parseChecked<FileDataPayload>(payload, [](Reader& reader, auto& parsed) {
+    return parseChecked<FileDataPayload>(payload, [](WireCursor& reader, auto& parsed) {
         readRange(reader, parsed);
-        const auto maximum = std::min<std::uint64_t>({parsed.requestedCount,
-            parsed.descriptor.fileSize - parsed.offset, kMaxClipboardFileSize});
+        if (!reader.ok())
+            return;
+        const auto maximum = std::min<std::uint64_t>(
+            {parsed.requestedCount, parsed.descriptor.fileSize - parsed.offset, kMaxClipboardFileSize});
         parsed.data = readBuffer(reader, static_cast<std::size_t>(maximum), parsed.dataEndianness);
     });
 }
 
 core::Result<ErrorPayload> parseErrorPayloadResult(const Bytes& payload) {
-    return parseChecked<ErrorPayload>(payload, [](Reader& reader, auto& parsed) {
+    return parseChecked<ErrorPayload>(payload, [](WireCursor& reader, auto& parsed) {
         readCommon(reader, parsed);
-        parsed.errorCode = static_cast<std::uint32_t>(reader.integer(4));
-        parsed.message = reader.string(kMaxMessage);
-        const auto count = reader.size();
-        check(count <= kMaxTraceback && count <= (reader.bytes.size() - reader.pos) / 7,
-              "clipboard traceback count exceeds limit");
-        for (std::uint64_t i = 0; i < count; ++i) {
+        parsed.errorCode = static_cast<std::uint32_t>(reader.be(4, "clipboard field truncated"));
+        parsed.message = readBoundedStr(reader, kMaxMessage);
+        const auto count = reader.sizeT("clipboard field truncated");
+        if (!reader.check(count <= kMaxTraceback && count <= reader.remaining() / 7,
+                          "clipboard traceback count exceeds limit"))
+            return;
+        for (std::uint64_t i = 0; i < count && reader.ok(); ++i) {
             ClipboardTracebackLocation location;
-            location.sourceFile = reader.string();
-            location.function = reader.string();
-            location.line = static_cast<std::uint32_t>(reader.integer(4));
-            location.buildTime = reader.string();
+            location.sourceFile = readBoundedStr(reader);
+            location.function = readBoundedStr(reader);
+            location.line = static_cast<std::uint32_t>(reader.be(4, "clipboard field truncated"));
+            location.buildTime = readBoundedStr(reader);
             parsed.traceback.push_back(std::move(location));
         }
     });
@@ -417,16 +437,17 @@ core::Result<ErrorPayload> parseErrorPayloadResult(const Bytes& payload) {
 Bytes makeClipboardUpdateBody(const std::string& host, const std::string& clipboard,
                               const std::vector<std::string>& formats) {
     return build("ClipboardUpdatePacket", [&](Writer& writer) {
-        check(formats.size() <= 64, "clipboard format count exceeds limit");
+        writer.check(formats.size() <= 64);
         writer.string(host);
         writer.string(clipboard);
         writer.size(formats.size());
-        for (const auto& format : formats) writer.string(format);
+        for (const auto& format : formats)
+            writer.string(format);
     });
 }
 
-Bytes makeGetFormatDataBody(const std::string& host, const std::string& clipboard,
-                            const std::string& request, const std::string& format) {
+Bytes makeGetFormatDataBody(const std::string& host, const std::string& clipboard, const std::string& request,
+                            const std::string& format) {
     return build("GetFormatDataPacket", [&](Writer& writer) {
         writeCommon(writer, host, clipboard, request);
         writer.string(format);
@@ -445,13 +466,12 @@ Bytes makeFormatDataBody(const std::string& host, const std::string& clipboard, 
 Bytes makeFileDescriptorsBody(const std::string& host, const std::string& clipboard, const std::string& request,
                               const std::vector<FileDescriptor>& descriptors, ClipboardSenderOS senderOS) {
     return build("FileDescriptorsPacket", [&](Writer& writer) {
-        check(descriptors.size() <= kMaxClipboardFileCount && static_cast<unsigned>(senderOS) <= 3,
-              "clipboard descriptors or OS invalid");
+        writer.check(descriptors.size() <= kMaxClipboardFileCount && static_cast<unsigned>(senderOS) <= 3);
         writeCommon(writer, host, clipboard, request);
         writer.size(descriptors.size());
         for (const auto& desc : descriptors) {
             const auto& path = desc.filePath.empty() ? desc.fileName : desc.filePath;
-            validPath(path);
+            writer.check(isValidPath(path));
             writer.string(path);
             writeEntry(writer, desc);
         }
@@ -459,8 +479,8 @@ Bytes makeFileDescriptorsBody(const std::string& host, const std::string& clipbo
     });
 }
 
-Bytes makeGetFileDescriptorsBody(const std::string& host, const std::string& clipboard,
-                                 const std::string& request, bool topLevelOnly) {
+Bytes makeGetFileDescriptorsBody(const std::string& host, const std::string& clipboard, const std::string& request,
+                                 bool topLevelOnly) {
     return build("GetFileDescriptorsPacket", [&](Writer& writer) {
         writeCommon(writer, host, clipboard, request);
         writer.byte(topLevelOnly);
@@ -470,7 +490,7 @@ Bytes makeGetFileDescriptorsBody(const std::string& host, const std::string& cli
 Bytes makeGetFolderFileDescriptorsBody(const std::string& host, const std::string& clipboard,
                                        const std::string& request, const std::string& path, bool topLevelOnly) {
     return build("GetFolderFileDescriptorsPacket", [&](Writer& writer) {
-        validPath(path);
+        writer.check(isValidPath(path));
         writeCommon(writer, host, clipboard, request);
         writer.string(path);
         writer.byte(topLevelOnly);
@@ -482,7 +502,7 @@ Bytes makeErrorBody(const ErrorPayload& error) {
         writeCommon(writer, error.hostName, error.clipboardId, error.requestId);
         writer.integer(error.errorCode, 4);
         writer.string(error.message, kMaxMessage);
-        check(error.traceback.size() <= kMaxTraceback, "clipboard traceback count exceeds limit");
+        writer.check(error.traceback.size() <= kMaxTraceback);
         writer.size(error.traceback.size());
         for (const auto& location : error.traceback) {
             writer.string(location.sourceFile);
@@ -498,8 +518,8 @@ Bytes makeGetFileDataBody(const std::string& host, const std::string& clipboard,
     if (offset > descriptor.fileSize)
         return {};
     return makeGetFileDataBody(host, clipboard, request, path, descriptor, offset,
-        static_cast<std::uint32_t>(std::min<std::uint64_t>(descriptor.fileSize - offset,
-                                                        kDefaultClipboardRequestedCount)));
+                               static_cast<std::uint32_t>(std::min<std::uint64_t>(descriptor.fileSize - offset,
+                                                                                  kDefaultClipboardRequestedCount)));
 }
 
 Bytes makeGetFileDataBody(const std::string& host, const std::string& clipboard, const std::string& request,
@@ -513,7 +533,8 @@ Bytes makeGetFileDataBody(const std::string& host, const std::string& clipboard,
 Bytes makeFileDataBody(const std::string& host, const std::string& clipboard, const std::string& request,
                        const std::string& path, const FileDescriptor& descriptor, const Bytes& data,
                        std::uint64_t offset) {
-    if (data.size() > std::numeric_limits<std::uint32_t>::max()) return {};
+    if (data.size() > std::numeric_limits<std::uint32_t>::max())
+        return {};
     return makeFileDataBody(host, clipboard, request, path, descriptor, data, offset,
                             static_cast<std::uint32_t>(data.size()));
 }
@@ -523,15 +544,14 @@ Bytes makeFileDataBody(const std::string& host, const std::string& clipboard, co
                        std::uint64_t offset, std::uint32_t requestedCount) {
     return build("FileDataPacket", [&](Writer& writer) {
         writeRange(writer, host, clipboard, request, path, descriptor, offset, requestedCount);
-        check(data.size() <= requestedCount && data.size() <= descriptor.fileSize - offset,
-              "clipboard data exceeds range");
+        writer.check(data.size() <= requestedCount && data.size() <= descriptor.fileSize - offset);
         writeBuffer(writer, data);
     });
 }
 
 Bytes makeClipboardUpdateFrame(const std::string& host, const std::string& clipboard,
-                               const std::vector<std::string>& formats, const Bytes& keyId,
-                               const Bytes& key, std::string* error) {
+                               const std::vector<std::string>& formats, const Bytes& keyId, const Bytes& key,
+                               std::string* error) {
     return clipboardFrame(host, makeClipboardUpdateBody(host, clipboard, formats), keyId, key, error);
 }
 
@@ -541,20 +561,19 @@ Bytes makeGetFormatDataFrame(const std::string& host, const std::string& clipboa
 }
 
 Bytes makeFormatDataFrame(const std::string& host, const std::string& clipboard, const std::string& request,
-                          const std::string& format, const Bytes& data, const Bytes& keyId,
-                          const Bytes& key, std::string* error) {
+                          const std::string& format, const Bytes& data, const Bytes& keyId, const Bytes& key,
+                          std::string* error) {
     return clipboardFrame(host, makeFormatDataBody(host, clipboard, request, format, data), keyId, key, error);
 }
 
 Bytes makeFileDescriptorsFrame(const std::string& host, const std::string& clipboard, const std::string& request,
-                               const std::vector<FileDescriptor>& descriptors, const Bytes& keyId,
-                               const Bytes& key, std::string* error) {
+                               const std::vector<FileDescriptor>& descriptors, const Bytes& keyId, const Bytes& key,
+                               std::string* error) {
     return clipboardFrame(host, makeFileDescriptorsBody(host, clipboard, request, descriptors), keyId, key, error);
 }
 
-Bytes makeGetFileDescriptorsFrame(const std::string& host, const std::string& clipboard,
-                                  const std::string& request, const Bytes& keyId, const Bytes& key,
-                                  std::string* error) {
+Bytes makeGetFileDescriptorsFrame(const std::string& host, const std::string& clipboard, const std::string& request,
+                                  const Bytes& keyId, const Bytes& key, std::string* error) {
     return clipboardFrame(host, makeGetFileDescriptorsBody(host, clipboard, request), keyId, key, error);
 }
 
@@ -567,23 +586,24 @@ Bytes makeGetFileDataFrame(const std::string& host, const std::string& clipboard
 Bytes makeGetFileDataFrame(const std::string& host, const std::string& clipboard, const std::string& request,
                            const std::string& path, const FileDescriptor& descriptor, std::uint64_t offset,
                            std::uint32_t requestedCount, const Bytes& keyId, const Bytes& key, std::string* error) {
-    return clipboardFrame(host, makeGetFileDataBody(host, clipboard, request, path, descriptor, offset,
-                           requestedCount), keyId, key, error);
+    return clipboardFrame(host, makeGetFileDataBody(host, clipboard, request, path, descriptor, offset, requestedCount),
+                          keyId, key, error);
 }
 
 Bytes makeFileDataFrame(const std::string& host, const std::string& clipboard, const std::string& request,
                         const std::string& path, const FileDescriptor& descriptor, const Bytes& data,
                         const Bytes& keyId, const Bytes& key, std::string* error, std::uint64_t offset) {
-    return clipboardFrame(host, makeFileDataBody(host, clipboard, request, path, descriptor, data, offset),
-                           keyId, key, error);
+    return clipboardFrame(host, makeFileDataBody(host, clipboard, request, path, descriptor, data, offset), keyId, key,
+                          error);
 }
 
 Bytes makeFileDataFrame(const std::string& host, const std::string& clipboard, const std::string& request,
                         const std::string& path, const FileDescriptor& descriptor, const Bytes& data,
-                        std::uint64_t offset, std::uint32_t requestedCount, const Bytes& keyId,
-                        const Bytes& key, std::string* error) {
-    return clipboardFrame(host, makeFileDataBody(host, clipboard, request, path, descriptor, data, offset,
-                           requestedCount), keyId, key, error);
+                        std::uint64_t offset, std::uint32_t requestedCount, const Bytes& keyId, const Bytes& key,
+                        std::string* error) {
+    return clipboardFrame(host,
+                          makeFileDataBody(host, clipboard, request, path, descriptor, data, offset, requestedCount),
+                          keyId, key, error);
 }
 
 }  // namespace logi::flow::lib

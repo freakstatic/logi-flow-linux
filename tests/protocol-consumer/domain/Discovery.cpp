@@ -6,5 +6,5 @@ bool discoveryDomain() {
     const auto frame = w::makeDiscoveryFrame(2, id, key);
     const auto observation = w::parseDiscoveryDatagram(frame, id, key);
     return observation && observation->flowChannel == 2 && observation->packetClass == "InitiateDiscoveryPacket" &&
-        w::kDiscoveryReplyPeerDiscoveryPad == 20 && w::kBeaconTailDirected == "e9df";
+           w::kDiscoveryReplyPeerDiscoveryPad == 20 && w::kBeaconTailDirected == "e9df";
 }

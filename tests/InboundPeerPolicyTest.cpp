@@ -34,22 +34,24 @@ struct Fixture {
     std::function<void()> onLoad;
     cli::InboundPeerPolicy policy;
 
-    Fixture() : policy{
-        .config = config,
-        .peerAddress = requestedPeer,
-        .connection = connection,
-        .peer = peer,
-        .advertising = advertising,
-        .daemonStart = cli::Clock::now() - 1h,
-        .out = output,
-        .loadSavedPeers = [&](const std::string& path) {
-            require(path == config.stateFile, "admission loaded the wrong peer snapshot");
-            ++loads;
-            if (onLoad)
-                onLoad();
-            return saved;
-        },
-    } {
+    Fixture()
+        : policy{
+              .config = config,
+              .peerAddress = requestedPeer,
+              .connection = connection,
+              .peer = peer,
+              .advertising = advertising,
+              .daemonStart = cli::Clock::now() - 1h,
+              .out = output,
+              .loadSavedPeers =
+                  [&](const std::string& path) {
+                      require(path == config.stateFile, "admission loaded the wrong peer snapshot");
+                      ++loads;
+                      if (onLoad)
+                          onLoad();
+                      return saved;
+                  },
+          } {
         config.manualAdvertise = true;
         config.stateFile = "/synthetic/peers";
         peer.peerAddress = kOtherAddress;
@@ -64,9 +66,10 @@ struct Fixture {
         output.str({});
         output.clear();
         require(policy.evaluate(address) == result, "unexpected inbound admission decision");
-        const std::string expected = result == cli::InboundAdmission::RejectedRemovalGuard
-            ? "rejected inbound Flow connection from " + address +
-                  " during remove-from-flow guard; explicit pairing is required\n"
+        const std::string expected =
+            result == cli::InboundAdmission::RejectedRemovalGuard
+                ? "rejected inbound Flow connection from " + address +
+                      " during remove-from-flow guard; explicit pairing is required\n"
             : result == cli::InboundAdmission::RejectedUnknownPeer
                 ? "rejected unknown inbound Flow peer " + address + "; explicit pairing is required\n"
                 : "";
@@ -96,7 +99,9 @@ void admissionMatrix() {
                 f.peer.valid = valid;
                 f.peer.peerAddress = currentMatch ? kAddress : kOtherAddress;
                 f.requestedPeer = startupRestriction == 0 ? "" : startupRestriction == 1 ? kAddress : kOtherAddress;
-                f.connection.advertisePeerAddress = directedRestriction == 0 ? "" : directedRestriction == 1 ? kAddress : kOtherAddress;
+                f.connection.advertisePeerAddress = directedRestriction == 0   ? ""
+                                                    : directedRestriction == 1 ? kAddress
+                                                                               : kOtherAddress;
                 cli::PersistedPeerState nonmatching;
                 nonmatching.peerAddress = kOtherAddress;
                 f.saved.peers.push_back(nonmatching);
@@ -114,9 +119,9 @@ void admissionMatrix() {
                 const bool known = currentKnown || savedMatch;
                 const bool pairing = advertising && (explicitPair || (!manual && !valid));
                 const bool restricted = startupRestriction == 2 || directedRestriction == 2;
-                const auto expected = blocked ? cli::InboundAdmission::RejectedRemovalGuard
-                    : known || (pairing && !restricted) ? cli::InboundAdmission::Accepted
-                                                       : cli::InboundAdmission::RejectedUnknownPeer;
+                const auto expected = blocked                             ? cli::InboundAdmission::RejectedRemovalGuard
+                                      : known || (pairing && !restricted) ? cli::InboundAdmission::Accepted
+                                                                          : cli::InboundAdmission::RejectedUnknownPeer;
                 f.expect(expected);
                 require(f.loads == (!blocked && !currentKnown ? 1 : 0),
                         "saved lookup was cached, skipped or performed before guard/current-peer checks");
@@ -125,7 +130,8 @@ void admissionMatrix() {
                             !f.connection.savedPeerPresenceEnabled && !f.connection.savedPeerReconnectEnabled &&
                             f.advertising.pairAdvertise == explicitPair &&
                             f.advertising.untilMs == (advertising ? cli::AdvertisingState::kForever : 0) &&
-                            f.advertising.pairAfterRemoveDiscoveryOnlyUntilMs == (guard ? cli::AdvertisingState::kForever : 0),
+                            f.advertising.pairAfterRemoveDiscoveryOnlyUntilMs ==
+                                (guard ? cli::AdvertisingState::kForever : 0),
                         "admission changed reconnect, advertising or removal state");
             }
         }
@@ -155,9 +161,9 @@ void liveStateAndLazyLookup() {
     window.advertising.pairAdvertise = true;
     window.advertising.untilMs = cli::AdvertisingState::kForever;
     window.expect(cli::InboundAdmission::Accepted);
-    window.advertising.untilMs = 1; // Expired even though the explicit flag is set.
+    window.advertising.untilMs = 1;  // Expired even though the explicit flag is set.
     window.expect(cli::InboundAdmission::RejectedUnknownPeer);
-    window.advertising.pairAfterRemoveDiscoveryOnlyUntilMs = 1; // Expired in-memory guard.
+    window.advertising.pairAfterRemoveDiscoveryOnlyUntilMs = 1;  // Expired in-memory guard.
     window.peer.valid = true;
     window.peer.peerAddress = kAddress;
     window.expect(cli::InboundAdmission::Accepted);
@@ -192,7 +198,7 @@ struct TempGuard {
     }
     ~TempGuard() {
         std::error_code ignored;
-        fs::remove(path, ignored); // Only this test's unique guard file.
+        fs::remove(path, ignored);  // Only this test's unique guard file.
     }
 };
 

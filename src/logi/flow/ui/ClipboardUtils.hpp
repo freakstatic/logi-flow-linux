@@ -4,8 +4,8 @@
 #include <QList>
 #include <QMap>
 #include <QString>
-#include <QUrl>
 #include <QTemporaryDir>
+#include <QUrl>
 #include <QVector>
 
 #include <cstdint>
@@ -34,8 +34,8 @@ inline constexpr int kClipboardControlCommandBytes = 2 * 1024 * 1024;
 class ClipboardTransferState {
 public:
     bool beginRemote(const QString& id);
-    void nextPull() { m_pull = true; }
-    void finishPull() { m_pull = false; }
+    void nextPull() { _pull = true; }
+    void finishPull() { _pull = false; }
     void remoteApplied();
     void remoteApplicationRejected();
     bool acknowledge(const QString& response);
@@ -46,38 +46,45 @@ public:
     bool finishUpload(quint64 token, bool success);
     void rememberAppliedSignature(const QString& signature);
     [[nodiscard]] bool isKnownSignature(const QString& signature) const {
-        return !signature.isEmpty() && (signature == m_committedSignature || signature == m_uploadSignature);
+        return !signature.isEmpty() && (signature == _committed_signature || signature == _upload_signature);
     }
     [[nodiscard]] bool acceptsRemote(quint64 generation) const;
-    [[nodiscard]] quint64 generation() const { return m_generation; }
-    [[nodiscard]] bool pulling() const { return m_pull; }
-    [[nodiscard]] bool acknowledging() const { return m_ack; }
-    [[nodiscard]] const QString& remoteId() const { return m_remoteId; }
-    [[nodiscard]] bool alreadyApplied(const QString& id) const { return !id.isEmpty() && id == m_appliedId; }
+    [[nodiscard]] quint64 generation() const { return _generation; }
+    [[nodiscard]] bool pulling() const { return _pull; }
+    [[nodiscard]] bool acknowledging() const { return _ack; }
+    [[nodiscard]] const QString& remoteId() const { return _remote_id; }
+    [[nodiscard]] bool alreadyApplied(const QString& id) const { return !id.isEmpty() && id == _applied_id; }
 
 private:
-    quint64 m_generation = 0;
-    quint64 m_uploadToken = 0;
-    bool m_pull = false;
-    bool m_ack = false;
-    QString m_remoteId, m_appliedId, m_acknowledgedId, m_supersededId, m_supersededPendingId;
-    QString m_committedSignature, m_uploadSignature;
+    quint64 _generation = 0;
+    quint64 _upload_token = 0;
+    bool _pull = false;
+    bool _ack = false;
+    QString _remote_id, _applied_id, _acknowledged_id, _superseded_id, _superseded_pending_id;
+    QString _committed_signature, _upload_signature;
 };
 
 // One socket can report error, disconnected and timeout. Consume exactly one
 // terminal event, and never let an obsolete request reset a newer transfer.
 class ClipboardControlRequest {
 public:
-    enum class Result { AlreadyCompleted, Stale, Failure, Response, UploadAccepted, UploadRejected };
+    enum class Result {
+        AlreadyCompleted,
+        Stale,
+        Failure,
+        Response,
+        UploadAccepted,
+        UploadRejected
+    };
     ClipboardControlRequest(bool remote, quint64 generation, quint64 uploadToken = 0)
-        : m_remote(remote), m_generation(generation), m_uploadToken(uploadToken) {}
+        : _remote(remote), _generation(generation), _upload_token(uploadToken) {}
     Result complete(ClipboardTransferState& state, bool validResponse, const QString& response);
 
 private:
-    bool m_completed = false;
-    bool m_remote;
-    quint64 m_generation;
-    quint64 m_uploadToken;
+    bool _completed = false;
+    bool _remote;
+    quint64 _generation;
+    quint64 _upload_token;
 };
 
 struct ReceivedClipboardFile {
@@ -100,9 +107,9 @@ struct ClipboardFileWriteOperations {
 
 // On failure no acknowledgement is authorized; temporary partial files are
 // removed, and the daemon's pending update is left untouched.
-[[nodiscard]] std::unique_ptr<QTemporaryDir> materializeClipboardFiles(
-    ClipboardTransferState& state, const QVector<ReceivedClipboardFile>& files,
-    const ClipboardFileOperations& operations);
+[[nodiscard]] std::unique_ptr<QTemporaryDir> materializeClipboardFiles(ClipboardTransferState& state,
+                                                                       const QVector<ReceivedClipboardFile>& files,
+                                                                       const ClipboardFileOperations& operations);
 [[nodiscard]] bool clipboardUrlsReferenceDirectory(const QList<QUrl>& urls, const QString& directory);
 
 }  // namespace logi::flow::ui

@@ -42,7 +42,7 @@ struct TempDirectory {
     }
     ~TempDirectory() {
         std::error_code ignored;
-        fs::remove_all(path, ignored); // Only this test's unique directory.
+        fs::remove_all(path, ignored);  // Only this test's unique directory.
     }
 };
 
@@ -157,7 +157,7 @@ void testFullWidthCountersAndSparseIndexes() {
                            "peer20.settingsCounter=4294967295\n";
     const auto loaded = cli::loadPeerStates(path);
     require(loaded.peers.size() == 1 && loaded.peers.front().settingsCounter == 0xffffffffU,
-             "sparse indexed peer was not recovered");
+            "sparse indexed peer was not recovered");
 }
 
 bool samePeer(const cli::PersistedPeerState& left, const cli::PersistedPeerState& right) {
@@ -175,8 +175,8 @@ const cli::PersistedPeerState& exactPeer(const std::vector<cli::PersistedPeerSta
     return *std::ranges::find_if(peers, [&](const auto& value) { return value.peerId == id; });
 }
 
-cli::PersistedPeerState identifiedPeer(const std::string& id, std::uint32_t channel,
-                                     const std::string& address, const std::string& host) {
+cli::PersistedPeerState identifiedPeer(const std::string& id, std::uint32_t channel, const std::string& address,
+                                       const std::string& host) {
     auto state = peer();
     state.peerId = id;
     state.peerChannel = channel;
@@ -230,8 +230,7 @@ void testLegacyIdentityMigration() {
     const auto other = identifiedPeer("", 2, "127.0.0.3", "legacy-other");
     const auto indexed = (temp.path / "legacy-indexed.conf").string();
     std::ofstream(indexed) << "peerCount=2\npreferredPeerChannel=2\n"
-                           << fixturePeer(other, "peer0.", false)
-                           << fixturePeer(original, "peer1.", false);
+                           << fixturePeer(other, "peer0.", false) << fixturePeer(original, "peer1.", false);
     const auto loaded = cli::loadPeerStates(indexed);
     require(loaded.peers.size() == 2 && exactPeer(loaded.peers, id).peerAddress == original.peerAddress,
             "indexed legacy migration lost or reassigned a peer ID");
@@ -253,7 +252,7 @@ void testPreferredIdentityAndExactUpdates() {
     cli::PersistedPeersState state;
     state.peers = {b, a};
     state.preferredPeerId = b.peerId;
-    state.preferredPeerChannel = a.peerChannel; // Deliberately disagrees with ID.
+    state.preferredPeerChannel = a.peerChannel;  // Deliberately disagrees with ID.
     require(cli::savePeerStates(path, state) && cli::loadPeerState(path).peerId == b.peerId,
             "preferred ID did not override channel/order");
     std::swap(a.peerChannel, b.peerChannel);
@@ -344,7 +343,7 @@ void testRegistryRejectsConflictsWithoutMutation() {
     auto duplicate = b;
     duplicate.peerId = a.peerId;
     std::ofstream(duplicatePath) << "peerCount=2\npreferredPeerId=peer-A\n"
-                                << fixturePeer(a, "peer0.") << fixturePeer(duplicate, "peer1.");
+                                 << fixturePeer(a, "peer0.") << fixturePeer(duplicate, "peer1.");
     const auto beforeDuplicate = readFile(duplicatePath);
     require(cli::loadPeerStates(duplicatePath).peers.size() == 2,
             "loader hid duplicate IDs before registry validation");
@@ -369,10 +368,11 @@ void testScopedRemovalAndEmptyRegistryRestart() {
                 saved.removedPeers.size() == 1 && samePeer(exactPeer(saved.removedPeers, b.peerId), b),
             "removing B changed/tombstoned A or lost B's exact tombstone");
     require(saved.preferredPeerId == a.peerId && saved.preferredPeerChannel == a.peerChannel &&
-                cli::loadPeerState(path).peerId == a.peerId, "removing nonpreferred B changed preferred A");
+                cli::loadPeerState(path).peerId == a.peerId,
+            "removing nonpreferred B changed preferred A");
     const auto before = readFile(path);
-    require(!cli::savePeerRecord(path, b, true) && !cli::removePeerRecord(path, b.peerId) &&
-                readFile(path) == before, "removed B was resurrected or repeated removal changed state");
+    require(!cli::savePeerRecord(path, b, true) && !cli::removePeerRecord(path, b.peerId) && readFile(path) == before,
+            "removed B was resurrected or repeated removal changed state");
     a.settingsCounter = 555;
     require(cli::savePeerRecord(path, a), "B tombstone prevented unrelated A update");
     auto replacement = b;
@@ -389,22 +389,24 @@ void testScopedRemovalAndEmptyRegistryRestart() {
     require(cli::removePeerRecord(currentPath, b.peerId), "preferred B removal failed");
     saved = cli::loadPeerStates(currentPath);
     require(saved.preferredPeerId == a.peerId && saved.preferredPeerChannel == a.peerChannel &&
-                cli::loadPeerState(currentPath).peerId == a.peerId, "removing preferred B did not fall back to A");
+                cli::loadPeerState(currentPath).peerId == a.peerId,
+            "removing preferred B did not fall back to A");
     require(cli::removePeerRecord(currentPath, a.peerId), "last peer removal failed");
     saved = cli::loadPeerStates(currentPath);
     require(fs::exists(currentPath) && saved.peers.empty() && saved.removedPeers.size() == 2 &&
                 saved.preferredPeerId.empty() && !saved.preferredPeerChannel && !cli::loadPeerState(currentPath).valid,
             "last removal lost tombstones, retained preference or resurrected a peer after restart");
-    require(samePeer(exactPeer(saved.removedPeers, a.peerId), a) &&
-                samePeer(exactPeer(saved.removedPeers, b.peerId), b), "last removal lost exact tombstone contents");
+    require(
+        samePeer(exactPeer(saved.removedPeers, a.peerId), a) && samePeer(exactPeer(saved.removedPeers, b.peerId), b),
+        "last removal lost exact tombstone contents");
 
     // An explicit empty registry is authoritative even if stale legacy fields
     // remain in a migrated/previously written file. Do not adapt to legacy
     // fallback accidentally resurrecting the last removed peer.
     std::ofstream(currentPath, std::ios::app) << fixturePeer(a, "", false);
     const auto restarted = cli::loadPeerStates(currentPath);
-    require(restarted.peers.empty() && restarted.removedPeers.size() == 2 &&
-                !cli::loadPeerState(currentPath).valid, "peerCount=0 resurrected an unprefixed legacy ghost");
+    require(restarted.peers.empty() && restarted.removedPeers.size() == 2 && !cli::loadPeerState(currentPath).valid,
+            "peerCount=0 resurrected an unprefixed legacy ghost");
     require(cli::savePeerStates(currentPath, restarted), "empty tombstone registry rewrite failed");
     const auto final = cli::loadPeerStates(currentPath);
     require(final.peers.empty() && final.removedPeers.size() == 2,

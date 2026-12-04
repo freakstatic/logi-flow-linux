@@ -10,7 +10,10 @@
 
 namespace logi::flow::cli {
 
-enum class AdvertiseMode { Start, Stop };
+enum class AdvertiseMode {
+    Start,
+    Stop
+};
 
 struct AdvertiseRequest {
     AdvertiseMode mode = AdvertiseMode::Start;

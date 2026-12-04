@@ -1,8 +1,8 @@
 
 #pragma once
 
-#include "logi/flow/lib/MarconiCrypto.hpp"  // Bytes
 #include "logi/flow/cli/FlowOwnership.hpp"
+#include "logi/flow/lib/MarconiCrypto.hpp"  // Bytes
 
 #include <cstdint>
 #include <iosfwd>

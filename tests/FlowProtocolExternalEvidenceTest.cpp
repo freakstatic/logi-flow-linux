@@ -1,6 +1,7 @@
 // Optional read-only checks against existing external decrypted fixtures.
 #include "logi/flow/lib/FlowProtocol.hpp"
 #include "logi/flow/lib/PlaintextPacket.hpp"
+
 #include "fixtures/SettingsCounterEvidence.hpp"
 
 #include <algorithm>
@@ -90,9 +91,9 @@ std::vector<SummaryEntry> loadSummary(const std::filesystem::path& summaryPath) 
             if (c == '\\')
                 c = '/';
         }
-        entries.push_back({*frame, *length, *offset, *klass, *path,
-                           stringField(object, "src").value_or(""), intField(object, "sport").value_or(0),
-                           stringField(object, "dst").value_or(""), intField(object, "dport").value_or(0)});
+        entries.push_back({*frame, *length, *offset, *klass, *path, stringField(object, "src").value_or(""),
+                           intField(object, "sport").value_or(0), stringField(object, "dst").value_or(""),
+                           intField(object, "dport").value_or(0)});
     }
     return entries;
 }
@@ -101,12 +102,11 @@ void checkSettingsCounterEvidence() {
     const auto root = resolveExtractedRoot();
     auto check = [&](const settings_evidence::Packet& expected) {
         const auto entries = loadSummary(root / expected.summary);
-        require(std::count_if(entries.begin(), entries.end(), [&](const auto& entry) {
-                    return entry.frame == expected.frame;
-                }) == 1, "counter evidence frame is missing or ambiguous");
-        const auto entry = std::find_if(entries.begin(), entries.end(), [&](const auto& entry) {
-            return entry.frame == expected.frame;
-        });
+        require(std::count_if(entries.begin(), entries.end(),
+                              [&](const auto& entry) { return entry.frame == expected.frame; }) == 1,
+                "counter evidence frame is missing or ambiguous");
+        const auto entry = std::find_if(entries.begin(), entries.end(),
+                                        [&](const auto& entry) { return entry.frame == expected.frame; });
         require(entry->plaintextPath == expected.plaintext && entry->source == expected.source &&
                     entry->sourcePort == expected.sourcePort && entry->destination == expected.destination &&
                     entry->destinationPort == expected.destinationPort,
@@ -122,7 +122,7 @@ void checkSettingsCounterEvidence() {
         // Outer plaintext already exists. Only the canonical bootstrap key is
         // needed for the nested Settings frame; no captured session keys used.
         require(flow::decryptInnerDeviceData(outer.payload(), flow::hexToBytes(flow::kBootstrapKeyIdHex),
-                    flow::hexToBytes(flow::kBootstrapKeyHex), &innerClass, &payload, &error),
+                                             flow::hexToBytes(flow::kBootstrapKeyHex), &innerClass, &payload, &error),
                 "Settings counter evidence inner authentication failed: " + error);
         require(innerClass == "SettingsPacket" && payload == flow::hexToBytes(expected.payloadHex),
                 "embedded Settings counter fixture differs from authenticated existing evidence");

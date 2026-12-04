@@ -56,7 +56,8 @@ void writeBytes(int fd, const QByteArray& data) {
 
 int fakeCli(QCoreApplication& app) {
     const auto arguments = app.arguments().mid(1);
-    const auto mode = arguments.first() == "job-test" ? arguments.value(1) : qEnvironmentVariable("LOGI_FLOW_TEST_JOB_MODE");
+    const auto mode =
+        arguments.first() == "job-test" ? arguments.value(1) : qEnvironmentVariable("LOGI_FLOW_TEST_JOB_MODE");
     const auto markerPath = qEnvironmentVariable("LOGI_FLOW_TEST_JOB_MARKER");
     if (!markerPath.isEmpty()) {
         QFile marker(markerPath);
@@ -85,14 +86,15 @@ int fakeCli(QCoreApplication& app) {
         if (mode != "fail-empty")
             writeBytes(2, "  diagnostic detail \n");
         if (mode == "crash")
-            std::raise(SIGKILL); // No core dump or real CLI involved.
+            std::raise(SIGKILL);  // No core dump or real CLI involved.
         return 7;
     }
     const auto output = [&] {
         if (mode == "malformed") {
             writeBytes(1, "not-json-or-settings");
         } else if (arguments.first() == "hid-list") {
-            writeBytes(1, "{\"devices\":[{\"path\":\"/synthetic/keyboard\",\"name\":\"MX Keys\",\"vendorId\":\"046D\"}]}\n");
+            writeBytes(
+                1, "{\"devices\":[{\"path\":\"/synthetic/keyboard\",\"name\":\"MX Keys\",\"vendorId\":\"046D\"}]}\n");
         } else if (arguments.value(1) == "show") {
             writeBytes(1, "flowDevice.resolved=/synthetic/mouse\nkeyboardDevice.resolved=missing\n");
         } else {
@@ -101,7 +103,10 @@ int fakeCli(QCoreApplication& app) {
         }
     };
     if (mode == "delayed") {
-        QTimer::singleShot(40, &app, [&] { output(); app.quit(); });
+        QTimer::singleShot(40, &app, [&] {
+            output();
+            app.quit();
+        });
         return app.exec();
     }
     output();
@@ -121,8 +126,14 @@ struct Environment {
         qunsetenv("LOGI_FLOW_TEST_JOB_MARKER");
     }
     ~Environment() {
-        if (hadMode) qputenv("LOGI_FLOW_TEST_JOB_MODE", oldMode); else qunsetenv("LOGI_FLOW_TEST_JOB_MODE");
-        if (hadMarker) qputenv("LOGI_FLOW_TEST_JOB_MARKER", oldMarker); else qunsetenv("LOGI_FLOW_TEST_JOB_MARKER");
+        if (hadMode)
+            qputenv("LOGI_FLOW_TEST_JOB_MODE", oldMode);
+        else
+            qunsetenv("LOGI_FLOW_TEST_JOB_MODE");
+        if (hadMarker)
+            qputenv("LOGI_FLOW_TEST_JOB_MARKER", oldMarker);
+        else
+            qunsetenv("LOGI_FLOW_TEST_JOB_MARKER");
     }
     void mode(const char* value) { qputenv("LOGI_FLOW_TEST_JOB_MODE", value); }
     QString markArguments() {
@@ -136,7 +147,8 @@ struct Environment {
         require(file.open(QIODevice::WriteOnly), "invalid executable creation failed");
         file.write("#!/nonexistent/flow-test-interpreter\n");
         file.close();
-        require(file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner), "executable permissions failed");
+        require(file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner),
+                "executable permissions failed");
         return path;
     }
 };
@@ -162,16 +174,20 @@ void captureAndOutcomes() {
         require(await([&] { return completions == 1; }), "CLI process job did not complete");
         const QByteArray name(mode);
         if (missing) {
-            require(result->outcome == ui::CliProcessOutcome::FailedToStart && !result->succeeded(), "failed start became an exit");
+            require(result->outcome == ui::CliProcessOutcome::FailedToStart && !result->succeeded(),
+                    "failed start became an exit");
         } else if (name == "fragmented") {
             require(result->succeeded() && result->standardOutput == QByteArray("first\0last", 10) &&
-                        result->standardError == "err-one-two", "fragmented/binary/final output capture changed");
+                        result->standardError == "err-one-two",
+                    "fragmented/binary/final output capture changed");
         } else if (name == "large") {
             require(result->succeeded() && result->standardOutput == QByteArray(2 * 1024 * 1024, 'x') &&
-                        result->standardError == QByteArray(1024 * 1024, 'y'), "capture introduced a cap or lost a stream");
+                        result->standardError == QByteArray(1024 * 1024, 'y'),
+                    "capture introduced a cap or lost a stream");
         } else {
             require(!result->succeeded() && result->outcome == ui::CliProcessOutcome::Exited &&
-                        result->standardOutput == "partial stdout" && result->standardError == "  diagnostic detail \n" &&
+                        result->standardOutput == "partial stdout" &&
+                        result->standardError == "  diagnostic detail \n" &&
                         (name == "crash" ? result->exitStatus == QProcess::CrashExit
                                          : result->exitStatus == QProcess::NormalExit && result->exitCode == 7),
                     "nonzero/crashed exit classification or tail bytes changed");
@@ -205,14 +221,29 @@ struct Observations {
 
     void bind(ui::DaemonManager& manager) {
         auto* context = QCoreApplication::instance();
-        QObject::connect(&manager, &ui::DaemonManager::hidDevicesEnumerated, context, [&](const auto& value) { ++hid; hidDevices = value; });
+        QObject::connect(&manager, &ui::DaemonManager::hidDevicesEnumerated, context, [&](const auto& value) {
+            ++hid;
+            hidDevices = value;
+        });
         QObject::connect(&manager, &ui::DaemonManager::configuredDevicesEnumerated, context,
-                         [&](const QString& a, const QString& b) { ++settings; mouse = a; keyboard = b; });
+                         [&](const QString& a, const QString& b) {
+                             ++settings;
+                             mouse = a;
+                             keyboard = b;
+                         });
         QObject::connect(&manager, &ui::DaemonManager::deviceCommandFinished, context,
                          [&](const QString& a, const QString& k, const QString& p, bool ok, const QString& text) {
-                             ++devices; action = a; kind = k; path = p; success = ok; output = text;
+                             ++devices;
+                             action = a;
+                             kind = k;
+                             path = p;
+                             success = ok;
+                             output = text;
                          });
-        QObject::connect(&manager, &ui::DaemonManager::errorOccurred, context, [&](const QString& text) { ++errors; error = text; });
+        QObject::connect(&manager, &ui::DaemonManager::errorOccurred, context, [&](const QString& text) {
+            ++errors;
+            error = text;
+        });
     }
 };
 
@@ -228,20 +259,26 @@ void managerSuccessAndArguments() {
     require(await([&] { return seen.hid == 1; }) && seen.errors == 0 && seen.hidDevices.size() == 1 &&
                 seen.hidDevices[0].path == "/synthetic/keyboard" && seen.hidDevices[0].isKeyboard &&
                 seen.hidDevices[0].isLogitech && !seen.hidDevices[0].isMouse &&
-                readFile(marker) == "hid-list\n--json\n--timeout-ms\n250", "HID arguments or decoding changed");
+                readFile(marker) == "hid-list\n--json\n--timeout-ms\n250",
+            "HID arguments or decoding changed");
     manager.queryConfiguredDevices();
     require(await([&] { return seen.settings == 1; }) && seen.mouse == "/synthetic/mouse" && seen.keyboard.isEmpty() &&
-                readFile(marker) == "device\nshow", "settings arguments or missing mapping changed");
+                readFile(marker) == "device\nshow",
+            "settings arguments or missing mapping changed");
     manager.addDevice("keyboard", "/synthetic/path with spaces");
-    require(await([&] { return seen.devices == 1; }) && seen.success && seen.action == "add" && seen.kind == "keyboard" &&
-                seen.path == "/synthetic/path with spaces" && seen.output == "ok stdout\n stderr detail" &&
-                readFile(marker) == "device\nadd\n--kind\nkeyboard\n--control-port\n61234\n--path\n/synthetic/path with spaces",
+    require(await([&] { return seen.devices == 1; }) && seen.success && seen.action == "add" &&
+                seen.kind == "keyboard" && seen.path == "/synthetic/path with spaces" &&
+                seen.output == "ok stdout\n stderr detail" &&
+                readFile(marker) ==
+                    "device\nadd\n--kind\nkeyboard\n--control-port\n61234\n--path\n/synthetic/path with spaces",
             "add-device arguments, stream concatenation or result signal changed");
     manager.removeDevice("keyboard");
-    require(await([&] { return seen.devices == 2; }) && seen.success && seen.action == "remove" && seen.path.isEmpty() &&
-                readFile(marker) == "device\nremove\n--kind\nkeyboard\n--control-port\n61234", "remove-device arguments changed");
+    require(await([&] { return seen.devices == 2; }) && seen.success && seen.action == "remove" &&
+                seen.path.isEmpty() && readFile(marker) == "device\nremove\n--kind\nkeyboard\n--control-port\n61234",
+            "remove-device arguments changed");
     settle();
-    require(seen.errors == 0 && seen.hid == 1 && seen.settings == 1 && seen.devices == 2, "success signalled more than once");
+    require(seen.errors == 0 && seen.hid == 1 && seen.settings == 1 && seen.devices == 2,
+            "success signalled more than once");
 }
 
 void managerFailures() {
@@ -251,7 +288,8 @@ void managerFailures() {
         Observations seen;
         ui::DaemonManager manager;
         manager.setCliBinaryPath(QByteArray(mode) == "failed-start" ? env.invalidExecutable()
-            : QByteArray(mode) == "preflight" ? env.directory.filePath("missing-cli") : QCoreApplication::applicationFilePath());
+                                 : QByteArray(mode) == "preflight"  ? env.directory.filePath("missing-cli")
+                                                                    : QCoreApplication::applicationFilePath());
         seen.bind(manager);
         const QByteArray name(mode);
         manager.enumerateHidDevices();
@@ -259,27 +297,31 @@ void managerFailures() {
         if (name == "malformed")
             require(seen.error.startsWith("Could not parse HID device list: "), "malformed HID diagnostic changed");
         else
-            require(seen.error == (name == "preflight" ? "Could not find an executable logi-flow-cli binary"
-                : name == "failed-start" ? "Could not start HID device enumeration"
-                : name == "fail-empty" ? "HID device enumeration failed" : "diagnostic detail"), "HID failure message changed");
+            require(seen.error == (name == "preflight"      ? "Could not find an executable logi-flow-cli binary"
+                                   : name == "failed-start" ? "Could not start HID device enumeration"
+                                   : name == "fail-empty"   ? "HID device enumeration failed"
+                                                            : "diagnostic detail"),
+                    "HID failure message changed");
         manager.queryConfiguredDevices();
         if (name == "malformed") {
             require(await([&] { return seen.settings == 1; }) && seen.mouse.isEmpty() && seen.keyboard.isEmpty(),
                     "unrecognized settings output no longer maps to empty selections");
         } else {
-            require(await([&] { return seen.errors == 2; }) && seen.error ==
-                (name == "preflight" ? "Could not find an executable logi-flow-cli binary"
-                 : name == "failed-start" ? "Could not start CLI device settings query"
-                 : name == "fail-empty" ? "Could not read CLI device settings" : "diagnostic detail"),
-                "settings failure classification or message changed");
+            require(await([&] { return seen.errors == 2; }) &&
+                        seen.error == (name == "preflight"      ? "Could not find an executable logi-flow-cli binary"
+                                       : name == "failed-start" ? "Could not start CLI device settings query"
+                                       : name == "fail-empty"   ? "Could not read CLI device settings"
+                                                                : "diagnostic detail"),
+                    "settings failure classification or message changed");
         }
         manager.addDevice("keyboard", "/synthetic/path");
-        require(await([&] { return seen.devices == 1; }) && seen.success == (name == "malformed") && seen.output ==
-            (name == "preflight" ? "Could not find an executable logi-flow-cli binary"
-             : name == "failed-start" ? "Could not start logi-flow-cli device command"
-             : name == "malformed" ? "not-json-or-settings"
-             : name == "fail-empty" ? "partial stdout" : "partial stdout  diagnostic detail"),
-            "device failure signal or concatenated output changed");
+        require(await([&] { return seen.devices == 1; }) && seen.success == (name == "malformed") &&
+                    seen.output == (name == "preflight"      ? "Could not find an executable logi-flow-cli binary"
+                                    : name == "failed-start" ? "Could not start logi-flow-cli device command"
+                                    : name == "malformed"    ? "not-json-or-settings"
+                                    : name == "fail-empty"   ? "partial stdout"
+                                                             : "partial stdout  diagnostic detail"),
+                "device failure signal or concatenated output changed");
         settle();
         require(seen.hid == 0 && seen.devices == 1 && seen.errors == (name == "malformed" ? 1 : 2),
                 "failed-start/crash/finish signalled twice");
@@ -294,14 +336,15 @@ void managerConcurrencyAndReentrancy() {
     manager.setCliBinaryPath(QCoreApplication::applicationFilePath());
     seen.bind(manager);
     manager.enumerateHidDevices();
-    manager.enumerateHidDevices(); // Duplicate enumeration is ignored.
+    manager.enumerateHidDevices();  // Duplicate enumeration is ignored.
     manager.queryConfiguredDevices();
-    manager.queryConfiguredDevices(); // But different categories may overlap.
+    manager.queryConfiguredDevices();  // But different categories may overlap.
     manager.addDevice("keyboard", "/synthetic/path");
     manager.removeDevice("keyboard");
     require(seen.devices == 1 && !seen.success && seen.output == "Another device command is still running",
             "busy device command behavior changed");
-    require(await([&] { return seen.hid == 1 && seen.settings == 1 && seen.devices == 2; }) && seen.success && seen.errors == 0,
+    require(await([&] { return seen.hid == 1 && seen.settings == 1 && seen.devices == 2; }) && seen.success &&
+                seen.errors == 0,
             "independent jobs blocked each other or a busy request replaced active work");
     env.mode("ok");
     int replacements = 0;
@@ -326,9 +369,12 @@ void managerTeardownAndSignalDeletion() {
     manager->queryConfiguredDevices();
     manager->addDevice("keyboard", "/synthetic/path");
     require(await([&] {
-        const auto children = manager->findChildren<QProcess*>();
-        return children.size() == 3 && std::all_of(children.begin(), children.end(), [](const auto* p) { return p->state() == QProcess::Running; });
-    }), "held manager jobs did not start");
+                const auto children = manager->findChildren<QProcess*>();
+                return children.size() == 3 && std::all_of(children.begin(), children.end(), [](const auto* p) {
+                           return p->state() == QProcess::Running;
+                       });
+            }),
+            "held manager jobs did not start");
     QList<qint64> pids;
     for (const auto* process : manager->findChildren<QProcess*>())
         pids.push_back(process->processId());
@@ -337,7 +383,8 @@ void managerTeardownAndSignalDeletion() {
     // while the manager is still alive; no further callbacks follow destruction.
     require(seen.errors == 2 && seen.devices == 1 && !seen.success, "manager shutdown completion behavior changed");
     for (const auto pid : pids)
-        require(::kill(static_cast<pid_t>(pid), 0) == -1 && errno == ESRCH, "manager teardown left a child process running");
+        require(::kill(static_cast<pid_t>(pid), 0) == -1 && errno == ESRCH,
+                "manager teardown left a child process running");
     settle();
     require(seen.errors == 2 && seen.devices == 1, "manager delivered a callback after destruction");
 
@@ -345,21 +392,41 @@ void managerTeardownAndSignalDeletion() {
     QObject parent;
     QPointer<ui::DaemonManager> deleting = new ui::DaemonManager(&parent);
     deleting->setCliBinaryPath(QCoreApplication::applicationFilePath());
-    QObject::connect(deleting, &ui::DaemonManager::hidDevicesEnumerated, QCoreApplication::instance(), [&](const auto&) {
-        delete deleting.data();
-    });
+    QObject::connect(deleting, &ui::DaemonManager::hidDevicesEnumerated, QCoreApplication::instance(),
+                     [&](const auto&) { delete deleting.data(); });
     deleting->enumerateHidDevices();
     require(await([&] { return deleting.isNull(); }), "completion could not delete the manager");
     settle();
+}
+void timeoutEnforcement() {
+    QObject owner;
+    int calls = 0;
+    std::optional<ui::CliProcessResult> result;
+    auto* job = new ui::CliProcessJob(
+        &owner,
+        [&](ui::CliProcessResult r) {
+            ++calls;
+            result = std::move(r);
+        },
+        100);
+    job->start(QCoreApplication::applicationFilePath(), {"job-test", "hold"});
+    require(await([&] { return result.has_value(); }, 2000), "timed-out CLI job did not complete");
+    require(calls == 1, "timed-out CLI job completed more than once");
+    require(result->outcome == ui::CliProcessOutcome::TimedOut, "expected TimedOut outcome");
+    require(!result->succeeded(), "timed-out job must not report success");
+    settle();
+    require(calls == 1, "timed-out CLI job emitted a duplicate completion");
 }
 }  // namespace
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     try {
-        if (app.arguments().value(1) == "job-test" || app.arguments().value(1) == "hid-list" || app.arguments().value(1) == "device")
+        if (app.arguments().value(1) == "job-test" || app.arguments().value(1) == "hid-list" ||
+            app.arguments().value(1) == "device")
             return fakeCli(app);
         captureAndOutcomes();
+        timeoutEnforcement();
         helperOwnerTeardown();
         managerSuccessAndArguments();
         managerFailures();

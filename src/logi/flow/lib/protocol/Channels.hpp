@@ -43,7 +43,9 @@ struct FlowSlotId {
 [[nodiscard]] constexpr FlowSlotId flowSlotFromLocalChannel(FlowChannelId localChannel) noexcept {
     return FlowSlotId(flowSlotFromLocalChannel(localChannel.value()));
 }
-[[nodiscard]] constexpr std::uint32_t unsetSettingsKeyboardChannel() noexcept { return 0xffffffffu; }
+[[nodiscard]] constexpr std::uint32_t unsetSettingsKeyboardChannel() noexcept {
+    return 0xffffffffu;
+}
 [[nodiscard]] constexpr std::uint32_t defaultSettingsKeyboardChannel(std::uint32_t localChannel) noexcept {
     const std::uint32_t flowSlot = flowSlotFromLocalChannel(localChannel);
     return flowSlot == 0 ? 1u : flowSlot;

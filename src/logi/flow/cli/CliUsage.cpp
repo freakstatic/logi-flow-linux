@@ -7,7 +7,8 @@ namespace logi::flow::cli {
 
 void usage(std::ostream& out) {
     out << "Usage:\n"
-        << "  logi-flow-cli setup [--mouse INDEX] [--keyboard INDEX|--no-link-device] [--channel N] [--dry-run] [--start]\n"
+        << "  logi-flow-cli setup [--mouse INDEX] [--keyboard INDEX|--no-link-device] [--channel N] [--dry-run] "
+           "[--start]\n"
         << "  logi-flow-cli status [--host ADDR] [--port 59900] [--watch] [--interval-ms 1000] [--raw]\n"
         << "  logi-flow-cli help [setup|status|daemon|device|pair|clipboard]\n"
         << "  logi-flow-cli scan [--bind ADDR] [--broadcast ADDR] [--timeout-ms 3000] [--passive] [--json] [--debug]\n"
@@ -21,7 +22,9 @@ void usage(std::ostream& out) {
         << "  logi-flow-cli clipboard [TEXT|--hex HEX|--pull] [--host ADDR] [--port 59900] "
            "[--format NAME] [--seq N]\n"
         << "  logi-flow-cli control [--host ADDR] [--port 59900] status|advertise "
-           "[--add --peer ADDR]|scan|switch|clipboard|unpair|service-enable|service-disable|peer-enable|peer-disable|disable|enable [--debug]\n"
+           "[--add --peer "
+           "ADDR]|scan|switch|clipboard|unpair|service-enable|service-disable|peer-enable|peer-disable|disable|enable "
+           "[--debug]\n"
         << "    Peer routing: --peer-id ID [--connection N] (see control status); switch also accepts --request-id N\n"
         << "  logi-flow-cli device show|add|remove [--path /dev/hidrawN|--index N|--all]\n"
         << "  logi-flow-cli hid-list [--json] [--timeout-ms 500]\n"
@@ -35,10 +38,13 @@ void usage(std::ostream& out) {
 bool usageForTopic(std::string_view topic, std::ostream& out) {
     if (topic == "setup") {
         out << "Usage:\n"
-            << "  logi-flow-cli setup [--mouse INDEX] [--keyboard INDEX|--no-link-device] [--channel N] [--dry-run] [--start]\n\n"
-            << "Choose a mouse first. Interactively, setup then asks whether to enable a keyboard link device; if yes,\n"
+            << "  logi-flow-cli setup [--mouse INDEX] [--keyboard INDEX|--no-link-device] [--channel N] [--dry-run] "
+               "[--start]\n\n"
+            << "Choose a mouse first. Interactively, setup then asks whether to enable a keyboard link device; if "
+               "yes,\n"
             << "it lists Logitech keyboards. Mouse and keyboard indexes each start at 0 in their own lists.\n"
-            << "--keyboard INDEX enables linking non-interactively; --no-link-device disables it. Saved settings prefer the\n"
+            << "--keyboard INDEX enables linking non-interactively; --no-link-device disables it. Saved settings "
+               "prefer the\n"
             << "device serial/uniq identifier and can follow a device when its /dev/hidrawN path changes.\n"
             << "Without --start, setup only saves settings. --start runs the daemon in the foreground.\n"
             << "Run interactively to get selection prompts, or use --mouse/--keyboard for scripts.\n";
@@ -65,12 +71,14 @@ bool usageForTopic(std::string_view topic, std::ostream& out) {
             << "  logi-flow-cli device show\n"
             << "  logi-flow-cli device add (--path /dev/hidrawN|--index N) [--kind mouse|keyboard]\n"
             << "  logi-flow-cli device remove [--path /dev/hidrawN|--index N|--all]\n\n"
-            << "Indexes refer to the current `enumerateHidrawDevices()` ordering. Prefer `setup` for guided configuration.\n";
+            << "Indexes refer to the current `enumerateHidrawDevices()` ordering. Prefer `setup` for guided "
+               "configuration.\n";
         return true;
     }
     if (topic == "pair") {
         out << "Usage:\n"
-            << "  logi-flow-cli pair [--peer ADDR] [--control-host ADDR] [--control-port 59900] [--timeout-ms 60000] [--no-block]\n\n"
+            << "  logi-flow-cli pair [--peer ADDR] [--control-host ADDR] [--control-port 59900] [--timeout-ms 60000] "
+               "[--no-block]\n\n"
             << "Requires a running multi-peer daemon. Adds a computer without replacing a saved pairing.\n";
         return true;
     }

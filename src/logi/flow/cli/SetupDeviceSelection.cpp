@@ -24,9 +24,9 @@ std::vector<std::size_t> setupDeviceIndices(const std::vector<HidRawDeviceInfo>&
     return indices;
 }
 
-std::optional<std::size_t> configuredSetupDeviceIndex(
-    const std::vector<HidRawDeviceInfo>& devices, const std::vector<std::size_t>& roleIndices,
-    const std::optional<ConfiguredFlowDevice>& configured) {
+std::optional<std::size_t> configuredSetupDeviceIndex(const std::vector<HidRawDeviceInfo>& devices,
+                                                      const std::vector<std::size_t>& roleIndices,
+                                                      const std::optional<ConfiguredFlowDevice>& configured) {
     if (!configured)
         return std::nullopt;
     for (const std::size_t deviceIndex : roleIndices) {
@@ -37,8 +37,7 @@ std::optional<std::size_t> configuredSetupDeviceIndex(
 }
 
 std::optional<std::size_t> setupDeviceIndex(int roleIndex, const std::vector<HidRawDeviceInfo>& devices,
-                                            const std::vector<std::size_t>& roleIndices,
-                                            SetupDeviceRole expectedRole) {
+                                            const std::vector<std::size_t>& roleIndices, SetupDeviceRole expectedRole) {
     if (roleIndex < 0 || static_cast<std::size_t>(roleIndex) >= roleIndices.size())
         return std::nullopt;
     const std::size_t deviceIndex = roleIndices[static_cast<std::size_t>(roleIndex)];

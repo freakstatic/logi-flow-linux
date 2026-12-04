@@ -2,8 +2,8 @@
 #pragma once
 
 #include "logi/flow/cli/AdvertisingState.hpp"
+#include "logi/flow/cli/CliPeers.hpp"  // Peer
 #include "logi/flow/cli/CliTypes.hpp"
-#include "logi/flow/cli/CliPeers.hpp"   // Peer
 #include "logi/flow/cli/ControlReply.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
 #include "logi/flow/lib/protocol/FlowProtocol.hpp"

@@ -12,7 +12,12 @@ struct ControlTimeouts {
     int readMs = 3000;
 };
 
-enum class ControlExchangeStatus { Complete, ConnectFailed, WriteFailed, ReadFailed };
+enum class ControlExchangeStatus {
+    Complete,
+    ConnectFailed,
+    WriteFailed,
+    ReadFailed
+};
 
 struct ControlExchangeResult {
     ControlExchangeStatus status = ControlExchangeStatus::ReadFailed;
@@ -35,11 +40,11 @@ public:
     void reportFailure(const ControlExchangeResult& result, std::ostream& out) const;
 
 private:
-    std::string host_;
-    int port_;
-    ControlTimeouts timeouts_;
-    UniqueFd socket_;
-    int connectError_;
+    std::string _host;
+    int _port;
+    ControlTimeouts _timeouts;
+    UniqueFd _socket;
+    int _connect_error;
 };
 
 // Clipboard chunk/ack convenience bridge with the historical longer read budget.

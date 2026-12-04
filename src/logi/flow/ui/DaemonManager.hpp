@@ -2,8 +2,10 @@
 
 #include <QJsonObject>
 #include <QObject>
+#include <QPointer>
 #include <QProcess>
 #include <QString>
+#include <QTcpSocket>
 #include <QVector>
 
 #include <optional>
@@ -53,9 +55,6 @@ public:
     void addDevice(const QString& kind, const QString& path);
     void removeDevice(const QString& kind);
 
-    /// Blocking HID enumeration; returns std::nullopt on error.
-    std::optional<QVector<HidDevice>> enumerateHidDevicesSync();
-
 signals:
     void daemonReachable(bool reachable);
 
@@ -77,14 +76,18 @@ private slots:
     void onProcessError(QProcess::ProcessError error);
 
 private:
-    QString m_cliBinaryPath;
-    int m_controlPort = 59900;
-    QProcess* m_daemonProcess = nullptr;
-    QProcess* m_hidProcess = nullptr;
-    QProcess* m_settingsProcess = nullptr;
-    QProcess* m_deviceCommandProcess = nullptr;
-    bool m_lastProbeReachable = false;
+    QString _cli_binary_path;
+    int _control_port = 59900;
+    QProcess* _daemon_process = nullptr;
+    QProcess* _hid_process = nullptr;
+    QProcess* _settings_process = nullptr;
+    QProcess* _device_command_process = nullptr;
+    QPointer<QTcpSocket> _probe_socket;
+    bool _start_after_probe = false;
+    bool _last_probe_reachable = false;
 
+    void startProbe(bool startIfUnreachable);
+    void launchDaemonProcess();
     void discoverCliBinaryPath();
     void runDeviceCommand(const QString& action, const QString& kind, const QString& path);
     static QVector<HidDevice> parseHidListJson(const QByteArray& json);

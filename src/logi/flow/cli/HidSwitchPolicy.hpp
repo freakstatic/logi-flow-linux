@@ -21,18 +21,20 @@ inline std::optional<HidSwitchPolicy> parseHidSwitchPolicy(const Args& tokens, s
     if (!index.empty()) {
         policy.index = parseInt(index);
         if (!policy.index || *policy.index < 0) {
-            if (error) *error = "invalid hid-index";
+            if (error)
+                *error = "invalid hid-index";
             return std::nullopt;
         }
     }
     if (!timeout.empty()) {
         policy.timeoutMs = parseInt(timeout);
         if (!policy.timeoutMs || *policy.timeoutMs <= 0 || *policy.timeoutMs > 60000) {
-            if (error) *error = "invalid hid-timeout-ms; use 1..60000";
+            if (error)
+                *error = "invalid hid-timeout-ms; use 1..60000";
             return std::nullopt;
         }
     }
     return policy;
 }
 
-} // namespace logi::flow::cli
+}  // namespace logi::flow::cli

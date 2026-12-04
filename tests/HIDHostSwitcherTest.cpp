@@ -24,18 +24,27 @@ bool probeBlock = false, probeEntered = false;
 std::optional<int> probeHost;
 std::size_t probes = 0;
 
-void require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
+void require(bool value, const char* message) {
+    if (!value)
+        throw std::runtime_error(message);
+}
 void awaitCalls(std::size_t count) {
     std::unique_lock lock(mutex);
     require(ready.wait_for(lock, 3s, [&] { return calls.size() >= count; }), "HID worker timed out");
     require(calls.size() == count, "unexpected extra HID call");
 }
 void unblock() {
-    { std::lock_guard lock(mutex); block = false; probeBlock = false; }
+    {
+        std::lock_guard lock(mutex);
+        block = false;
+        probeBlock = false;
+    }
     ready.notify_all();
 }
 
-struct ReleaseOnFailure { ~ReleaseOnFailure() { unblock(); } };
+struct ReleaseOnFailure {
+    ~ReleaseOnFailure() { unblock(); }
+};
 
 std::size_t callCount() {
     std::lock_guard lock(mutex);
@@ -66,8 +75,10 @@ void testPeerSwitches() {
     legacy.localChannel = 3;
     legacy.peerChannel = 3;
     cli::DaemonSettings settings;
-    settings.flowDevice.emplace(); settings.flowDevice->path = "/test/shared-mouse";
-    settings.keyboardDevice.emplace(); settings.keyboardDevice->path = "/test/shared-keyboard";
+    settings.flowDevice.emplace();
+    settings.flowDevice->path = "/test/shared-mouse";
+    settings.keyboardDevice.emplace();
+    settings.keyboardDevice->path = "/test/shared-keyboard";
     settings.keyboardDevice->lastKnownFlowChannel = 3;
     std::ostringstream log;
     cli::HIDHostSwitcher switcher(legacy, settings, log, 1, 60000);
@@ -77,8 +88,8 @@ void testPeerSwitches() {
     const cli::HidPeerTarget b{"B", 7, 0, 2, 0, 3};
     const auto first = callCount();
     auto before = first;
-    for (const cli::HidSwitchPolicy policy : {cli::HidSwitchPolicy{.enabled = false},
-                                              cli::HidSwitchPolicy{.dryRun = true}}) {
+    for (const cli::HidSwitchPolicy policy :
+         {cli::HidSwitchPolicy{.enabled = false}, cli::HidSwitchPolicy{.dryRun = true}}) {
         switcher.switchForPeer(a, 1, "A-suppressed-idle", true, policy);
         expectNoCalls(before);
     }
@@ -117,8 +128,8 @@ void testPeerSwitches() {
     mutableB.peerKeyboardChannel = 1;
     switcher.cancelPeerSwitches(a.peerId, a.connection);
     switcher.resetPeerDedupState(a.peerId, a.connection);
-    for (const cli::HidSwitchPolicy policy : {cli::HidSwitchPolicy{.enabled = false},
-                                              cli::HidSwitchPolicy{.dryRun = true}})
+    for (const cli::HidSwitchPolicy policy :
+         {cli::HidSwitchPolicy{.enabled = false}, cli::HidSwitchPolicy{.dryRun = true}})
         switcher.switchForPeer(a, 1, "A-suppressed", true, policy);
     switcher.switchForPeer(b, 2, "B-duplicate", true);
     unblock();
@@ -227,7 +238,8 @@ void testPeerSwitches() {
             "A's ACK reset B's duplicate suppression");
     std::set<std::thread::id> workers;
     // This switcher has one worker for both origins, even during replacements.
-    for (std::size_t i = first; i < calls.size(); ++i) workers.insert(calls[i].thread);
+    for (std::size_t i = first; i < calls.size(); ++i)
+        workers.insert(calls[i].thread);
     require(workers.size() == 1, "two-peer switching spawned more than one physical worker");
 }
 
@@ -235,7 +247,8 @@ void testOwnershipProbe(bool staleConfiguration, bool staleRevision, std::option
     namespace cli = logi::flow::cli;
     cli::PersistedPeerState legacy;
     cli::DaemonSettings settings;
-    settings.flowDevice.emplace(); settings.flowDevice->path = "/test/probe-mouse";
+    settings.flowDevice.emplace();
+    settings.flowDevice->path = "/test/probe-mouse";
     std::ostringstream log;
     cli::HIDHostSwitcher switcher(legacy, settings, log, 1, 0);
     ReleaseOnFailure releaseOnFailure;
@@ -280,16 +293,24 @@ void testOwnershipProbe(bool staleConfiguration, bool staleRevision, std::option
     }
     switcher.joinPendingThreads();
 }
-}
+}  // namespace
 
 namespace logi::flow::cli {
 // These stubs cannot enumerate, open, probe or switch any host device.
-std::vector<HidRawDeviceInfo> enumerateHidrawDevices() { return {}; }
-std::optional<HidRawDeviceInfo> resolveConfiguredFlowDevice(const DaemonSettings&) { return {}; }
-std::optional<HidRawDeviceInfo> resolveConfiguredKeyboardDevice(const DaemonSettings&) { return {}; }
-bool looksLikePointerDevice(const HidRawDeviceInfo&) { return true; }
+std::vector<HidRawDeviceInfo> enumerateHidrawDevices() {
+    return {};
+}
+std::optional<HidRawDeviceInfo> resolveConfiguredFlowDevice(const DaemonSettings&) {
+    return {};
+}
+std::optional<HidRawDeviceInfo> resolveConfiguredKeyboardDevice(const DaemonSettings&) {
+    return {};
+}
+bool looksLikePointerDevice(const HidRawDeviceInfo&) {
+    return true;
+}
 std::optional<int> inferFlowChannelFromHidDevice(const std::string&, int, std::ostream*, std::string*,
-                                              HidppDiscoveryCache*) {
+                                                 HidppDiscoveryCache*) {
     std::unique_lock lock(mutex);
     ++probes;
     probeEntered = true;
@@ -298,8 +319,8 @@ std::optional<int> inferFlowChannelFromHidDevice(const std::string&, int, std::o
     return probeHost;
 }
 HidSwitchResult switchDiscoveredHidToHostIndex(std::uint32_t target, std::optional<int>, int, bool,
-                                             std::ostream* diagnostics, const std::string& path,
-                                             HidppDiscoveryCache* cache) {
+                                               std::ostream* diagnostics, const std::string& path,
+                                               HidppDiscoveryCache* cache) {
     std::unique_lock lock(mutex);
     calls.push_back({path, target, std::this_thread::get_id(), cache});
     entered = true;
@@ -309,21 +330,25 @@ HidSwitchResult switchDiscoveredHidToHostIndex(std::uint32_t target, std::option
         *diagnostics << "stage=current-host observedCurrentHost=unknown\n";
     return {true, "stage=change-host result=no-reply-unconfirmed destinationConfirmed=0"};
 }
-}
+}  // namespace logi::flow::cli
 
 int main() {
     namespace cli = logi::flow::cli;
     try {
         cli::PersistedPeerState peer;
-        peer.valid = true; peer.localChannel = 0; peer.peerChannel = 1;
+        peer.valid = true;
+        peer.localChannel = 0;
+        peer.peerChannel = 1;
         cli::DaemonSettings settings;
-        settings.flowDevice.emplace(); settings.flowDevice->path = "/test/mouse";
-        settings.keyboardDevice.emplace(); settings.keyboardDevice->path = "/test/keyboard";
+        settings.flowDevice.emplace();
+        settings.flowDevice->path = "/test/mouse";
+        settings.keyboardDevice.emplace();
+        settings.keyboardDevice->path = "/test/keyboard";
         settings.keyboardDevice->lastKnownFlowChannel = 2;
         std::ostringstream log;
         cli::HIDHostSwitcher switcher(peer, settings, log, 1, 0);
         ReleaseOnFailure releaseOnFailure;
-        switcher.setPeerKeyboardChannel(0); // Explicit raw keyboard zero, mouse peer slot one.
+        switcher.setPeerKeyboardChannel(0);  // Explicit raw keyboard zero, mouse peer slot one.
         switcher.switchLocalHidToFlowChannel(1, "peer", true);
         awaitCalls(2);
         require(calls[0].path == "/test/keyboard" && calls[0].target == 0 && calls[1].target == 1,
@@ -335,8 +360,8 @@ int main() {
                     calls[0].cache == calls[2].cache && calls[1].cache == calls[3].cache,
                 "worker did not retain separate keyboard/mouse discovery caches across handoffs");
 
-        for (const cli::HidSwitchPolicy policy : {cli::HidSwitchPolicy{.enabled = false},
-                                                  cli::HidSwitchPolicy{.dryRun = true}}) {
+        for (const cli::HidSwitchPolicy policy :
+             {cli::HidSwitchPolicy{.enabled = false}, cli::HidSwitchPolicy{.dryRun = true}}) {
             switcher.switchLocalHidToFlowChannel(1, "suppressed", true, policy);
             std::unique_lock lock(mutex);
             require(!ready.wait_for(lock, 50ms, [] { return calls.size() != 4; }),
@@ -350,12 +375,14 @@ int main() {
             awaitCalls(4 + (i + 1) * 2);
         }
         std::set<std::thread::id> workers;
-        for (const auto& call : calls) workers.insert(call.thread);
+        for (const auto& call : calls)
+            workers.insert(call.thread);
         require(workers.size() == 1, "HID switches spawned new per-crossing workers");
         const auto before = calls.size();
         {
             std::lock_guard lock(mutex);
-            block = true; entered = false;
+            block = true;
+            entered = false;
         }
         switcher.switchLocalHidToFlowChannel(1, "old-departure", true);
         {
@@ -394,7 +421,7 @@ int main() {
         unavailable.joinPendingThreads();
         require(unavailableLog.str().find("device=keyboard path=/test/missing-keyboard stage=device-resolution "
                                           "result=device-unavailable") != std::string::npos,
-                 "missing configured keyboard was silently skipped");
+                "missing configured keyboard was silently skipped");
         testPeerSwitches();
         testOwnershipProbe(false, false, 0);
         testOwnershipProbe(false, false, 2);

@@ -1,6 +1,6 @@
 
 //
-// `Result<T, E = ErrorCode>` – a small, exception-free error type.
+// `Result<T, E = Error>` – a small, exception-free error type.
 //
 // Why not `std::expected`?  `<expected>` is C++23 and the project's MSRV
 // (gcc 11 / clang 14) is targeted at C++20.  This header implements the same
@@ -48,15 +48,15 @@ enum class ErrorCode : std::uint16_t {
 class Error {
 public:
     Error() = default;
-    Error(ErrorCode code, std::string message) : code_{code}, message_{std::move(message)} {}
+    Error(ErrorCode code, std::string message) : _code{code}, _message{std::move(message)} {}
 
-    [[nodiscard]] ErrorCode code() const noexcept { return code_; }
-    [[nodiscard]] const std::string& message() const noexcept { return message_; }
-    [[nodiscard]] const char* what() const noexcept { return message_.c_str(); }
+    [[nodiscard]] ErrorCode code() const noexcept { return _code; }
+    [[nodiscard]] const std::string& message() const noexcept { return _message; }
+    [[nodiscard]] const char* what() const noexcept { return _message.c_str(); }
 
 private:
-    ErrorCode code_{ErrorCode::Unknown};
-    std::string message_;
+    ErrorCode _code{ErrorCode::Unknown};
+    std::string _message;
 };
 
 template <typename T, typename E = Error>
@@ -66,37 +66,47 @@ public:
     using error_type = E;
 
     // Expected-style conversions let callers return either `T` or `E` directly.
-    Result(const T& value) : storage_{value} {}
-    Result(T&& value) : storage_{std::move(value)} {}
-    Result(E error) : storage_{std::move(error)} {}
+    Result(const T& value) : _storage{value} {}
+    Result(T&& value) : _storage{std::move(value)} {}
+    Result(E error) : _storage{std::move(error)} {}
 
     // Observers
-    [[nodiscard]] bool hasValue() const noexcept { return std::holds_alternative<T>(storage_); }
+    [[nodiscard]] bool hasValue() const noexcept { return std::holds_alternative<T>(_storage); }
     [[nodiscard]] explicit operator bool() const noexcept { return hasValue(); }
 
-    [[nodiscard]] T& value() & { return std::get<T>(storage_); }
-    [[nodiscard]] const T& value() const& { return std::get<T>(storage_); }
-    [[nodiscard]] T&& value() && { return std::move(std::get<T>(storage_)); }
+    [[nodiscard]] T& value() & { return std::get<T>(_storage); }
+    [[nodiscard]] const T& value() const& { return std::get<T>(_storage); }
+    [[nodiscard]] T&& value() && { return std::move(std::get<T>(_storage)); }
 
-    [[nodiscard]] E& error() & { return std::get<E>(storage_); }
-    [[nodiscard]] const E& error() const& { return std::get<E>(storage_); }
+    [[nodiscard]] E& error() & { return std::get<E>(_storage); }
+    [[nodiscard]] const E& error() const& { return std::get<E>(_storage); }
+    [[nodiscard]] E&& error() && { return std::move(std::get<E>(_storage)); }
 
     /// Return the contained value or a default if the result is an error.
-    [[nodiscard]] T valueOr(T fallback) const { return hasValue() ? std::get<T>(storage_) : std::move(fallback); }
+    [[nodiscard]] T valueOr(T fallback) const& { return hasValue() ? std::get<T>(_storage) : std::move(fallback); }
+    [[nodiscard]] T valueOr(T fallback) && {
+        return hasValue() ? std::move(std::get<T>(_storage)) : std::move(fallback);
+    }
 
-    /// Run `f` on the value if present, regardless of the error state.  Useful
-    /// for `logi::log::info("got ", r.transform([](auto& b){ return b.size(); }), " bytes")`
-    /// style formatting chains.
+    /// Map the contained value via `f`, propagating the error unchanged.
     template <typename F>
     [[nodiscard]] auto transform(F&& f) const& {
         using U = std::invoke_result_t<F, const T&>;
         if (hasValue())
-            return Result<U, E>(std::forward<F>(f)(std::get<T>(storage_)));
-        return Result<U, E>(std::get<E>(storage_));
+            return Result<U, E>(std::forward<F>(f)(std::get<T>(_storage)));
+        return Result<U, E>(std::get<E>(_storage));
+    }
+
+    template <typename F>
+    [[nodiscard]] auto transform(F&& f) && {
+        using U = std::invoke_result_t<F, T&&>;
+        if (hasValue())
+            return Result<U, E>(std::forward<F>(f)(std::move(std::get<T>(_storage))));
+        return Result<U, E>(std::move(std::get<E>(_storage)));
     }
 
 private:
-    std::variant<T, E> storage_{};
+    std::variant<T, E> _storage{};
 };
 
 }  // namespace logi::core

@@ -11,25 +11,25 @@
 #include "logi/flow/cli/CliUsage.hpp"
 #include "logi/flow/cli/ClipboardSyncState.hpp"
 #include "logi/flow/cli/ControlDispatcher.hpp"
+#include "logi/flow/cli/DeviceSettingsState.hpp"
 #include "logi/flow/cli/DiscoveryPolicy.hpp"
 #include "logi/flow/cli/DiscoveryProcessor.hpp"
-#include "logi/flow/cli/DeviceSettingsState.hpp"
 #include "logi/flow/cli/HIDHostSwitcher.hpp"
 #include "logi/flow/cli/HidSwitch.hpp"
-#include "logi/flow/cli/InboundSessionRunner.hpp"
 #include "logi/flow/cli/InboundPeerPolicy.hpp"
+#include "logi/flow/cli/InboundSessionRunner.hpp"
 #include "logi/flow/cli/OutboundHandshakeRunner.hpp"
 #include "logi/flow/cli/OutboundQueue.hpp"
 #include "logi/flow/cli/OutboundSessionState.hpp"
 #include "logi/flow/cli/PairingCompletionPolicy.hpp"
-#include "logi/flow/cli/PeerFlowState.hpp"
 #include "logi/flow/cli/PeerDaemon.hpp"
+#include "logi/flow/cli/PeerFlowState.hpp"
 #include "logi/flow/cli/PeerMatcher.hpp"
 #include "logi/flow/cli/PeerState.hpp"
 #include "logi/flow/cli/PreSessionControlHandler.hpp"
 #include "logi/flow/cli/PresenceBroadcaster.hpp"
-#include "logi/flow/cli/ScanRunner.hpp"
 #include "logi/flow/cli/RuntimeDeviceSettings.hpp"
+#include "logi/flow/cli/ScanRunner.hpp"
 #include "logi/flow/cli/SessionRuntimeConfig.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
 #include "logi/flow/cli/UdpSender.hpp"
@@ -76,7 +76,11 @@ bool daemonAlreadyRunning(const std::string& bindAddress, int controlPort) {
         return false;
 
     std::array<char, 256> buf{};
-    return recv(fd.get(), buf.data(), buf.size(), 0) > 0;
+    ssize_t n = 0;
+    do {
+        n = recv(fd.get(), buf.data(), buf.size(), 0);
+    } while (n < 0 && errno == EINTR);
+    return n > 0;
 }
 
 int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
@@ -110,47 +114,28 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
     }
 
     const SessionRuntimeConfig sessionConfig = makeSessionRuntimeConfig(cfg);
-    const std::string& bindAddress = cfg.bindAddress;
-    const std::string& peerAddress = cfg.peerAddress;
-    const std::string& broadcastAddress = cfg.broadcastAddress;
-    const int timeoutMs = cfg.timeoutMs;
-    const bool runForever = sessionConfig.runForever;
-    const std::string& stateFile = sessionConfig.stateFile;
-    const std::string& removeGuardFile = sessionConfig.removeGuardFile;
-    const std::string& lastPeerFile = sessionConfig.lastPeerFile;
     PersistedPeerState& peerState = cfg.peerState;
-    const bool manualAdvertise = sessionConfig.manualAdvertise;
-    const bool noReconnect = sessionConfig.noReconnect;
     PeerConnectionState connection{
         .reconnectEnabled = cfg.reconnectEnabled,
         .savedPeerPresenceEnabled = cfg.savedPeerPresenceEnabled,
         .savedPeerReconnectEnabled = cfg.savedPeerReconnectEnabled,
     };
-    // Local names keep the observed branch order readable; services borrow the
-    // single coordination owner, never independent copies of these flags.
-    auto& reconnectEnabled = connection.reconnectEnabled;
     bool flowServiceEnabled = true;
-    const std::string& localHostName = sessionConfig.localHostName;
-    const int& localChannel = sessionConfig.localChannel;
-    const int controlPort = cfg.controlPort;
-    const std::string& controlBindAddress = cfg.controlBindAddress;
-    const Bytes& bootstrapKey = sessionConfig.bootstrapKey;
-    const Bytes& bootstrapKeyId = sessionConfig.bootstrapKeyId;
 
     constexpr std::int64_t kHidSwitchDedupeMs = 10000;
     constexpr std::int64_t kUdpDrainPollMs = 50;
     constexpr std::int64_t kHidAsyncChangeHostTimeoutMs = 150;
-    constexpr std::int64_t kMainLoopIdleSleepMs = 500;
 
     auto saveKnownPeerState = [&](const PersistedPeerState& state) {
-        if (!savePeerState(stateFile, state)) {
-            err << "failed to save peer state " << stateFile << "\n";
+        if (!savePeerState(sessionConfig.stateFile, state)) {
+            err << "failed to save peer state " << sessionConfig.stateFile << "\n";
             return false;
         }
         // The primary snapshot is authoritative. A diagnostic mirror failure
         // cannot undo that commit, but must not be silently ignored.
-        if (!savePeerState(lastPeerFile, state))
-            err << "warning: primary peer state saved but diagnostic peer snapshot failed " << lastPeerFile << "\n";
+        if (!savePeerState(sessionConfig.lastPeerFile, state))
+            err << "warning: primary peer state saved but diagnostic peer snapshot failed "
+                << sessionConfig.lastPeerFile << "\n";
         return true;
     };
     // Only the selected configured physical mouse may supply durable history.
@@ -164,63 +149,64 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         if (selectedKey && selectedKey == DeviceSettingsState::physicalKey(*cfg.daemonSettings.flowDevice))
             settingsDevice = std::move(selected);
     }
-    DeviceSettingsState deviceSettings(stateFile, settingsDevice, lib::legacyIdentitySnapshot(), err);
+    DeviceSettingsState deviceSettings(sessionConfig.stateFile, settingsDevice, lib::legacyIdentitySnapshot(), err);
     deviceSettings.load();
-    RuntimeDeviceSettings devices(std::move(cfg.daemonSettings), {
-        .load = [] { return loadDaemonSettings(defaultDaemonSettingsFilePath()); },
-        .save = [](const DaemonSettings& settings) {
-            return saveDaemonSettings(defaultDaemonSettingsFilePath(), settings);
-        },
-        .probeKeyboardChannel = [](const DaemonSettings& settings) -> std::optional<int> {
-            const auto keyboard = resolveConfiguredKeyboardDevice(settings);
-            return keyboard ? inferFlowChannelFromHidDevice(keyboard->path, 250, nullptr) : std::nullopt;
-        },
-    }, out, err);
+    RuntimeDeviceSettings devices(std::move(cfg.daemonSettings),
+                                  {
+                                      .load = [] { return loadDaemonSettings(defaultDaemonSettingsFilePath()); },
+                                      .save =
+                                          [](const DaemonSettings& settings) {
+                                              return saveDaemonSettings(defaultDaemonSettingsFilePath(), settings);
+                                          },
+                                      .probeKeyboardChannel = [](const DaemonSettings& settings) -> std::optional<int> {
+                                          const auto keyboard = resolveConfiguredKeyboardDevice(settings);
+                                          return keyboard ? inferFlowChannelFromHidDevice(keyboard->path, 250, nullptr)
+                                                          : std::nullopt;
+                                      },
+                                  },
+                                  out, err);
     devices.initialize();
 
     PeerFlowState peerFlow;
     ClipboardSyncState clipboardState;
     std::string error;
-    UniqueFd serverFd(createTcpServer(bindAddress, kFlowTunnelPort, err, "Flow TCP"));
+    UniqueFd serverFd(createTcpServer(cfg.bindAddress, kFlowTunnelPort, err, "Flow TCP"));
     if (!serverFd)
         return 1;
-    bool controlEnabled = controlPort > 0;
+    bool controlEnabled = cfg.controlPort > 0;
     UniqueFd controlFd;
     if (controlEnabled) {
-        if (daemonAlreadyRunning(controlBindAddress, controlPort)) {
+        if (daemonAlreadyRunning(cfg.controlBindAddress, cfg.controlPort)) {
             out << "daemon already running on "
-                << ((controlBindAddress.empty() || isAnyAddress(controlBindAddress)) ? "127.0.0.1" : controlBindAddress)
-                << ":" << controlPort << "\n";
+                << ((cfg.controlBindAddress.empty() || isAnyAddress(cfg.controlBindAddress)) ? "127.0.0.1"
+                                                                                             : cfg.controlBindAddress)
+                << ":" << cfg.controlPort << "\n";
             return 0;
         }
-        controlFd.reset(createTcpServer(controlBindAddress, controlPort, err, "control"));
+        controlFd.reset(createTcpServer(cfg.controlBindAddress, cfg.controlPort, err, "control"));
         if (!controlFd)
             return 1;
     }
-    UniqueFd udpFd(createUdpBind(bindAddress, kDiscoveryPort, err, "discovery", true));
-    UniqueFd udpPeerFd(createUdpBind(bindAddress, kPeerDiscoveryPort, err, "peer discovery", true));
+    UniqueFd udpFd(createUdpBind(cfg.bindAddress, kDiscoveryPort, err, "discovery", true));
+    UniqueFd udpPeerFd(createUdpBind(cfg.bindAddress, kPeerDiscoveryPort, err, "peer discovery", true));
     const auto localIps = localIpv4Addresses(false);
     out << formatServeConfigBanner(cfg);
     out.flush();
     const auto daemonStart = Clock::now();
-    AdvertisingState adState = AdvertisingState::makeInitial(manualAdvertise, removeGuardFile);
-    const std::int64_t advertiseForever = AdvertisingState::kForever;
-    auto& pendingOutboundPeer = connection.pendingOutboundPeer;
-    auto& queuedSavedPeerOutbound = connection.queuedSavedPeerOutbound;
-    auto& lastSavedPeerOutboundMs = connection.lastSavedPeerOutboundMs;
-    UdpSender udp{.localChannel = localChannel,
-                  .bootstrapKeyId = bootstrapKeyId,
-                  .bootstrapKey = bootstrapKey,
+    AdvertisingState adState =
+        AdvertisingState::makeInitial(sessionConfig.manualAdvertise, sessionConfig.removeGuardFile);
+    UdpSender udp{.localChannel = sessionConfig.localChannel,
+                  .bootstrapKeyId = sessionConfig.bootstrapKeyId,
+                  .bootstrapKey = sessionConfig.bootstrapKey,
                   .error = error,
-                  .localHostName = localHostName,
-                  .broadcastAddress = broadcastAddress};
-    PeerMatcher matcher{.peerState = peerState,
-                        .connection = connection};
+                  .localHostName = sessionConfig.localHostName,
+                  .broadcastAddress = cfg.broadcastAddress};
+    PeerMatcher matcher{.peerState = peerState, .connection = connection};
     DiscoveryPolicy discoveryPolicy{
         .matcher = matcher,
         .adState = adState,
         .peerState = peerState,
-        .peerAddress = peerAddress,
+        .peerAddress = cfg.peerAddress,
         .connection = connection,
         .daemonStart = daemonStart,
         .out = out,
@@ -236,25 +222,24 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .removeState = [](const std::string& path, const PersistedPeerState& peer) {
             return removePeerState(path, peer);
         }};
-    InboundPeerPolicy inboundPeers{
-        .config = sessionConfig,
-        .peerAddress = peerAddress,
-        .connection = connection,
-        .peer = peerState,
-        .advertising = adState,
-        .daemonStart = daemonStart,
-        .out = out,
-        .loadSavedPeers = loadPeerStates};
+    InboundPeerPolicy inboundPeers{.config = sessionConfig,
+                                   .peerAddress = cfg.peerAddress,
+                                   .connection = connection,
+                                   .peer = peerState,
+                                   .advertising = adState,
+                                   .daemonStart = daemonStart,
+                                   .out = out,
+                                   .loadSavedPeers = loadPeerStates};
     OutboundQueue outQueue{.adState = adState,
                            .matcher = matcher,
                            .peerState = peerState,
                            .outboundSessionActive = outboundSession.active,
-                           .peerAddress = peerAddress,
-                           .removeGuardFile = removeGuardFile,
+                           .peerAddress = cfg.peerAddress,
+                           .removeGuardFile = sessionConfig.removeGuardFile,
                            .connection = connection,
                            .out = out,
                            .daemonStart = daemonStart};
-    PresenceBroadcaster presence{adState, daemonStart, udp, peerAddress, connection, broadcastAddress};
+    PresenceBroadcaster presence{adState, daemonStart, udp, cfg.peerAddress, connection, cfg.broadcastAddress};
 
     HIDHostSwitcher hidSwitcher{peerState, devices.settings(), out, static_cast<int>(kHidAsyncChangeHostTimeoutMs),
                                 static_cast<int>(kHidSwitchDedupeMs)};
@@ -263,20 +248,20 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         hidSwitcher.refreshDeviceSettings();
         return result;
     };
-    ScanRunner scanRunner{.bootstrapKeyId = bootstrapKeyId,
-                          .bootstrapKey = bootstrapKey,
+    ScanRunner scanRunner{.bootstrapKeyId = sessionConfig.bootstrapKeyId,
+                          .bootstrapKey = sessionConfig.bootstrapKey,
                           .error = error,
                           .localIps = localIps,
                           .adState = adState,
                           .daemonStart = daemonStart,
-                          .localChannel = localChannel,
-                          .broadcastAddress = broadcastAddress,
-                          .peerAddress = peerAddress};
+                          .localChannel = sessionConfig.localChannel,
+                          .broadcastAddress = cfg.broadcastAddress,
+                          .peerAddress = cfg.peerAddress};
     DiscoveryProcessor discovery{
         .udpFd = udpFd.get(),
         .udpPeerFd = udpPeerFd.get(),
-        .bootstrapKeyId = bootstrapKeyId,
-        .bootstrapKey = bootstrapKey,
+        .bootstrapKeyId = sessionConfig.bootstrapKeyId,
+        .bootstrapKey = sessionConfig.bootstrapKey,
         .localIps = localIps,
         .adState = adState,
         .matcher = matcher,
@@ -285,7 +270,7 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .outQueue = outQueue,
         .daemonStart = daemonStart,
         .connection = connection,
-        .peerAddress = peerAddress,
+        .peerAddress = cfg.peerAddress,
         .out = out,
         .saveKnownPeerState = [&](const logi::flow::cli::PersistedPeerState& s) { return saveKnownPeerState(s); },
         .refreshPeerAddressFromDiscovery =
@@ -297,10 +282,11 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
                 return discoveryPolicy.shouldAnswerInitiateDiscovery(a, c, h);
             },
         .shouldAnswerBeacon = [&](const std::string& a, const std::optional<std::uint32_t>& c,
-                                   const std::string& h) { return discoveryPolicy.shouldAnswerBeacon(a, c, h); },
-        .observed = [&](const UdpDatagram& datagram, std::uint16_t port, const lib::DiscoveryObservation& observation) {
-            scanRunner.observe(datagram, port, observation);
-        }};
+                                  const std::string& h) { return discoveryPolicy.shouldAnswerBeacon(a, c, h); },
+        .observed =
+            [&](const UdpDatagram& datagram, std::uint16_t port, const lib::DiscoveryObservation& observation) {
+                scanRunner.observe(datagram, port, observation);
+            }};
 
     ControlDispatcher dispatcher{
         .peerState = peerState,
@@ -309,38 +295,37 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
         .clipboardState = clipboardState,
         .udp = udp,
         .daemonStart = daemonStart,
-        .localChannel = localChannel,
-        .removeGuardFile = removeGuardFile,
-        .stateFile = stateFile,
-        .lastPeerFile = lastPeerFile,
-        .peerAddress = peerAddress,
-        .broadcastAddress = broadcastAddress,
+        .localChannel = sessionConfig.localChannel,
+        .removeGuardFile = sessionConfig.removeGuardFile,
+        .stateFile = sessionConfig.stateFile,
+        .lastPeerFile = sessionConfig.lastPeerFile,
+        .peerAddress = cfg.peerAddress,
+        .broadcastAddress = cfg.broadcastAddress,
         .flowServiceEnabled = flowServiceEnabled,
         .connection = connection,
-        .manualAdvertise = manualAdvertise,
-        .noReconnect = noReconnect,
+        .manualAdvertise = sessionConfig.manualAdvertise,
+        .noReconnect = sessionConfig.noReconnect,
         .out = out,
         .scanFromDaemon = [&](int scanMs, bool active, bool debug) { return scanRunner.begin(scanMs, active, debug); },
         .reloadDeviceSettings = reloadRuntimeDeviceSettings,
         .handleDeviceSettings =
-             [&](const Args& tokens) {
-                 return handleDeviceSettingsCommand(tokens, reloadRuntimeDeviceSettings, out, err);
-             },
-        .setFlowServiceEnabled = [&](bool enabled) {
-            hidSwitcher.setEnabled(enabled && peerState.enabled);
-        },
-        .unpairCleanup = [&] {
-            static_cast<void>(deviceSettings.clearPeerTopology(localHostName, static_cast<std::uint32_t>(localChannel)));
-        }};
+            [&](const Args& tokens) {
+                return handleDeviceSettingsCommand(tokens, reloadRuntimeDeviceSettings, out, err);
+            },
+        .setFlowServiceEnabled = [&](bool enabled) { hidSwitcher.setEnabled(enabled && peerState.enabled); },
+        .unpairCleanup =
+            [&] {
+                static_cast<void>(deviceSettings.clearPeerTopology(
+                    sessionConfig.localHostName, static_cast<std::uint32_t>(sessionConfig.localChannel)));
+            }};
 
     // Local clients belong to the daemon, not an individual Flow connection.
     // Partial commands and deferred scans survive inbound/outbound transitions.
     ControlInput controlInput;
-    PreSessionControlHandler preSessionControl{
-        .controlFd = controlFd.get(),
-        .controlEnabled = controlEnabled,
-        .dispatcher = dispatcher,
-        .controlInput = controlInput};
+    PreSessionControlHandler preSessionControl{.controlFd = controlFd.get(),
+                                               .controlEnabled = controlEnabled,
+                                               .dispatcher = dispatcher,
+                                               .controlInput = controlInput};
 
     SessionRuntimeContext sessionRuntime{
         .config = sessionConfig,
@@ -371,76 +356,59 @@ int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
     // Manual advertising gates fresh pairing, not reconnecting a saved peer.
     // Do not depend on Windows initiating TCP in response to passive beacons.
     // Use the existing saved-peer handshake and keep removal/no-reconnect policy.
-    if (reconnectEnabled && !peerState.peerAddress.empty() &&
-        !adState.removePendingGuardActive(daemonStart, removeGuardFile)) {
+    if (connection.reconnectEnabled && !peerState.peerAddress.empty() &&
+        !adState.removePendingGuardActive(daemonStart, sessionConfig.removeGuardFile)) {
         udp.sendBroadcastPresenceTo(peerState.peerAddress);
-        outQueue.queueSavedPeerOutbound(peerState.peerAddress, peerState.peerChannel, peerState.peerHostName, "startup");
+        outQueue.queueSavedPeerOutbound(peerState.peerAddress, peerState.peerChannel, peerState.peerHostName,
+                                        "startup");
     }
 
-    while (true) {
-        auto loopStart = Clock::now();
-        int acceptedSock = -1;
-        std::string peerIp;
-        std::uint16_t peerPort = 0;
-        while ((runForever || elapsedMs(loopStart) < timeoutMs) && acceptedSock < 0) {
-            if (!pendingOutboundPeer.empty()) {
-                std::string target = pendingOutboundPeer;
-                pendingOutboundPeer.clear();
-                bool wasPairingAttempt = adState.pairingAdvertiseActive(daemonStart);
-                if (wasPairingAttempt)
-                    adState.pairOutboundAttempted = true;
-                lastSavedPeerOutboundMs = elapsedMs(daemonStart);
-                outboundHandshake.run(target);
-                queuedSavedPeerOutbound = false;
-                if (wasPairingAttempt)
-                    pairingCompletion.finishOutboundAttempt(outboundSession);
-                continue;
-            }
-            if (adState.advertisingActive(daemonStart))
-                presence.broadcast();
-            if ((udpFd && fdReadable(udpFd.get(), static_cast<int>(kUdpDrainPollMs))) ||
-                (udpPeerFd && fdReadable(udpPeerFd.get(), static_cast<int>(kUdpDrainPollMs))))
-                discovery.drain();
-            preSessionControl.process();
-            if (fdReadable(serverFd.get(), 900))
-                acceptedSock = acceptPending(serverFd.get(), &peerIp, &peerPort);
-            if (acceptedSock >= 0 && inboundPeers.evaluate(peerIp) != InboundAdmission::Accepted) {
-                UniqueFd rejectedSock(acceptedSock);
-                acceptedSock = -1;
-            }
+    auto loopStart = Clock::now();
+    int acceptedSock = -1;
+    std::string peerIp;
+    std::uint16_t peerPort = 0;
+    while (elapsedMs(loopStart) < cfg.timeoutMs && acceptedSock < 0) {
+        if (!connection.pendingOutboundPeer.empty()) {
+            std::string target = std::exchange(connection.pendingOutboundPeer, {});
+            bool wasPairingAttempt = adState.pairingAdvertiseActive(daemonStart);
+            if (wasPairingAttempt)
+                adState.pairOutboundAttempted = true;
+            connection.lastSavedPeerOutboundMs = elapsedMs(daemonStart);
+            outboundHandshake.run(target);
+            connection.queuedSavedPeerOutbound = false;
+            if (wasPairingAttempt)
+                pairingCompletion.finishOutboundAttempt(outboundSession);
+            continue;
         }
-        if (acceptedSock < 0) {
-            err << "no TCP peer connected\n";
-            return 1;
+        if (adState.advertisingActive(daemonStart))
+            presence.broadcast();
+        if ((udpFd && fdReadable(udpFd.get(), static_cast<int>(kUdpDrainPollMs))) ||
+            (udpPeerFd && fdReadable(udpPeerFd.get(), static_cast<int>(kUdpDrainPollMs))))
+            discovery.drain();
+        preSessionControl.process();
+        if (fdReadable(serverFd.get(), 900))
+            acceptedSock = acceptPending(serverFd.get(), &peerIp, &peerPort);
+        if (acceptedSock >= 0 && inboundPeers.evaluate(peerIp) != InboundAdmission::Accepted) {
+            UniqueFd rejectedSock(acceptedSock);
+            acceptedSock = -1;
         }
-        UniqueFd sessionSock(acceptedSock);
-        int sock = sessionSock.get();
-        // recv must not block control-port servicing.
-        fcntl(sock, F_SETFL, fcntl(sock, F_GETFL, 0) | O_NONBLOCK);
-        out << "accepted " << peerIp << ":" << peerPort << "\n";
-        const auto session = runInboundSession(sessionRuntime, sock, peerIp, loopStart, timeoutMs);
-        const std::error_code sessionError(errno, std::generic_category());
-        const int sessionFrames = session.frames;
-        const bool unpairRequested = session.unpairRequested;
-        out << "serve-peer finished sessionFrames=" << sessionFrames << " socketState=" << (session.connected ? 1 : 0)
-            << " error=" << sessionError.message() << "\n";
-        int result = sessionFrames > 0 ? 0 : 3;
-        adState.pingedBeaconSources.clear();
-        out << "cleared adState.pingedBeaconSources for reconnect\n";
-        if (!runForever) {
-            return result;
-        }
-        if (!unpairRequested && sessionFrames > 0 && peerState.valid)
-            outboundHandshake.run(peerIp);
-        else
-            out << "skipped post-session outbound handshake after unpair/removal\n";
-        if (runForever && !manualAdvertise && !unpairRequested && !adState.advertisingActive(daemonStart)) {
-            adState.untilMs = advertiseForever;
-            adState.pairAdvertise = false;
-        }
-        out << "waiting for reconnect\n";
-        sleepMs(static_cast<int>(kMainLoopIdleSleepMs));
     }
+    if (acceptedSock < 0) {
+        err << "no TCP peer connected\n";
+        return 1;
+    }
+    UniqueFd sessionSock(acceptedSock);
+    int sock = sessionSock.get();
+    // recv must not block control-port servicing.
+    setNonblock(sock);
+    out << "accepted " << peerIp << ":" << peerPort << "\n";
+    const auto session = runInboundSession(sessionRuntime, sock, peerIp, loopStart, cfg.timeoutMs);
+    const int sessionFrames = session.frames;
+    out << "serve-peer finished sessionFrames=" << sessionFrames << " socketState=" << (session.connected ? 1 : 0)
+        << "\n";
+    adState.pingedBeaconSources.clear();
+    out << "cleared adState.pingedBeaconSources for reconnect\n";
+    return sessionFrames > 0 ? 0 : 3;
 }
 }  // namespace
 
@@ -489,7 +457,8 @@ int runCli(int argc, char** argv) {
         Bytes status;
         const bool daemonAlreadyRunning = queryControlStatus("127.0.0.1", 59900, &status);
         if (daemonAlreadyRunning) {
-            std::cout << "A daemon is already reachable on 127.0.0.1:59900. Restart it to apply any changed settings.\n";
+            std::cout
+                << "A daemon is already reachable on 127.0.0.1:59900. Restart it to apply any changed settings.\n";
             return 0;
         }
         if (!startDaemon) {

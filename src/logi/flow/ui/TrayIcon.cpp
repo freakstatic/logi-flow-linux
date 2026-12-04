@@ -7,63 +7,65 @@
 
 namespace logi::flow::ui {
 
-TrayIcon::TrayIcon(MainWindow* window, QObject* parent) : QObject(parent), m_window(window) {
-    m_menu = new QMenu(qobject_cast<QWidget*>(window));
+TrayIcon::TrayIcon(MainWindow* window, QObject* parent)
+    : QObject(parent), _window(window), _menu(std::make_unique<QMenu>()) {
+    _show_action = _menu->addAction(tr("Show Logi Flow"));
+    _menu->addSeparator();
+    _advertise_action = _menu->addAction(tr("Advertise (30s)"));
+    _menu->addSeparator();
+    _unpair_action = _menu->addAction(tr("Unpair"));
+    _menu->addSeparator();
+    _quit_action = _menu->addAction(tr("Quit"));
 
-    m_showAction = m_menu->addAction(tr("Show Logi Flow"));
-    m_menu->addSeparator();
-    m_advertiseAction = m_menu->addAction(tr("Advertise (30s)"));
-    m_menu->addSeparator();
-    m_unpairAction = m_menu->addAction(tr("Unpair"));
-    m_menu->addSeparator();
-    m_quitAction = m_menu->addAction(tr("Quit"));
+    _tray = new QSystemTrayIcon(this);
+    _tray->setContextMenu(_menu.get());
+    _tray->setIcon(QIcon::fromTheme("input-mouse"));
+    _tray->setToolTip(tr("Logi Flow for Linux — disconnected"));
 
-    m_tray = new QSystemTrayIcon(this);
-    m_tray->setContextMenu(m_menu);
-    m_tray->setIcon(QIcon::fromTheme("input-mouse"));
-    m_tray->setToolTip(tr("Logi Flow for Linux — disconnected"));
-
-    connect(m_tray, &QSystemTrayIcon::activated, this, &TrayIcon::onActivated);
-    connect(m_showAction, &QAction::triggered, this, [this]() {
-        if (m_window) {
-            m_window->show();
-            m_window->raise();
-            m_window->activateWindow();
+    connect(_tray, &QSystemTrayIcon::activated, this, &TrayIcon::onActivated);
+    connect(_show_action, &QAction::triggered, this, [this]() {
+        if (_window) {
+            _window->show();
+            _window->raise();
+            _window->activateWindow();
         }
     });
-    connect(m_advertiseAction, &QAction::triggered, this, [this]() {
-        if (m_window) {
-            m_window->onAdvertise();
+    connect(_advertise_action, &QAction::triggered, this, [this]() {
+        if (_window) {
+            _window->onAdvertise();
         }
     });
-    connect(m_unpairAction, &QAction::triggered, this, [this]() {
-        if (m_window) {
-            m_window->onUnpair();
+    connect(_unpair_action, &QAction::triggered, this, [this]() {
+        if (_window) {
+            _window->onUnpair();
         }
     });
-    connect(m_quitAction, &QAction::triggered, qApp, &QApplication::quit);
+    connect(_quit_action, &QAction::triggered, qApp, &QApplication::quit);
 
     // Listen for status updates
-    if (m_window) {
-        connect(m_window, &MainWindow::statusUpdated, this,
-                 [this](const DaemonStatus& status, const PeerTopology& topology) {
-                    m_unpairAction->setVisible(!status.multiPeer());
-                    m_unpairAction->setEnabled(status.daemonAvailable && status.paired && status.peers.size() <= 1);
-                    m_advertiseAction->setText(status.multiPeer() ? tr("Add computer…") : tr("Advertise (30s)"));
-                    m_advertiseAction->setEnabled(status.daemonAvailable && !status.advertising &&
+    if (_window) {
+        connect(_window, &MainWindow::statusUpdated, this,
+                [this](const DaemonStatus& status, const PeerTopology& topology) {
+                    _unpair_action->setVisible(!status.multiPeer());
+                    _unpair_action->setEnabled(status.daemonAvailable && status.paired && status.peers.size() <= 1);
+                    _advertise_action->setText(status.multiPeer() ? tr("Add computer…") : tr("Advertise (30s)"));
+                    _advertise_action->setEnabled(status.daemonAvailable && !status.advertising &&
                                                   (!status.multiPeer() || status.peers.size() < 2));
                     if (status.multiPeer()) {
                         QStringList peers;
                         bool ready = false;
                         for (const auto& peer : status.peers) {
                             ready |= peer.connected && peer.paired && peer.ready;
-                            peers.append(tr("%1: %2").arg(peer.hostName.isEmpty() ? peer.address : peer.hostName,
-                                !status.daemonAvailable ? tr("unknown") : !peer.enabled ? tr("disabled")
-                                : peer.connected ? peer.ready && peer.paired ? tr("ready") : tr("connecting")
-                                : peer.paired ? tr("offline (pairing saved)") : tr("not paired")));
+                            peers.append(tr("%1: %2").arg(
+                                peer.hostName.isEmpty() ? peer.address : peer.hostName,
+                                !status.daemonAvailable ? tr("unknown")
+                                : !peer.enabled         ? tr("disabled")
+                                : peer.connected        ? peer.ready && peer.paired ? tr("ready") : tr("connecting")
+                                       : peer.paired ? tr("offline (pairing saved)")
+                                                        : tr("not paired")));
                         }
                         setFlowConnected(status.daemonAvailable && ready);
-                        m_tray->setToolTip(tr("Logi Flow") + '\n' + peers.join('\n'));
+                        _tray->setToolTip(tr("Logi Flow") + '\n' + peers.join('\n'));
                         return;
                     }
                     const auto& peer = topology.primary ? *topology.primary : status.peer;
@@ -77,40 +79,42 @@ TrayIcon::TrayIcon(MainWindow* window, QObject* parent) : QObject(parent), m_win
                         peerDisplay = tr("saved peer");
                     setFlowConnected(status.daemonAvailable && status.connected && status.ready);
                     if (!status.daemonAvailable) {
-                        m_tray->setToolTip(tr("Logi Flow — local service unavailable; peer status unknown"));
+                        _tray->setToolTip(tr("Logi Flow — local service unavailable; peer status unknown"));
                     } else if (status.connected && status.ready) {
-                        m_tray->setToolTip(tr("Logi Flow — connected to %1").arg(peerDisplay));
+                        _tray->setToolTip(tr("Logi Flow — connected to %1").arg(peerDisplay));
                     } else if (status.connected) {
-                        m_tray->setToolTip(tr("Logi Flow — connecting to %1").arg(peerDisplay));
+                        _tray->setToolTip(tr("Logi Flow — connecting to %1").arg(peerDisplay));
                     } else if (status.paired) {
-                        m_tray->setToolTip(tr("Logi Flow — %1 offline (pairing saved)").arg(peerDisplay));
+                        _tray->setToolTip(tr("Logi Flow — %1 offline (pairing saved)").arg(peerDisplay));
                     } else {
-                        m_tray->setToolTip(tr("Logi Flow — disconnected"));
+                        _tray->setToolTip(tr("Logi Flow — disconnected"));
                     }
                 });
     }
 }
 
 void TrayIcon::show() {
-    m_tray->show();
+    _tray->show();
 }
 
+TrayIcon::~TrayIcon() = default;
+
 void TrayIcon::setFlowConnected(bool connected) {
-    if (connected == m_flowConnected) {
+    if (connected == _flow_connected) {
         return;
     }
-    m_flowConnected = connected;
+    _flow_connected = connected;
 
     if (connected) {
-        m_tray->setIcon(QIcon::fromTheme("network-transmit-receive", QIcon::fromTheme("input-mouse")));
+        _tray->setIcon(QIcon::fromTheme("network-transmit-receive", QIcon::fromTheme("input-mouse")));
     } else {
-        m_tray->setIcon(QIcon::fromTheme("input-mouse"));
+        _tray->setIcon(QIcon::fromTheme("input-mouse"));
     }
 }
 
 void TrayIcon::onActivated(QSystemTrayIcon::ActivationReason reason) {
-    if (reason == QSystemTrayIcon::Trigger && m_window) {
-        m_showAction->trigger();
+    if (reason == QSystemTrayIcon::Trigger && _window) {
+        _show_action->trigger();
     }
 }
 

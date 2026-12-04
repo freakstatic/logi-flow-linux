@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <iomanip>
 #include <optional>
+#include <ranges>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -49,8 +50,8 @@ inline Bytes left(const Bytes& b, std::size_t n) {
 
 inline std::string trim(std::string s) {
     auto notSpace = [](unsigned char c) { return !std::isspace(c); };
-    s.erase(s.begin(), std::find_if(s.begin(), s.end(), notSpace));
-    s.erase(std::find_if(s.rbegin(), s.rend(), notSpace).base(), s.end());
+    s.erase(s.begin(), std::ranges::find_if(s, notSpace));
+    s.erase(std::ranges::find_if(s | std::views::reverse, notSpace).base(), s.end());
     return s;
 }
 
@@ -184,14 +185,7 @@ inline bool parseDirectionValue(const std::string& value, std::uint32_t* directi
 }
 
 [[nodiscard]] inline std::string tokenValue(const Args& tokens, const std::string& name) {
-    const std::string prefix = name + "=";
-    for (std::size_t i = 0; i < tokens.size(); ++i) {
-        if (tokens[i] == name && i + 1 < tokens.size())
-            return tokens[i + 1];
-        if (startsWith(tokens[i], prefix))
-            return tokens[i].substr(prefix.size());
-    }
-    return {};
+    return argValue(tokens, name);
 }
 
 [[nodiscard]] inline bool isHexString(const std::string& value) {

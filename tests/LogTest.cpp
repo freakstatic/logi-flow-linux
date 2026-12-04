@@ -41,8 +41,8 @@ void testTypedRecords() {
     logi::log::error("decimal=", 255);
     logi::log::log(logi::log::Level::Info, std::string_view{"a\0b", 3});
     const auto expected = std::string("[TRACE] trace\n[DEBUG] debug\n") +
-        "[INFO] value=42 percent=100% string=slice\n[WARN] ff\n[ERROR] decimal=255\n[INFO] " +
-        std::string("a\0b\n", 4);
+                          "[INFO] value=42 percent=100% string=slice\n[WARN] ff\n[ERROR] decimal=255\n[INFO] " +
+                          std::string("a\0b\n", 4);
     require(capture.output.str() == expected, "typed records changed tags, values, percent literals or byte lengths");
 }
 
@@ -68,7 +68,7 @@ void testConcurrentRecords() {
             for (int record = 0; record < 64; ++record)
                 logi::log::info("worker=", worker, " record=", record);
         });
-    workers.clear(); // jthread joins before reading/restoring the captured stream.
+    workers.clear();  // jthread joins before reading/restoring the captured stream.
     std::set<std::string> expected;
     for (int worker = 0; worker < 4; ++worker)
         for (int record = 0; record < 64; ++record)

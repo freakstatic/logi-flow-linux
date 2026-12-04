@@ -15,8 +15,7 @@ bool controlFlag(const ControlFields& fields, const std::string& key) {
     return it != fields.end() && (it->second == "1" || it->second == "true");
 }
 
-std::string controlField(const ControlFields& fields, const std::string& key,
-                         const std::string& fallback = "unknown") {
+std::string controlField(const ControlFields& fields, const std::string& key, const std::string& fallback = "unknown") {
     const auto it = fields.find(key);
     return it == fields.end() || it->second.empty() ? fallback : it->second;
 }
@@ -33,8 +32,7 @@ ControlFields parseControlFields(const Bytes& response) {
     return fields;
 }
 
-bool parseControlSize(const ControlFields& fields, const std::string& key, std::uint64_t maximum,
-                      std::uint64_t* size) {
+bool parseControlSize(const ControlFields& fields, const std::string& key, std::uint64_t maximum, std::uint64_t* size) {
     const auto it = fields.find(key);
     if (it == fields.end())
         return false;
@@ -72,12 +70,13 @@ std::string formatHumanStatus(const Bytes& response) {
             if (!decodeControlHex(controlField(fields, prefix + "hostHex", ""), &hostname) ||
                 hostname.find_first_of("\n\r") != Bytes::npos)
                 hostname = controlField(fields, prefix + "host");
-            out << "Peer: " << (hostname.empty() ? "unknown" : hostname)
-                << " (" << controlField(fields, prefix + "address") << "), channel "
-                << controlField(fields, prefix + "channel") << ", "
-                << (controlFlag(fields, prefix + "ready") ? "ready" :
-                    controlFlag(fields, prefix + "connected") ? "handshaking" :
-                    controlFlag(fields, prefix + "paired") ? "offline" : "pairing")
+            out << "Peer: " << (hostname.empty() ? "unknown" : hostname) << " ("
+                << controlField(fields, prefix + "address") << "), channel " << controlField(fields, prefix + "channel")
+                << ", "
+                << (controlFlag(fields, prefix + "ready")       ? "ready"
+                    : controlFlag(fields, prefix + "connected") ? "handshaking"
+                    : controlFlag(fields, prefix + "paired")    ? "offline"
+                                                                : "pairing")
                 << ", " << (controlFlag(fields, prefix + "enabled") ? "enabled" : "disabled")
                 << "\n  peer-id=" << controlField(fields, prefix + "id")
                 << " connection=" << controlField(fields, prefix + "connection") << '\n';
@@ -158,11 +157,9 @@ bool parseClipboardChunk(const Bytes& response, const std::string& expectedType,
     if (!startsWith(response, "ok") || type == fields.end() || type->second != expectedType || id == fields.end() ||
         id->second != clipboardId || hex == fields.end() ||
         !parseControlSize(fields, "offset", kMaxClipboardTransferBytes, &offset) ||
-        !parseControlSize(fields, "totalSize", kMaxClipboardTransferBytes, &totalSize) ||
-        offset != expectedOffset || totalSize != expectedTotalSize || offset > totalSize ||
-        !decodeControlHex(hex->second, &decoded) || decoded.empty() ||
-        decoded.size() > kClipboardChunkBytes ||
-        decoded.size() > totalSize - offset) {
+        !parseControlSize(fields, "totalSize", kMaxClipboardTransferBytes, &totalSize) || offset != expectedOffset ||
+        totalSize != expectedTotalSize || offset > totalSize || !decodeControlHex(hex->second, &decoded) ||
+        decoded.empty() || decoded.size() > kClipboardChunkBytes || decoded.size() > totalSize - offset) {
         return fail();
     }
 

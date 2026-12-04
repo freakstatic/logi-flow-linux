@@ -42,7 +42,7 @@ BraceWrapping:
 SortIncludes: CaseSensitive
 IncludeBlocks: Regroup
 IncludeCategories:
-  - Regex: '^"(config|ui|flow|auth|daemon|protocols)/'
+  - Regex: '^"(core|logi)/'
     Priority: 1
   - Regex: '^"'
     Priority: 2

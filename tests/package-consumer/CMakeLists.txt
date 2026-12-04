@@ -5,7 +5,7 @@ include(CTest)
 find_package(LogiFlow 0.2.0 EXACT CONFIG REQUIRED)
 
 # Linking only the public protocol target must supply the static dependency
-# closure without exposing thekogans headers, macros or permissive flags.
+# closure without exposing private implementation headers, macros, or permissive flags.
 add_executable(installed-consumer main.cpp)
 target_link_libraries(installed-consumer PRIVATE LogiFlow::Protocol)
 target_compile_options(installed-consumer PRIVATE -Wall -Wextra -Werror -pedantic-errors)

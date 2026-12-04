@@ -1,7 +1,7 @@
 add_executable(flow-session-compatibility-tests SessionCompatibilityTest.cpp)
 target_link_libraries(flow-session-compatibility-tests PRIVATE LogiFlow::Protocol)
 target_compile_features(flow-session-compatibility-tests PRIVATE cxx_std_20)
-target_compile_options(flow-session-compatibility-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+logi_flow_configure_target(flow-session-compatibility-tests)
 add_dependencies(flow-session-compatibility-tests logi-flow-session-test-peer)
 
 foreach(scenario inbound inbound-peer-removal outbound outbound-local-removal outbound-vacant-slot fresh post-remove

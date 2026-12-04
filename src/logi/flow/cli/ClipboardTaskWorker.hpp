@@ -7,6 +7,7 @@
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <stop_token>
 #include <thread>
 #include <vector>
 
@@ -30,19 +31,18 @@ public:
     void cancel();
 
 private:
-    void run();
-    std::mutex mutex_;
-    std::condition_variable ready_;
+    void run(const std::stop_token& stopToken);
+    std::mutex _mutex;
+    std::condition_variable_any _ready;
     struct Job {
         std::uint64_t generation = 0;
         Task task;
     };
-    std::deque<Job> pending_;
-    std::vector<Result> completed_;
-    std::uint64_t generation_ = 0;
-    bool stopping_ = false;
-    bool active_ = false;
-    std::thread thread_;
+    std::deque<Job> _pending;
+    std::vector<Result> _completed;
+    std::uint64_t _generation = 0;
+    bool _active = false;
+    std::jthread _thread;
 };
 
-} // namespace logi::flow::cli
+}  // namespace logi::flow::cli

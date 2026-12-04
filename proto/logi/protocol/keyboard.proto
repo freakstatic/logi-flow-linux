@@ -1,8 +1,0 @@
-syntax = "proto2";
-
-package logi.protocol.keyboard;
-
-message KeyboardSettings {
-  optional bool keep_keyboard_in_os_layout = 1;
-}
-

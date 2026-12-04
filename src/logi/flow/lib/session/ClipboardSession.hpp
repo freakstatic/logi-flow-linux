@@ -22,12 +22,13 @@ struct ClipboardServices {
 
 [[nodiscard]] std::optional<std::string> preferredClipboardFormat(const std::vector<std::string>& formats);
 [[nodiscard]] Bytes clipboardErrorFrame(const std::string& host, const std::string& clipboard,
-    const std::string& request, std::uint32_t code, const Bytes& keyId, const Bytes& key);
+                                        const std::string& request, std::uint32_t code, const Bytes& keyId,
+                                        const Bytes& key);
 void resetClipboardSession(ClipboardState& state, const ClipboardServices& services);
 [[nodiscard]] bool serviceClipboardSession(const Bytes& keyId, const Bytes& key, const std::string& host,
-    ClipboardState& state, const ClipboardServices& services, std::ostream& err);
+                                           ClipboardState& state, const ClipboardServices& services, std::ostream& err);
 [[nodiscard]] bool handleClipboardPacket(const Bytes& keyId, const Bytes& key, const std::string& host,
-    ClipboardState& state, const ClipboardServices& services, const std::string& klass, const Bytes& payload,
-    std::ostream& err);
+                                         ClipboardState& state, const ClipboardServices& services,
+                                         const std::string& klass, const Bytes& payload, std::ostream& err);
 
 }  // namespace logi::flow::session

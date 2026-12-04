@@ -1,8 +1,8 @@
 
 #pragma once
 
-#include "logi/flow/cli/PeerState.hpp"
 #include "logi/flow/cli/PeerConnectionState.hpp"
+#include "logi/flow/cli/PeerState.hpp"
 
 #include <cstdint>
 #include <optional>

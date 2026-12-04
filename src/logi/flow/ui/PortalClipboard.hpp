@@ -3,6 +3,7 @@
 #include "logi/flow/ui/ClipboardController.hpp"
 
 #include <QObject>
+
 #include <memory>
 
 namespace logi::flow::ui {
@@ -28,6 +29,6 @@ signals:
     void statusChanged();
 
 private:
-    std::unique_ptr<PortalClipboardPrivate> m_private;
+    std::unique_ptr<PortalClipboardPrivate> _private;
 };
-} // namespace logi::flow::ui
+}  // namespace logi::flow::ui

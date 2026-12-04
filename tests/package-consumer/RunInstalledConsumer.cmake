@@ -32,7 +32,7 @@ configure_file("${LOGIFLOW_SOURCE_DIR}/examples/SessionPeer.cpp" "${stage}/Sessi
 # dependency selection used to build these archives, not a fresh search that may
 # silently find another version. These paths are test inputs, never package exports.
 set(dependency_arguments)
-foreach(dependency OPENSSL_INCLUDE_DIR OPENSSL_CRYPTO_LIBRARY OPENSSL_SSL_LIBRARY)
+foreach(dependency OPENSSL_INCLUDE_DIR OPENSSL_CRYPTO_LIBRARY)
     if(DEFINED LOGIFLOW_${dependency})
         list(APPEND dependency_arguments "-D${dependency}=${LOGIFLOW_${dependency}}")
     endif()
@@ -54,3 +54,4 @@ if(EXISTS "${stage}/consumer/compile_commands.json")
     endif()
 endif()
 message(STATUS "Installed and relocated consumer passed: ${stage}")
+file(REMOVE_RECURSE "${stage}")

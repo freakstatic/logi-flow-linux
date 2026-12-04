@@ -36,7 +36,7 @@ struct TempDirectory {
     }
     ~TempDirectory() {
         std::error_code ignored;
-        fs::remove_all(path, ignored); // Only this test's unique directory.
+        fs::remove_all(path, ignored);  // Only this test's unique directory.
     }
 };
 
@@ -46,8 +46,13 @@ std::string readFile(const fs::path& path) {
 }
 
 cli::ConfiguredFlowDevice mouse(std::string uniq = "01:02:11:22:33:44") {
-    return {.path = "/synthetic/mouse", .hidName = "offline fixture", .uniq = std::move(uniq),
-            .vendorId = 0x046d, .productId = 0xb034, .lastKnownFlowChannel = {}, .protocolDeviceId = {}};
+    return {.path = "/synthetic/mouse",
+            .hidName = "offline fixture",
+            .uniq = std::move(uniq),
+            .vendorId = 0x046d,
+            .productId = 0xb034,
+            .lastKnownFlowChannel = {},
+            .protocolDeviceId = {}};
 }
 
 wire::ProtocolIdentity identity(const cli::ConfiguredFlowDevice& device) {
@@ -63,8 +68,13 @@ wire::Bytes snapshot(const cli::ConfiguredFlowDevice& device, std::uint32_t revi
     settings.peerHostName = "topology-name-not-authority";
     settings.peerChannel = 1;
     settings.counter = revision;
-    settings.preferences = wire::SettingsPreferences{.layout = "vertical", .on = false, .ctrlKey = true,
-        .copyPaste = false, .dragDrop = false, .hotCorners = true, .keyboardLink = false};
+    settings.preferences = wire::SettingsPreferences{.layout = "vertical",
+                                                     .on = false,
+                                                     .ctrlKey = true,
+                                                     .copyPaste = false,
+                                                     .dragDrop = false,
+                                                     .hotCorners = true,
+                                                     .keyboardLink = false};
     auto result = protocol.value().settingsBody(settings);
     require(static_cast<bool>(result), "fixture Settings failed");
     return result.value();
@@ -103,7 +113,8 @@ void exactSnapshotAndDeviceIsolation() {
         require(decoded && decoded.value().counter == revision && decoded.value().preferences.layout == "vertical" &&
                     !decoded.value().preferences.on && decoded.value().preferences.ctrlKey &&
                     !decoded.value().preferences.copyPaste && !decoded.value().preferences.dragDrop &&
-                    decoded.value().preferences.hotCorners, "preferences/full uint32 revision changed");
+                    decoded.value().preferences.hotCorners,
+                "preferences/full uint32 revision changed");
         loaded.load();
         require(loaded.body() == body, "second startup load changed body");
     }
@@ -153,23 +164,25 @@ void rejectDisabledAndInvalidSnapshots() {
     auto badSchema = parsed.value().payload;
     badSchema.resize(12);
     for (const auto& invalid : {wire::Bytes("not FARS"), wire::Bytes(20000, 'x'),
-            wire::makeFarsPacket("OtherPacket", 1, parsed.value().payload),
-            wire::makeFarsPacket("SettingsPacket", 2, parsed.value().payload), good + "trailing",
-            wire::makeFarsPacket("SettingsPacket", 1, badSchema), wrongBody.value()}) {
+                                wire::makeFarsPacket("OtherPacket", 1, parsed.value().payload),
+                                wire::makeFarsPacket("SettingsPacket", 2, parsed.value().payload), good + "trailing",
+                                wire::makeFarsPacket("SettingsPacket", 1, badSchema), wrongBody.value()}) {
         require(!store.update(invalid) && store.body() == good && readFile(store.path()) == original,
                 "invalid body changed accepted history");
-        std::ofstream(store.path(), std::ios::binary) << "version=1\nkey=" << *cli::DeviceSettingsState::physicalKey(device)
+        std::ofstream(store.path(), std::ios::binary)
+            << "version=1\nkey=" << *cli::DeviceSettingsState::physicalKey(device)
             << "\nbodyhex=" << wire::bytesToHex(invalid) << '\n';
         cli::DeviceSettingsState loaded(stateFile, device, identity(device), err);
         loaded.load();
         require(loaded.body().empty(), "invalid on-disk body was accepted");
         std::ofstream(store.path(), std::ios::binary) << original;
     }
-    for (const auto& text : {std::string("version=2\nkey=") + *cli::DeviceSettingsState::physicalKey(device) +
-                "\nbodyhex=" + wire::bytesToHex(good) + '\n',
-            std::string("version=1\nkey=wrong-device\nbodyhex=") + wire::bytesToHex(good) + '\n',
-            std::string("version=1\nkey=") + *cli::DeviceSettingsState::physicalKey(device) + "\nbodyhex=zz\n",
-            std::string(40000, 'x')}) {
+    for (const auto& text :
+         {std::string("version=2\nkey=") + *cli::DeviceSettingsState::physicalKey(device) +
+              "\nbodyhex=" + wire::bytesToHex(good) + '\n',
+          std::string("version=1\nkey=wrong-device\nbodyhex=") + wire::bytesToHex(good) + '\n',
+          std::string("version=1\nkey=") + *cli::DeviceSettingsState::physicalKey(device) + "\nbodyhex=zz\n",
+          std::string(40000, 'x')}) {
         std::ofstream(store.path(), std::ios::binary) << text;
         cli::DeviceSettingsState loaded(stateFile, device, identity(device), err);
         loaded.load();
@@ -200,7 +213,8 @@ void unsafeStorageIsRejected() {
     cli::DeviceSettingsState unsafeDirectory(stateFile, device, identity(device), err);
     unsafeDirectory.load();
     require(unsafeDirectory.body().empty() && !unsafeDirectory.update(snapshot(device, 2)) &&
-                readFile(store.path()) == original, "nonprivate directory was used for snapshots");
+                readFile(store.path()) == original,
+            "nonprivate directory was used for snapshots");
     fs::permissions(directory, fs::perms::owner_all);
     const auto target = temp.path / "unrelated-private-file";
     fs::rename(store.path(), target);
@@ -229,12 +243,14 @@ void atomicFailureRetainsDiskAndMemory() {
         if (setrlimit(RLIMIT_FSIZE, &limit) != 0)
             _exit(2);
         const bool saved = store.update(newer);
-        store.load(); // A startup call cannot overwrite accepted in-memory history.
+        store.load();  // A startup call cannot overwrite accepted in-memory history.
         _exit(!saved && store.body() == newer ? 0 : 1);
     }
     int status = 0;
     pid_t waited;
-    do { waited = waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR);
+    do {
+        waited = waitpid(child, &status, 0);
+    } while (waited < 0 && errno == EINTR);
     require(waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
             "atomic write failure lost memory history or reported success");
     require(readFile(store.path()) == original, "partial save destroyed previous file");
@@ -295,14 +311,20 @@ void explicitUnpairResetsOnlyNamedPeerTopology() {
         .peerHostName = {},
         .counter = 99,
         .templateRows = {},
-        .preferences = wire::SettingsPreferences{.layout = "vertical", .on = false, .ctrlKey = true,
-            .copyPaste = false, .dragDrop = false, .hotCorners = true, .keyboardLink = false},
+        .preferences = wire::SettingsPreferences{.layout = "vertical",
+                                                 .on = false,
+                                                 .ctrlKey = true,
+                                                 .copyPaste = false,
+                                                 .dragDrop = false,
+                                                 .hotCorners = true,
+                                                 .keyboardLink = false},
     };
     const auto normalized = protocol.value().settingsBody(activeRemoval);
     require(normalized && store.update(normalized.value()), "active normalized removal fixture failed");
     const auto before = readFile(store.path());
     require(store.clearPeerTopology("local-fixture", 0) && store.body() == normalized.value() &&
-                readFile(store.path()) == before, "active removal was reset or incremented twice");
+                readFile(store.path()) == before,
+            "active removal was reset or incremented twice");
     cli::DeviceSettingsState absent(stateFile, std::nullopt, identity(device), err);
     require(absent.clearPeerTopology("local-fixture", 0) && absent.body().empty(), "disabled unpair was not a no-op");
     auto unknownMouse = device;
@@ -325,11 +347,16 @@ void unpairSaveFailureRetainsLatestMemory() {
     cli::DeviceSettingsState store(stateFile, device, identity(device), err);
     require(store.update(snapshot(device, 70)), "full topology save failed");
     const auto original = readFile(store.path());
-    const auto expected = wire::ProtocolContext::create(identity(device)).value().settingsBody(wire::SettingsPacket{
-        .localHostName = "local-fixture", .localChannel = 0, .peerHostName = {}, .counter = 71,
-        .templateRows = {},
-        .preferences = wire::SettingsPreferences{},
-    });
+    const auto expected = wire::ProtocolContext::create(identity(device))
+                              .value()
+                              .settingsBody(wire::SettingsPacket{
+                                  .localHostName = "local-fixture",
+                                  .localChannel = 0,
+                                  .peerHostName = {},
+                                  .counter = 71,
+                                  .templateRows = {},
+                                  .preferences = wire::SettingsPreferences{},
+                              });
     require(static_cast<bool>(expected), "normalized fixture failed");
     const auto child = fork();
     require(child >= 0, "unpair writer fork failed");
@@ -344,7 +371,9 @@ void unpairSaveFailureRetainsLatestMemory() {
     }
     int status = 0;
     pid_t waited;
-    do { waited = waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR);
+    do {
+        waited = waitpid(child, &status, 0);
+    } while (waited < 0 && errno == EINTR);
     require(waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
             "unpair save failure lost memory normalization or repeated its increment");
     require(readFile(store.path()) == original, "failed offline unpair save destroyed previous disk snapshot");

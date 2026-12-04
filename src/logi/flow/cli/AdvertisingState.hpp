@@ -65,15 +65,15 @@ struct AdvertisingState {
 
     // A removed peer must not be allowed to recreate saved state through an
     // inbound TCP handshake until an explicit pairing action clears the guard.
-    bool removePendingGuardActive(logi::flow::cli::Clock::time_point daemonStart,
-                                  const std::string& removeGuardFile) const;
+    [[nodiscard]] bool removePendingGuardActive(logi::flow::cli::Clock::time_point daemonStart,
+                                                const std::string& removeGuardFile) const;
 
     // True when the window is still open (== forever OR daemonStart + duration not yet hit).
-    bool advertisingActive(logi::flow::cli::Clock::time_point daemonStart) const;
+    [[nodiscard]] bool advertisingActive(logi::flow::cli::Clock::time_point daemonStart) const;
     // True when the window is open *and* we're in a pairing cycle.
-    bool pairingAdvertiseActive(logi::flow::cli::Clock::time_point daemonStart) const;
+    [[nodiscard]] bool pairingAdvertiseActive(logi::flow::cli::Clock::time_point daemonStart) const;
     // Milliseconds left in the window, or -1 if forever.
-    std::int64_t advertiseRemainingMs(logi::flow::cli::Clock::time_point daemonStart) const;
+    [[nodiscard]] std::int64_t advertiseRemainingMs(logi::flow::cli::Clock::time_point daemonStart) const;
 
     // Start the post-remove-from-flow guard (in-memory + removeGuardFile
     // on disk).  Returns false when the persistent guard could not be

@@ -2,9 +2,8 @@
 
 #include "logi/flow/lib/protocol/FlowProtocol.hpp"
 
-#include <cstdint>
 #include <chrono>
-#include <map>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -18,7 +17,6 @@ struct ClipboardState {
         std::string requestId;
         std::uint64_t totalSize = 0;
         Bytes data;
-        std::map<std::uint64_t, std::uint64_t> receivedRanges;
         bool initialized = false;
         bool complete = false;
         std::uint64_t requestedOffset = 0;

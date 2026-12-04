@@ -44,10 +44,10 @@ struct ClipboardStorage {
 struct ClipboardPeerStatus {
     bool flowConnected = false;
     // Stable host/address/session identity, supplied by the daemon status view.
-    QString peerIdentity;
-    QString pendingId;
-    QString peerId;
-    QString connection;
+    QString peerIdentity{};
+    QString pendingId{};
+    QString peerId{};
+    QString connection{};
 };
 
 class ClipboardController : public QObject {
@@ -96,8 +96,8 @@ private:
     };
 
     void send(const QString& command, quint64 uploadToken = 0, const QList<QUrl>& uploadUrls = {});
-    void completeRequest(const QString& command, const QString& response, bool valid,
-                         ClipboardControlRequest& request, quint64 uploadToken, const QList<QUrl>& uploadUrls);
+    void completeRequest(const QString& command, const QString& response, bool valid, ClipboardControlRequest& request,
+                         quint64 uploadToken, const QList<QUrl>& uploadUrls);
     void handleRemoteResponse(const QString& command, const QString& response);
     void requestNextChunk();
     void finishText();
@@ -107,31 +107,31 @@ private:
     bool desktopReady() const;
     void confirmRemoteApplication(std::optional<ClipboardSnapshot> before, std::function<void()> commit);
 
-    Dependencies m_dependencies;
-    ClipboardTransferState m_state;
-    RemoteTransfer m_remote;
-    bool m_daemonConnected = false;
-    bool m_flowConnected = false;
-    QString m_peerIdentity;
-    bool m_multiPeer = false;
-    QString m_targetPeerId, m_targetConnection;
-    quint64 m_targetGeneration = 0;
-    QString m_remoteSelectionSignature;
-    bool m_publishingHandoff = false;
-    std::function<void()> m_handoffComplete;
-    QString m_pendingId;
-    bool m_applyingRemote = false;
-    bool m_uploadInFlight = false;
-    bool m_uploadQueued = false;
-    bool m_confirmingRemote = false;
-    bool m_changedDuringConfirmation = false;
-    bool m_waitingForDesktop = false;
-    std::optional<ClipboardSnapshot> m_waitingBaseline;
-    std::optional<ClipboardSnapshot> m_waitingPrepared;
-    QString m_ignoredFileSelection;
-    QList<QUrl> m_currentUrls;
-    QList<QUrl> m_advertisedUrls;
-    std::vector<std::unique_ptr<QTemporaryDir>> m_directories;
+    Dependencies _dependencies;
+    ClipboardTransferState _state;
+    RemoteTransfer _remote;
+    bool _daemon_connected = false;
+    bool _flow_connected = false;
+    QString _peer_identity;
+    bool _multi_peer = false;
+    QString _target_peer_id, _target_connection;
+    quint64 _target_generation = 0;
+    QString _remote_selection_signature;
+    bool _publishing_handoff = false;
+    std::function<void()> _handoff_complete;
+    QString _pending_id;
+    bool _applying_remote = false;
+    bool _upload_in_flight = false;
+    bool _upload_queued = false;
+    bool _confirming_remote = false;
+    bool _changed_during_confirmation = false;
+    bool _waiting_for_desktop = false;
+    std::optional<ClipboardSnapshot> _waiting_baseline;
+    std::optional<ClipboardSnapshot> _waiting_prepared;
+    QString _ignored_file_selection;
+    QList<QUrl> _current_urls;
+    QList<QUrl> _advertised_urls;
+    std::vector<std::unique_ptr<QTemporaryDir>> _directories;
 };
 
 }  // namespace logi::flow::ui

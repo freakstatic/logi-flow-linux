@@ -34,6 +34,5 @@ target_compile_options(embedded-consumer PRIVATE -Wall -Wextra -Werror -pedantic
 # A target not linked to LogiFlow must keep the parent's language/definitions.
 add_executable(unrelated-sibling Sibling.cpp)
 target_compile_options(unrelated-sibling PRIVATE -Wall -Wextra -Werror -pedantic-errors)
-enable_testing()
 add_test(NAME embedded-protocol-roundtrip COMMAND embedded-consumer)
 add_test(NAME unrelated-parent-target COMMAND unrelated-sibling)

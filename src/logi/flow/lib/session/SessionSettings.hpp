@@ -34,7 +34,11 @@ struct InboundSettingsPlan {
     SettingsReplyParameters reply;
 };
 
-enum class OutboundSettingsMode { SavedReconnect, FreshPairing, PostRemovePairing };
+enum class OutboundSettingsMode {
+    SavedReconnect,
+    FreshPairing,
+    PostRemovePairing
+};
 
 struct SettingsReconciliationContext {
     std::optional<std::uint32_t> senderChannel;
@@ -64,10 +68,10 @@ struct OutboundSettingsPlan {
 // No socket access, persistence, readiness changes, encryption, or side effects.
 // Callers apply these decisions at their existing direction-specific points.
 InboundSettingsPlan planInboundSettings(const std::vector<lib::SettingsRow>& rows, const SettingsPeerContext& peer,
-                                         std::uint32_t receivedCounter, bool replyAlreadySent, bool keyboardConfigured);
+                                        std::uint32_t receivedCounter, bool replyAlreadySent, bool keyboardConfigured);
 OutboundSettingsPlan planOutboundSettings(const std::vector<lib::SettingsRow>& rows, const SettingsPeerContext& peer,
-                                           std::uint32_t receivedCounter, OutboundSettingsMode mode,
-                                            bool peerAlreadyConfirmed, int repliesSent,
-                                            const SettingsReconciliationContext& reconciliation = {});
+                                          std::uint32_t receivedCounter, OutboundSettingsMode mode,
+                                          bool peerAlreadyConfirmed, int repliesSent,
+                                          const SettingsReconciliationContext& reconciliation = {});
 
 }  // namespace logi::flow::session

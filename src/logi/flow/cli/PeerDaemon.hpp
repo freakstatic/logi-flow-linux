@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <poll.h>
 #include <vector>
 
 namespace logi::flow::cli {
@@ -25,8 +26,9 @@ public:
         std::function<bool(const PersistedPeersState&)> save;
         std::function<Dial(const std::string&)> connect;
         std::function<void(const std::string&)> presence;
-        std::function<void(const std::string&, std::uint64_t, const session::PeerState&,
-                           std::uint32_t, const session::SwitchDevice&, const HidSwitchPolicy&)> switchDevice;
+        std::function<void(const std::string&, std::uint64_t, const session::PeerState&, std::uint32_t,
+                           const session::SwitchDevice&, const HidSwitchPolicy&)>
+            switchDevice;
         std::function<void(const std::string&, std::uint64_t)> cancelSwitches;
         std::function<void(bool)> setEnabled;
         std::function<void(const session::FlowOwnership&)> ownerChanged;
@@ -38,8 +40,7 @@ public:
         std::function<void()> reloadDevices;
     };
 
-    PeerDaemon(ServeConfig config, PersistedPeersState saved, Services services,
-               std::ostream& out, std::ostream& err);
+    PeerDaemon(ServeConfig config, PersistedPeersState saved, Services services, std::ostream& out, std::ostream& err);
     ~PeerDaemon();
     PeerDaemon(const PeerDaemon&) = delete;
     PeerDaemon& operator=(const PeerDaemon&) = delete;
@@ -48,10 +49,11 @@ public:
     void advance(session::SessionTime now);
     ControlReply control(const Args& tokens);
     bool discovered(const std::string& address, const std::optional<std::uint32_t>& channel,
-                    const std::string& hostName, bool initiate);
+                    const std::string& hostName, bool initiate, bool discoveryRequest = false);
     void updateKeyboard(std::uint32_t channel, Bytes identity, Bytes serial, Bytes tail);
     void observeMouse(std::optional<bool> local);
     std::vector<int> descriptors() const;
+    std::vector<pollfd> pollDescriptors() const;
     int waitMs(session::SessionTime now, int maximum = 50) const;
     bool hasConnections() const;
     std::uint64_t totalFrames() const;
@@ -59,7 +61,7 @@ public:
 
 private:
     struct Impl;
-    std::unique_ptr<Impl> impl_;
+    std::unique_ptr<Impl> _impl;
 };
 
 // Production endpoint factory. The protocol's fixed ports are unchanged.

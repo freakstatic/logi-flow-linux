@@ -6,9 +6,10 @@
 
 namespace {
 void require(bool value, const char* message) {
-    if (!value) throw std::runtime_error(message);
+    if (!value)
+        throw std::runtime_error(message);
 }
-}
+}  // namespace
 
 int main() {
     try {
@@ -21,8 +22,7 @@ int main() {
                 "mouse notification accepted as a query reply");
         require(!matchesHidppReply(Bytes("\x11\x01\x09\x08\x03\x00\x00", 7), 255, 9, 8),
                 "another device's reply accepted as ownership evidence");
-        require(matchesHidppReply(Bytes("\x11\xff\xff\x09\x08\x01", 6), 255, 9, 8),
-                "correlated HID++ error discarded");
+        require(matchesHidppReply(Bytes("\x11\xff\xff\x09\x08\x01", 6), 255, 9, 8), "correlated HID++ error discarded");
         FlowOwnership owner;
         owner.beginSession();
         require(!owner.known() && !owner.pendingLocalClaim(), "connection claimed ownership");
@@ -36,7 +36,8 @@ int main() {
         owner.observeMouse(0, 0);
         const auto claim = owner.localClaim("linux");
         require(owner.pendingLocalClaim() && claim.previousHostName == "windows" && claim.previousOs == 1 &&
-                    claim.currentHostName == "linux" && claim.currentOs == 2, "local transition lost previous owner/OS");
+                    claim.currentHostName == "linux" && claim.currentOs == 2,
+                "local transition lost previous owner/OS");
         owner.commitLocalClaim("linux");
         owner.observeMouse(0, 0);
         require(!owner.pendingLocalClaim(), "steady local mouse produced repeated owner claims");

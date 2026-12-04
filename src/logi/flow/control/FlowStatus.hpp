@@ -6,6 +6,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 
 namespace logi::flow::control {
 
@@ -33,17 +34,17 @@ struct FlowStatus {
     std::optional<SwitchAcknowledgement> acknowledgement;
 };
 
-inline std::string formatFlowStatus(const FlowStatus& status) {
+inline std::string formatFlowStatus(const FlowStatus& status, std::string_view prefix = {}) {
     std::ostringstream out;
     out.imbue(std::locale::classic());
     if (status.move) {
-        out << ' ' << kMoveSequence << '=' << status.move->sequence
-            << ' ' << kMoveDirection << '=' << status.move->direction
-            << ' ' << kMovePosition << '=' << std::fixed << std::setprecision(6) << status.move->position;
+        out << ' ' << prefix << kMoveSequence << '=' << status.move->sequence << ' ' << prefix << kMoveDirection << '='
+            << status.move->direction << ' ' << prefix << kMovePosition << '=' << std::fixed << std::setprecision(6)
+            << status.move->position;
     }
     if (status.acknowledgement) {
-        out << ' ' << kAckSequence << '=' << status.acknowledgement->sequence
-            << ' ' << kAckTarget << '=' << status.acknowledgement->target;
+        out << ' ' << prefix << kAckSequence << '=' << status.acknowledgement->sequence << ' ' << prefix << kAckTarget
+            << '=' << status.acknowledgement->target;
     }
     return out.str();
 }

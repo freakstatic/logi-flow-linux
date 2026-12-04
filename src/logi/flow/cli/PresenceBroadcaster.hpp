@@ -3,8 +3,8 @@
 
 #include "logi/flow/cli/AdvertisingState.hpp"
 #include "logi/flow/cli/CliTypes.hpp"
-#include "logi/flow/cli/UdpSender.hpp"
 #include "logi/flow/cli/PeerConnectionState.hpp"
+#include "logi/flow/cli/UdpSender.hpp"
 
 #include <string>
 

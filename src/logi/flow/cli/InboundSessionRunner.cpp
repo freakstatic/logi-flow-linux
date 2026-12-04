@@ -45,16 +45,18 @@ InboundSessionResult runInboundSession(SessionRuntimeContext& ctx, int socket, c
             [&](session::SessionEvent::Kind event, const session::SessionSnapshot&) {
                 if (event == session::SessionEvent::Kind::PeerUpdated ||
                     event == session::SessionEvent::Kind::SettingsFinalized) {
-                    ctx.connection.reconnectEnabled = ctx.connection.savedPeerReconnectEnabled = !ctx.config.noReconnect;
+                    ctx.connection.reconnectEnabled = ctx.connection.savedPeerReconnectEnabled =
+                        !ctx.config.noReconnect;
                     ctx.connection.savedPeerPresenceEnabled = true;
                 }
             },
         .learnKeyboard = ctx.observeKeyboardIdentity,
         .switchSignal = {},
-        .localSettingsUpdated = [&](const Bytes& body) {
-            if (ctx.deviceSettings)
-                static_cast<void>(ctx.deviceSettings->update(body));
-        },
+        .localSettingsUpdated =
+            [&](const Bytes& body) {
+                if (ctx.deviceSettings)
+                    static_cast<void>(ctx.deviceSettings->update(body));
+            },
     };
     session::FlowSession protocol(std::move(config), [&](const auto& action) { return effects(action); });
     effects.protocol = &protocol;
@@ -69,22 +71,21 @@ InboundSessionResult runInboundSession(SessionRuntimeContext& ctx, int socket, c
     if (!start || start.value() != session::SessionProgress::Connected)
         return result;
     sync();
-    SessionControlHandler control{
-        .controlFd = ctx.preSessionControl.controlFd,
-        .controlEnabled = ctx.preSessionControl.controlEnabled,
-        .controlInput = ctx.preSessionControl.controlInput,
-        .dispatcher = ctx.preSessionControl.dispatcher,
-        .protocol = protocol,
-        .transport = writer,
-        .outbound = false,
-        .unpairRequested = result.unpairRequested,
-        .switchPolicy = switchPolicy,
-        .peerState = ctx.peerState,
-        .localKeyboardChannel = ctx.localKeyboardChannel,
-        .keyboardLinkTail = ctx.keyboardLinkTail,
-        .localHostName = ctx.config.localHostName,
-        .clipboardState = ctx.clipboardState,
-        .out = ctx.out};
+    SessionControlHandler control{.controlFd = ctx.preSessionControl.controlFd,
+                                  .controlEnabled = ctx.preSessionControl.controlEnabled,
+                                  .controlInput = ctx.preSessionControl.controlInput,
+                                  .dispatcher = ctx.preSessionControl.dispatcher,
+                                  .protocol = protocol,
+                                  .transport = writer,
+                                  .outbound = false,
+                                  .unpairRequested = result.unpairRequested,
+                                  .switchPolicy = switchPolicy,
+                                  .peerState = ctx.peerState,
+                                  .localKeyboardChannel = ctx.localKeyboardChannel,
+                                  .keyboardLinkTail = ctx.keyboardLinkTail,
+                                  .localHostName = ctx.config.localHostName,
+                                  .clipboardState = ctx.clipboardState,
+                                  .out = ctx.out};
     auto importHost = [&] {
         protocol.updateHostState(sessionHostState(ctx, protocol.snapshot().lastSettingsCounter));
         protocol.setEnabled(control.dispatcher.flowServiceEnabled);
@@ -99,7 +100,8 @@ InboundSessionResult runInboundSession(SessionRuntimeContext& ctx, int socket, c
     while ((ctx.config.runForever || elapsedMs(loopStart) < timeoutMs) && connected && !result.unpairRequested) {
         importHost();
         ctx.hidSwitcher.setEnabled(control.dispatcher.flowServiceEnabled && ctx.peerState.enabled);
-        ctx.hidSwitcher.pollOwnership(protocol.ownership(), lib::flowSlotFromLocalChannel(ctx.config.localChannel), ctx.err);
+        ctx.hidSwitcher.pollOwnership(protocol.ownership(), lib::flowSlotFromLocalChannel(ctx.config.localChannel),
+                                      ctx.err);
         const auto tick = protocol.advance(session::SessionTime::now(), session::TickMode::TransportBusy);
         sync();
         if (!tick || tick.value() != session::SessionProgress::Connected ||
@@ -110,7 +112,8 @@ InboundSessionResult runInboundSession(SessionRuntimeContext& ctx, int socket, c
         processControl();
         if (!connected || result.unpairRequested)
             break;
-        const int maximumWait = std::min(static_cast<int>(ctx.config.flowSocketReadMs), ctx.hidSwitcher.ownershipPollMs());
+        const int maximumWait =
+            std::min(static_cast<int>(ctx.config.flowSocketReadMs), ctx.hidSwitcher.ownershipPollMs());
         const int wait = sessionWaitMs(protocol, writer.pending(), maximumWait);
         if (!fdReadable(socket, wait)) {
             const auto idle = protocol.advance(session::SessionTime::now());

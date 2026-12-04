@@ -1,7 +1,7 @@
 #pragma once
 
-#include "logi/flow/cli/SocketUtil.hpp"
 #include "logi/flow/cli/ControlReply.hpp"
+#include "logi/flow/cli/SocketUtil.hpp"
 
 #include <sys/socket.h>
 
@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <chrono>
 #include <functional>
+#include <poll.h>
 #include <string>
 #include <vector>
 
@@ -24,20 +25,34 @@ public:
     using Clock = std::chrono::steady_clock;
 
     bool addClient(UniqueFd fd, Clock::time_point now = Clock::now()) {
-        if (!fd || clients_.size() >= kMaxClients)
+        if (!fd || _clients.size() >= kMaxClients)
             return false;
-        clients_.push_back({std::move(fd), {}, {}, 0, now, now, false});
+        _clients.push_back({std::move(fd), {}, {}, 0, now, now, false});
         return true;
     }
 
     bool hasPendingReplies() const {
-        return std::ranges::any_of(clients_, [](const Client& client) { return client.pending.has_value(); });
+        return std::ranges::any_of(_clients, [](const Client& client) { return client.pending.has_value(); });
+    }
+
+    void pollDescriptors(std::vector<pollfd>& out) const {
+        for (const auto& client : _clients) {
+            if (!client.fd)
+                continue;
+            short events = 0;
+            if (!client.complete)
+                events |= POLLIN;
+            else if (!client.pending && client.sent < client.reply.size())
+                events |= POLLOUT;
+            if (events != 0)
+                out.push_back({client.fd.get(), events, 0});
+        }
     }
 
     void process(int listener, const std::function<ControlReply(const std::string&)>& dispatch,
                  Clock::time_point now = Clock::now()) {
         if (listener >= 0) {
-            for (std::size_t i = 0; i < kMaxClients && clients_.size() < kMaxClients; ++i) {
+            for (std::size_t i = 0; i < kMaxClients && _clients.size() < kMaxClients; ++i) {
                 UniqueFd fd(acceptPending(listener));
                 if (!fd)
                     break;
@@ -46,7 +61,7 @@ public:
         }
         // Also bound work for a continuously writing client within one poll.
         std::size_t budget = kMaxRequestBytes;
-        for (auto& client : clients_) {
+        for (auto& client : _clients) {
             if (!client.pending && now - client.started >= std::chrono::seconds(10)) {
                 client.fd.reset();
                 continue;
@@ -118,7 +133,7 @@ public:
             if (client.sent == client.reply.size())
                 client.fd.reset();
         }
-        std::erase_if(clients_, [](const Client& client) { return !client.fd; });
+        std::erase_if(_clients, [](const Client& client) { return !client.fd; });
     }
 
 private:
@@ -133,7 +148,7 @@ private:
         bool complete;
         std::optional<PendingControlReply> pending{};
     };
-    std::vector<Client> clients_;
+    std::vector<Client> _clients;
 };
 
 }  // namespace logi::flow::cli

@@ -1,16 +1,8 @@
 #include "logi/flow/lib/protocol/FlowProtocolInternal.hpp"
-#include "thekogans/util/Buffer.h"
 
-#include <array>
+#include <limits>
 
 namespace logi::flow::lib {
-namespace tutil = thekogans::util;
-namespace {
-
-constexpr int kClipboardDeviceDataInnerPad = 15;
-constexpr int kClipboardDeviceDataOuterPad = 15;
-
-}  // namespace
 
 Bytes makeDeviceDataBody(const Bytes& innerFrame, std::uint32_t channel) {
     return deviceDataBodyWithIdentity(legacyProtocolIdentity(), innerFrame, channel, {});
@@ -20,32 +12,34 @@ Bytes makeDeviceDataBody(const Bytes& innerFrame, std::uint32_t channel, const B
     return deviceDataBodyWithIdentity(legacyProtocolIdentity(), innerFrame, channel, kbdLinkTail);
 }
 
-Bytes deviceDataBodyWithIdentity(const ProtocolIdentity& identity, const Bytes& innerFrame,
-                                   std::uint32_t channel, const Bytes& kbdLinkTail) {
+Bytes deviceDataBodyWithIdentity(const ProtocolIdentity& identity, const Bytes& innerFrame, std::uint32_t channel,
+                                 const Bytes& kbdLinkTail) {
     const Bytes marker = hexToBytes("030302");
-    tutil::NetworkBuffer payload(identity.device.size() + sizeof(tutil::ui32) + marker.size() +
-                                 tutil::SizeT(innerFrame.size() + kDeviceDataTailLength).Size() + sizeof(tutil::ui8) +
-                                 tutil::SizeT(innerFrame.size()).Size() +
-                                 tutil::SizeT(kDefaultAllocator.size()).Size() + kDefaultAllocator.size() +
-                                 innerFrame.size() + kDeviceDataTailLength);
-    payload.Write(identity.device.data(), identity.device.size());
-    payload << static_cast<tutil::ui32>(channel);
-    payload.Write(marker.data(), marker.size());
-    payload << tutil::SizeT(innerFrame.size() + kDeviceDataTailLength) << static_cast<tutil::ui8>(1)
-            << tutil::SizeT(innerFrame.size()) << tutil::SizeT(kDefaultAllocator.size());
-    payload.Write(kDefaultAllocator.data(), kDefaultAllocator.size());
-    payload.Write(innerFrame.data(), innerFrame.size());
+    WireWriter payload(identity.device.size() + sizeof(std::uint32_t) + marker.size() +
+                       encodedSizeTWidth(innerFrame.size() + kDeviceDataTailLength) + 1 +
+                       encodedSizeTWidth(innerFrame.size()) + encodedSizeTWidth(kDefaultAllocator.size()) +
+                       kDefaultAllocator.size() + innerFrame.size() + kDeviceDataTailLength);
+    payload.raw(identity.device);
+    payload.be32(channel);
+    payload.raw(marker);
+    payload.sizeT(innerFrame.size() + kDeviceDataTailLength);
+    payload.byte(1);
+    payload.sizeT(innerFrame.size());
+    payload.string(kDefaultAllocator);
+    payload.raw(innerFrame);
     if (kbdLinkTail.size() == static_cast<std::size_t>(kDeviceDataTailLength))
-        payload.Write(kbdLinkTail.data(), kbdLinkTail.size());
-    else {
-        const std::string zeroTail(kDeviceDataTailLength, '\0');
-        payload.Write(zeroTail.data(), zeroTail.size());
-    }
-    return makeFarsPacket("DeviceDataPacket", 1, bytesFromBuffer(payload));
+        payload.raw(kbdLinkTail);
+    else
+        payload.zeros(kDeviceDataTailLength);
+    return makeFarsPacket("DeviceDataPacket", 1, std::move(payload).take());
 }
 
 Bytes makeKeyboardLinkTail(const std::string& deviceUuid, const std::string& deviceType, int tailLength) {
+    if (tailLength <= 0)
+        return {};
+    const auto targetLength = static_cast<std::size_t>(tailLength);
     Bytes tail;
+    tail.reserve(targetLength);
     tail.push_back('{');
     for (char c : deviceUuid) {
         tail.push_back(c);
@@ -57,34 +51,20 @@ Bytes makeKeyboardLinkTail(const std::string& deviceUuid, const std::string& dev
         tail.push_back(c);
         tail.push_back(0);
     }
-    while (static_cast<int>(tail.size()) < tailLength)
-        tail.push_back(0);
-    if (static_cast<int>(tail.size()) > tailLength)
-        tail.resize(tailLength);
+    tail.resize(targetLength, '\0');
     return tail;
 }
 
 Bytes makeDeviceDataPlaintextForInnerBody(const Bytes& innerBody, std::uint32_t outerChannel, int innerRandomLength,
-                                           int outerRandomLength, const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
-                                           std::string* error) {
-    if (innerBody.empty()) {
-        setFlowProtocolError(error, "cannot wrap an empty inner packet");
-        return {};
-    }
-    const Bytes innerPlaintext = wrapPacketBody(innerBody, innerRandomLength, error);
-    if (innerPlaintext.empty())
-        return {};
-
-    const Bytes innerFrame = buildMarconiFrame(bootstrapKeyId, bootstrapKey, innerPlaintext, error);
-    if (innerFrame.empty())
-        return {};
-
-    return wrapPacketBody(makeDeviceDataBody(innerFrame, outerChannel), outerRandomLength, error);
+                                          int outerRandomLength, const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
+                                          std::string* error) {
+    return makeDeviceDataPlaintextForInnerBody(innerBody, outerChannel, innerRandomLength, outerRandomLength,
+                                               bootstrapKeyId, bootstrapKey, {}, error);
 }
 
 Bytes makeDeviceDataPlaintextForInnerBody(const Bytes& innerBody, std::uint32_t outerChannel, int innerRandomLength,
-                                           int outerRandomLength, const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
-                                           const Bytes& kbdLinkTail, std::string* error) {
+                                          int outerRandomLength, const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
+                                          const Bytes& kbdLinkTail, std::string* error) {
     if (innerBody.empty()) {
         setFlowProtocolError(error, "cannot wrap an empty inner packet");
         return {};
@@ -206,10 +186,10 @@ Bytes makeRemoveFromFlowSettingsDeviceDataFrame(std::uint32_t localChannel, std:
                                                 const Bytes& bootstrapKey, const Bytes& kbdLinkTail,
                                                 const Bytes& sessionKeyId, const Bytes& sessionKey,
                                                 std::string* error) {
-    const Bytes plaintext = makeDeviceDataPlaintextForInnerBody(
-        makeRemoveFromFlowSettingsBody(localChannel, peerChannel, settingsCounter),
-        flowSlotFromLocalChannel(localChannel), kSettingsInnerPad, kSettingsOuterPad, bootstrapKeyId, bootstrapKey,
-        kbdLinkTail, error);
+    const Bytes plaintext =
+        makeDeviceDataPlaintextForInnerBody(makeRemoveFromFlowSettingsBody(localChannel, peerChannel, settingsCounter),
+                                            flowSlotFromLocalChannel(localChannel), kSettingsInnerPad,
+                                            kSettingsOuterPad, bootstrapKeyId, bootstrapKey, kbdLinkTail, error);
     if (plaintext.empty())
         return {};
     return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
@@ -292,43 +272,6 @@ Bytes makeInitiateFlowDeviceDataFrame(std::uint32_t channel, bool reverseDirecti
         sessionKeyId, sessionKey, error);
 }
 
-Bytes makeClipboardUpdateDeviceDataFrame(std::uint32_t channel, const std::string& hostName,
-                                         const std::string& clipboardId, const std::vector<std::string>& formatNames,
-                                         const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
-                                         const Bytes& sessionKeyId, const Bytes& sessionKey, std::string* error) {
-    const Bytes plaintext = makeDeviceDataPlaintextForInnerBody(
-        makeClipboardUpdateBody(hostName, clipboardId, formatNames), channel, kClipboardDeviceDataInnerPad,
-        kClipboardDeviceDataOuterPad, bootstrapKeyId, bootstrapKey, error);
-    if (plaintext.empty())
-        return {};
-    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
-}
-
-Bytes makeGetFormatDataDeviceDataFrame(std::uint32_t channel, const std::string& hostName,
-                                       const std::string& clipboardId, const std::string& requestId,
-                                       const std::string& formatName, const Bytes& bootstrapKeyId,
-                                       const Bytes& bootstrapKey, const Bytes& sessionKeyId, const Bytes& sessionKey,
-                                       std::string* error) {
-    const Bytes plaintext = makeDeviceDataPlaintextForInnerBody(
-        makeGetFormatDataBody(hostName, clipboardId, requestId, formatName), channel, kClipboardDeviceDataInnerPad,
-        kClipboardDeviceDataOuterPad, bootstrapKeyId, bootstrapKey, error);
-    if (plaintext.empty())
-        return {};
-    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
-}
-
-Bytes makeFormatDataDeviceDataFrame(std::uint32_t channel, const std::string& hostName, const std::string& clipboardId,
-                                    const std::string& requestId, const std::string& formatName, const Bytes& data,
-                                    const Bytes& bootstrapKeyId, const Bytes& bootstrapKey, const Bytes& sessionKeyId,
-                                    const Bytes& sessionKey, std::string* error) {
-    const Bytes plaintext = makeDeviceDataPlaintextForInnerBody(
-        makeFormatDataBody(hostName, clipboardId, requestId, formatName, data), channel, kClipboardDeviceDataInnerPad,
-        kClipboardDeviceDataOuterPad, bootstrapKeyId, bootstrapKey, error);
-    if (plaintext.empty())
-        return {};
-    return buildMarconiFrame(sessionKeyId, sessionKey, plaintext, error);
-}
-
 Bytes makeSetCurrentHostDeviceDataPlaintext(std::uint32_t channel, const Bytes& bootstrapKeyId,
                                             const Bytes& bootstrapKey, std::string* error) {
     return makeDeviceDataPlaintextForInnerBody(makeSetCurrentHostBody(channel), channel, kSetCurrentHostInnerPad,
@@ -345,8 +288,8 @@ Bytes makeSetCurrentHostDeviceDataFrame(std::uint32_t channel, const Bytes& boot
 
 Bytes makeGlobalSetOwnerFrame(const std::string& localHostName, const Bytes& sessionKeyId, const Bytes& sessionKey,
                               std::string* error) {
-    return makeGlobalSetOwnerFrame(localHostName, SetOwnerPayload{"", 0, localHostName, 2},
-                                    sessionKeyId, sessionKey, error);
+    return makeGlobalSetOwnerFrame(localHostName, SetOwnerPayload{"", 0, localHostName, 2}, sessionKeyId, sessionKey,
+                                   error);
 }
 
 Bytes makeGlobalSetOwnerFrame(const std::string& senderHostName, const SetOwnerPayload& owner,
@@ -356,14 +299,14 @@ Bytes makeGlobalSetOwnerFrame(const std::string& senderHostName, const SetOwnerP
         setFlowProtocolError(error, "invalid SetOwner hostname");
         return {};
     }
-    return makeWrappedMarconiFrame(makeGlobalDataBody(senderHostName, body),
-                                    kGlobalSetOwnerPad, sessionKeyId, sessionKey, error);
+    return makeWrappedMarconiFrame(makeGlobalDataBody(senderHostName, body), kGlobalSetOwnerPad, sessionKeyId,
+                                   sessionKey, error);
 }
 
-Bytes makeHeartbeatFrame(std::int64_t lastReceivedPacketTime, std::int64_t currentTime,
-                         const Bytes& sessionKeyId, const Bytes& sessionKey, std::string* error) {
-    return makeWrappedMarconiFrame(buildHeartbeatBody(lastReceivedPacketTime, currentTime), kHeartbeatPad,
-                                   sessionKeyId, sessionKey, error);
+Bytes makeHeartbeatFrame(std::int64_t lastReceivedPacketTime, std::int64_t currentTime, const Bytes& sessionKeyId,
+                         const Bytes& sessionKey, std::string* error) {
+    return makeWrappedMarconiFrame(buildHeartbeatBody(lastReceivedPacketTime, currentTime), kHeartbeatPad, sessionKeyId,
+                                   sessionKey, error);
 }
 
 Bytes makeHeartbeatEchoFrame(const Bytes& heartbeatBody, const Bytes& sessionKeyId, const Bytes& sessionKey,
@@ -391,37 +334,23 @@ core::Result<Bytes> deviceInnerFrameWithIdentity(const ProtocolIdentity& context
     if (devicePayload.size() < identity.size() || devicePayload.substr(0, identity.size()) != identity)
         return core::Error(core::ErrorCode::Protocol, "DeviceData payload identity invalid");
 
-    try {
-        tutil::TenantReadBuffer reader(tutil::NetworkEndian, devicePayload.data() + identity.size(),
-                                       devicePayload.size() - identity.size());
-        tutil::ui32 channel = 0;
-        reader >> channel;
+    WireCursor cursor(std::string_view(devicePayload).substr(identity.size()));
+    static_cast<void>(cursor.be(4, "DeviceData channel truncated"));
+    const auto marker = cursor.take(3, "DeviceData object marker invalid");
+    if (!cursor.ok() || marker != std::string_view("\x03\x03\x02", 3))
+        return core::Error(core::ErrorCode::Protocol, "DeviceData object marker invalid");
 
-        std::array<unsigned char, 3> marker{};
-        if (reader.Read(marker.data(), marker.size()) != marker.size() ||
-            marker != std::array<unsigned char, 3>{0x03, 0x03, 0x02})
-            return core::Error(core::ErrorCode::Protocol, "DeviceData object marker invalid");
-
-        tutil::SizeT totalLength = 0;
-        tutil::ui8 innerMarker = 0;
-        tutil::SizeT innerLength = 0;
-        tutil::SizeT allocatorLength = 0;
-        reader >> totalLength >> innerMarker >> innerLength >> allocatorLength;
-        if (innerMarker != 0x01)
-            return core::Error(core::ErrorCode::Protocol, "DeviceData inner marker invalid");
-        if (allocatorLength > reader.GetDataAvailableForReading())
-            return core::Error(core::ErrorCode::Protocol, "DeviceData allocator truncated");
-        reader.AdvanceReadOffset(allocatorLength);
-        if (innerLength > reader.GetDataAvailableForReading())
-            return core::Error(core::ErrorCode::Protocol, "DeviceData inner frame truncated");
-
-        const auto* innerFramePtr = reinterpret_cast<const char*>(reader.GetReadPtr());
-        return Bytes(innerFramePtr, static_cast<std::size_t>(innerLength));
-    } catch (const std::exception& ex) {
-        return core::Error(core::ErrorCode::Protocol, ex.what());
-    } catch (...) {
-        return core::Error(core::ErrorCode::Protocol, currentExceptionMessage());
-    }
+    static_cast<void>(cursor.sizeT("DeviceData total length truncated"));
+    const std::uint8_t innerMarker = cursor.byte("DeviceData inner marker truncated");
+    const std::uint64_t innerLength = cursor.sizeT("DeviceData inner length truncated");
+    const std::uint64_t allocatorLength = cursor.sizeT("DeviceData allocator length truncated");
+    if (const auto& err = cursor.error())
+        return *err;
+    if (innerMarker != 0x01)
+        return core::Error(core::ErrorCode::Protocol, "DeviceData inner marker invalid");
+    static_cast<void>(cursor.take(allocatorLength, "DeviceData allocator truncated"));
+    const auto innerFrame = cursor.take(innerLength, "DeviceData inner frame truncated");
+    return cursor.finish(Bytes(innerFrame));
 }
 
 bool decryptInnerDeviceData(const Bytes& devicePayload, const Bytes& bootstrapKeyId, const Bytes& bootstrapKey,
@@ -454,23 +383,24 @@ Bytes extractDeviceDataSettingsTail(const Bytes& devicePayload, const Bytes& boo
     constexpr std::size_t kInnerFrameLenSize = 4;
     constexpr std::size_t kSettingsTailBytes = 84;
 
+    if (bootstrapKeyId.size() != kInnerFrameLenOffset)
+        return {};
+
     const std::size_t pos = devicePayload.find(bootstrapKeyId);
-    if (pos == Bytes::npos)
-        return {};
-    if (pos + kInnerFrameLenOffset + kInnerFrameLenSize > devicePayload.size())
-        return {};
-
-    const std::uint32_t innerFrameLen =
-        (static_cast<std::uint32_t>(static_cast<unsigned char>(devicePayload[pos + kInnerFrameLenOffset])) << 24) |
-        (static_cast<std::uint32_t>(static_cast<unsigned char>(devicePayload[pos + kInnerFrameLenOffset + 1])) << 16) |
-        (static_cast<std::uint32_t>(static_cast<unsigned char>(devicePayload[pos + kInnerFrameLenOffset + 2])) << 8) |
-        static_cast<std::uint32_t>(static_cast<unsigned char>(devicePayload[pos + kInnerFrameLenOffset + 3]));
-
-    const std::size_t innerFrameTotal = pos + kInnerFrameLenOffset + kInnerFrameLenSize + innerFrameLen;
-    if (innerFrameTotal + kSettingsTailBytes > devicePayload.size())
+    if (pos == Bytes::npos ||
+        devicePayload.size() - pos < kInnerFrameLenOffset + kInnerFrameLenSize + kSettingsTailBytes)
         return {};
 
-    return devicePayload.substr(innerFrameTotal, kSettingsTailBytes);
+    const std::size_t lenPos = pos + kInnerFrameLenOffset;
+    if (lenPos > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+        return {};
+    const std::uint32_t innerFrameLen = readU32BeAt(devicePayload, static_cast<int>(lenPos));
+
+    const std::size_t headerEnd = lenPos + kInnerFrameLenSize;
+    if (innerFrameLen > devicePayload.size() - headerEnd - kSettingsTailBytes)
+        return {};
+
+    return devicePayload.substr(headerEnd + innerFrameLen, kSettingsTailBytes);
 }
 
 }  // namespace logi::flow::lib

@@ -51,18 +51,18 @@ Bytes fars(const Bytes& content = "hello") {
     return Bytes("FARS") + string("FormatDataPacket") + Bytes("\0\1", 2) + size(content.size()) + content;
 }
 
-Bytes header(std::uint64_t number, std::uint64_t count, std::uint64_t capacity,
-             std::uint64_t read, std::uint64_t write, const Bytes& owner = "windows",
-             const Bytes& allocator = "DefaultAllocator", unsigned endian = 2) {
-    return string(owner) + size(number) + size(count) + static_cast<char>(endian) +
-           size(capacity) + size(read) + size(write) + string(allocator);
+Bytes header(std::uint64_t number, std::uint64_t count, std::uint64_t capacity, std::uint64_t read, std::uint64_t write,
+             const Bytes& owner = "windows", const Bytes& allocator = "DefaultAllocator", unsigned endian = 2) {
+    return string(owner) + size(number) + size(count) + static_cast<char>(endian) + size(capacity) + size(read) +
+           size(write) + string(allocator);
 }
 
-Bytes fragment(std::uint64_t number, std::uint64_t count, const Bytes& used,
-               const Bytes& owner = "windows", const Bytes& prefix = {}, const Bytes& suffix = {},
-               const Bytes& allocator = "DefaultAllocator", unsigned endian = 2) {
+Bytes fragment(std::uint64_t number, std::uint64_t count, const Bytes& used, const Bytes& owner = "windows",
+               const Bytes& prefix = {}, const Bytes& suffix = {}, const Bytes& allocator = "DefaultAllocator",
+               unsigned endian = 2) {
     return header(number, count, prefix.size() + used.size() + suffix.size(), prefix.size(),
-                  prefix.size() + used.size(), owner, allocator, endian) + prefix + used + suffix;
+                  prefix.size() + used.size(), owner, allocator, endian) +
+           prefix + used + suffix;
 }
 
 void incomplete(Reassembler& parser, const Bytes& bytes,
@@ -87,8 +87,8 @@ void testSingleAndNativeBuffer() {
     complete(parser, fragment(1, 1, body, "windows", "prefix", "slack"));
     complete(parser, fragment(1, 1, body, "windows", Bytes(3000, 'p'), Bytes(4000, 's')));
     for (unsigned endian : {0, 1, 2})
-        complete(parser, fragment(1, 1, body, "windows", "prefix", "slack",
-                                  "thekogans::util::DefaultAllocator", endian));
+        complete(parser,
+                 fragment(1, 1, body, "windows", "prefix", "slack", "thekogans::util::DefaultAllocator", endian));
     const auto single = fragment(1, 1, body);
     auto legacy = flow::parseGlobalDataPayloadResult(single);
     require(bool(legacy) && legacy.value().inner.payload == "hello", "single-fragment wrapper failed");
@@ -105,11 +105,10 @@ void testSingleAndNativeBuffer() {
     complete(parser, fragment(1, 1, fars(Bytes(40000, 'z'))), Bytes(40000, 'z'));
     // The upstream decoder accepts wider, non-minimal SizeT encodings too. In
     // particular, a nine-byte encoding stores its final u64 in network order.
-    const auto wideFars = Bytes("FARS") + nineByteSize(16) + "FormatDataPacket" +
-                          Bytes("\0\1", 2) + nineByteSize(5) + "hello";
-    const auto wide = string("windows") + nineByteSize(1) + nineByteSize(1) + '\2' +
-                      nineByteSize(wideFars.size()) + nineByteSize(0) + nineByteSize(wideFars.size()) +
-                      string("DefaultAllocator") + wideFars;
+    const auto wideFars =
+        Bytes("FARS") + nineByteSize(16) + "FormatDataPacket" + Bytes("\0\1", 2) + nineByteSize(5) + "hello";
+    const auto wide = string("windows") + nineByteSize(1) + nineByteSize(1) + '\2' + nineByteSize(wideFars.size()) +
+                      nineByteSize(0) + nineByteSize(wideFars.size()) + string("DefaultAllocator") + wideFars;
     complete(parser, wide);
 }
 
@@ -130,9 +129,8 @@ void testSequentialAndReset() {
         incomplete(parser, fragment(number, 130, ""));
     complete(parser, fragment(130, 130, body));
 
-    for (const auto& bad : {first, fragment(3, 3, body.substr(2)),
-                            fragment(2, 2, body.substr(2)), fragment(2, 3, body.substr(2), "other"),
-                            fragment(1, 1, body), Bytes("malformed")}) {
+    for (const auto& bad : {first, fragment(3, 3, body.substr(2)), fragment(2, 2, body.substr(2)),
+                            fragment(2, 3, body.substr(2), "other"), fragment(1, 1, body), Bytes("malformed")}) {
         incomplete(parser, first);
         require(!parser.accept(bad), "invalid continuation accepted");
         require(!parser.accept(middle), "error did not reset assembly");
@@ -156,20 +154,26 @@ void testBounds() {
     Reassembler parser;
     const auto body = fars();
     const auto maximum = std::numeric_limits<std::uint64_t>::max();
-    for (const auto& bad : {
-             fragment(0, 1, body), fragment(1, 0, body), fragment(2, 1, body),
-             fragment(1, flow::kMaxGlobalDataFragments + 1, body), fragment(maximum, maximum, body),
-             header(1, 1, flow::kMaxGlobalDataBytes + 1, 0, 0), header(1, 1, maximum, 0, 0),
-             header(1, 1, 3, 2, 1) + "abc", header(1, 1, 3, 0, 4) + "abc",
-             header(1, 1, 3, maximum, maximum) + "abc", header(1, 1, 3, 0, 3) + "ab",
-             fragment(1, 1, body, "windows", "", "", "customAllocator"),
-             fragment(1, 1, body, "windows", "", "", "DefaultAllocator", 3),
-             fragment(1, 1, body, Bytes(flow::kMaxGlobalDataHostBytes + 1, 'x')),
-             size(maximum), size(5).substr(0, 0),
-             string("windows") + size(1) + size(1) + '\2' + size(0) + size(0) + size(0) + size(maximum),
-             fragment(1, 1, "FARS" + size(maximum)),
-             fragment(1, 1, "FARS" + string(Bytes(flow::kMaxGlobalDataClassBytes + 1, 'x'))),
-             fragment(1, 1, "FARS" + string("FormatDataPacket") + Bytes("\0\1", 2) + size(maximum))}) {
+    for (const auto& bad : {fragment(0, 1, body),
+                            fragment(1, 0, body),
+                            fragment(2, 1, body),
+                            fragment(1, flow::kMaxGlobalDataFragments + 1, body),
+                            fragment(maximum, maximum, body),
+                            header(1, 1, flow::kMaxGlobalDataBytes + 1, 0, 0),
+                            header(1, 1, maximum, 0, 0),
+                            header(1, 1, 3, 2, 1) + "abc",
+                            header(1, 1, 3, 0, 4) + "abc",
+                            header(1, 1, 3, maximum, maximum) + "abc",
+                            header(1, 1, 3, 0, 3) + "ab",
+                            fragment(1, 1, body, "windows", "", "", "customAllocator"),
+                            fragment(1, 1, body, "windows", "", "", "DefaultAllocator", 3),
+                            fragment(1, 1, body, Bytes(flow::kMaxGlobalDataHostBytes + 1, 'x')),
+                            size(maximum),
+                            size(5).substr(0, 0),
+                            string("windows") + size(1) + size(1) + '\2' + size(0) + size(0) + size(0) + size(maximum),
+                            fragment(1, 1, "FARS" + size(maximum)),
+                            fragment(1, 1, "FARS" + string(Bytes(flow::kMaxGlobalDataClassBytes + 1, 'x'))),
+                            fragment(1, 1, "FARS" + string("FormatDataPacket") + Bytes("\0\1", 2) + size(maximum))}) {
         require(!parser.accept(bad), "malformed/bounded input accepted");
         complete(parser, fragment(1, 1, body));
     }

@@ -1,8 +1,7 @@
 #pragma once
 
+#include "core/UniqueFd.hpp"
 #include "logi/flow/lib/MarconiCrypto.hpp"
-
-#include <unistd.h>
 
 #include <chrono>
 #include <cstddef>
@@ -12,43 +11,11 @@
 #include <netinet/in.h>
 #include <set>
 #include <string>
-#include <utility>
 
 namespace logi::flow::cli {
 
+using logi::core::UniqueFd;
 using logi::flow::lib::Bytes;
-
-class UniqueFd {
-public:
-    constexpr UniqueFd() noexcept = default;
-    explicit constexpr UniqueFd(int fd) noexcept : fd_(fd) {}
-    ~UniqueFd() { reset(); }
-
-    UniqueFd(const UniqueFd&) = delete;
-    UniqueFd& operator=(const UniqueFd&) = delete;
-
-    constexpr UniqueFd(UniqueFd&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
-    UniqueFd& operator=(UniqueFd&& other) noexcept {
-        if (this != &other)
-            reset(std::exchange(other.fd_, -1));
-        return *this;
-    }
-
-    [[nodiscard]] constexpr int get() const noexcept { return fd_; }
-    [[nodiscard]] constexpr bool valid() const noexcept { return fd_ >= 0; }
-    [[nodiscard]] explicit constexpr operator bool() const noexcept { return valid(); }
-
-    [[nodiscard]] constexpr int release() noexcept { return std::exchange(fd_, -1); }
-
-    void reset(int fd = -1) noexcept {
-        if (fd_ >= 0)
-            ::close(fd_);
-        fd_ = fd;
-    }
-
-private:
-    int fd_ = -1;
-};
 
 // Scoped, single-threaded session transport. Construct/use/destroy on the Flow
 // loop thread, and destroy before closing/reusing fd. Does not own fd.
@@ -74,11 +41,11 @@ public:
     // true includes a healthy queue still waiting for socket writability. Never
     // waits for it. A failed/truncated stream is shut down and rejects all writes.
     [[nodiscard]] bool flush();
-    [[nodiscard]] bool pending() const noexcept { return !frames_.empty(); }
-    [[nodiscard]] bool failed() const noexcept { return failed_; }
-    [[nodiscard]] int descriptor() const noexcept { return fd_; }
+    [[nodiscard]] bool pending() const noexcept { return !_frames.empty(); }
+    [[nodiscard]] bool failed() const noexcept { return _failed; }
+    [[nodiscard]] int descriptor() const noexcept { return _fd; }
     // Retained frame storage, including any partially sent front frame.
-    [[nodiscard]] std::size_t pendingBytes() const noexcept { return queuedBytes_; }
+    [[nodiscard]] std::size_t pendingBytes() const noexcept { return _queued_bytes; }
 
     // Explicit transport operations. Control frames preserve the established
     // synchronous error result on an empty FIFO; queued bulk frames never wait.
@@ -98,12 +65,12 @@ private:
     [[nodiscard]] bool enqueue(const Bytes& data);
     bool fail() noexcept;
 
-    int fd_;
-    Limits limits_;
-    std::deque<QueuedFrame> frames_;
-    std::size_t queuedBytes_ = 0;
-    std::size_t offset_ = 0;
-    bool failed_ = false;
+    int _fd;
+    Limits _limits;
+    std::deque<QueuedFrame> _frames;
+    std::size_t _queued_bytes = 0;
+    std::size_t _offset = 0;
+    bool _failed = false;
 };
 
 struct UdpDatagram {

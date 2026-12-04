@@ -6,16 +6,17 @@
 namespace logi::flow::cli {
 
 RuntimeDeviceSettings::RuntimeDeviceSettings(DaemonSettings settings, RuntimeDeviceSettingsServices services,
-                                           std::ostream& out, std::ostream& err)
-    : settings_(std::move(settings)), services_(std::move(services)), out_(out), err_(err) {}
+                                             std::ostream& out, std::ostream& err)
+    : _settings(std::move(settings)), _services(std::move(services)), _out(out), _err(err) {
+}
 
 void RuntimeDeviceSettings::initialize() {
-    if (settings_.keyboardDevice && services_.probeKeyboardChannel) {
-        const auto host = services_.probeKeyboardChannel(settings_);
-        if (host && *host >= 0 && *host <= 3 && settings_.keyboardDevice->lastKnownFlowChannel != host) {
-            settings_.keyboardDevice->lastKnownFlowChannel = host;
-            if (!services_.save || !services_.save(settings_))
-                err_ << "warning: could not persist observed local keyboard host index\n";
+    if (_settings.keyboardDevice && _services.probeKeyboardChannel) {
+        const auto host = _services.probeKeyboardChannel(_settings);
+        if (host && *host >= 0 && *host <= 3 && _settings.keyboardDevice->lastKnownFlowChannel != host) {
+            _settings.keyboardDevice->lastKnownFlowChannel = host;
+            if (!_services.save || !_services.save(_settings))
+                _err << "warning: could not persist observed local keyboard host index\n";
         }
     }
     static_cast<void>(apply(false));
@@ -23,14 +24,14 @@ void RuntimeDeviceSettings::initialize() {
 
 lib::Bytes RuntimeDeviceSettings::apply(bool verbose) {
     lib::setConfiguredKeyboardIdentity({});
-    if (settings_.keyboardDevice) {
-        const auto& keyboard = *settings_.keyboardDevice;
+    if (_settings.keyboardDevice) {
+        const auto& keyboard = *_settings.keyboardDevice;
         const std::string identity = !keyboard.uniq.empty() ? keyboard.uniq : keyboard.path;
-        keyboardChannel_ = keyboard.lastKnownFlowChannel && *keyboard.lastKnownFlowChannel >= 0 &&
-                                   *keyboard.lastKnownFlowChannel <= 3
-                               ? static_cast<std::uint32_t>(*keyboard.lastKnownFlowChannel)
-                               : lib::unsetSettingsKeyboardChannel();
-        keyboardLinkTail_ = lib::makeKeyboardLinkTail(identity, "keyboard", 84);
+        _keyboard_channel =
+            keyboard.lastKnownFlowChannel && *keyboard.lastKnownFlowChannel >= 0 && *keyboard.lastKnownFlowChannel <= 3
+                ? static_cast<std::uint32_t>(*keyboard.lastKnownFlowChannel)
+                : lib::unsetSettingsKeyboardChannel();
+        _keyboard_link_tail = lib::makeKeyboardLinkTail(identity, "keyboard", 84);
         if (keyboard.protocolDeviceId) {
             auto bytes = lib::makeDeviceIdentityFromUniq(keyboard.uniq);
             if (bytes.size() == 8) {
@@ -41,37 +42,37 @@ lib::Bytes RuntimeDeviceSettings::apply(bool verbose) {
             }
         }
         if (verbose)
-            out_ << "reloaded keyboard device " << keyboard.path << '\n';
+            _out << "reloaded keyboard device " << keyboard.path << '\n';
         return "ok keyboard-link enabled\n";
     }
-    keyboardChannel_ = lib::unsetSettingsKeyboardChannel();
-    keyboardLinkTail_.clear();
+    _keyboard_channel = lib::unsetSettingsKeyboardChannel();
+    _keyboard_link_tail.clear();
     if (verbose)
-        out_ << "reloaded keyboard settings: no keyboard configured\n";
+        _out << "reloaded keyboard settings: no keyboard configured\n";
     return "ok keyboard-link disabled\n";
 }
 
 lib::Bytes RuntimeDeviceSettings::reload() {
-    settings_ = services_.load();
+    _settings = _services.load();
     return apply(true);
 }
 
 lib::Bytes RuntimeDeviceSettings::keyboardSerialIdentity() const {
-    return settings_.keyboardDevice ? lib::makeDeviceIdentityFromUniq(settings_.keyboardDevice->uniq) : lib::Bytes{};
+    return _settings.keyboardDevice ? lib::makeDeviceIdentityFromUniq(_settings.keyboardDevice->uniq) : lib::Bytes{};
 }
 
 void RuntimeDeviceSettings::observeKeyboardIdentity(const lib::Bytes& payload) {
-    if (!settings_.keyboardDevice)
+    if (!_settings.keyboardDevice)
         return;
     const auto identity = payload.size() == 8 ? std::optional(payload) : lib::parseSettingsKeyboardIdentity(payload);
     const auto serial = keyboardSerialIdentity();
     if (!identity || serial.size() != 8 || identity->substr(4) != serial.substr(4))
         return;
     const auto id = lib::readU32BeAt(*identity, 0);
-    if (settings_.keyboardDevice->protocolDeviceId != id) {
-        settings_.keyboardDevice->protocolDeviceId = id;
-        if (!services_.save || !services_.save(settings_))
-            err_ << "warning: could not persist verified keyboard protocol identity\n";
+    if (_settings.keyboardDevice->protocolDeviceId != id) {
+        _settings.keyboardDevice->protocolDeviceId = id;
+        if (!_services.save || !_services.save(_settings))
+            _err << "warning: could not persist verified keyboard protocol identity\n";
     }
     lib::setConfiguredKeyboardIdentity(*identity);
 }

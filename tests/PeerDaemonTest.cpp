@@ -1,6 +1,6 @@
-#include "logi/flow/cli/PeerDaemon.hpp"
-#include "logi/flow/cli/ControlInput.hpp"
 #include "logi/flow/cli/CliControlProtocol.hpp"
+#include "logi/flow/cli/ControlInput.hpp"
+#include "logi/flow/cli/PeerDaemon.hpp"
 #include "logi/flow/lib/protocol/PlaintextPacket.hpp"
 
 #include <fcntl.h>
@@ -24,8 +24,7 @@ void require(bool condition, const char* message) {
 }
 std::pair<cli::UniqueFd, cli::UniqueFd> sockets() {
     int pair[2];
-    require(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair) == 0,
-            "socketpair failed");
+    require(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair) == 0, "socketpair failed");
     return {cli::UniqueFd(pair[0]), cli::UniqueFd(pair[1])};
 }
 w::Bytes readAvailable(int fd) {
@@ -53,7 +52,8 @@ struct Remote {
     bool stopped = false;
 
     Remote(cli::UniqueFd fd, const cli::PersistedPeerState& peer, const cli::ServeConfig& local,
-           const w::Bytes& history, s::SessionTime now) : socket(std::move(fd)) {
+           const w::Bytes& history, s::SessionTime now)
+        : socket(std::move(fd)) {
         config.mode = s::SessionMode::SavedReconnect;
         config.localHostName = peer.peerHostName;
         config.localChannel = peer.peerChannel;
@@ -71,9 +71,13 @@ struct Remote {
         const auto codec = w::ProtocolContext::create(config.identity).value();
         const auto decoded = codec.settings(w::parseFarsPacketResult(history).value().payload).value();
         w::SettingsPacket own{
-            .localHostName = config.localHostName, .localChannel = config.localChannel,
-            .localKeyboardChannel = config.localKeyboardChannel, .peerHostName = {},
-            .counter = decoded.counter, .templateRows = decoded.rows, .preferences = decoded.preferences,
+            .localHostName = config.localHostName,
+            .localChannel = config.localChannel,
+            .localKeyboardChannel = config.localKeyboardChannel,
+            .peerHostName = {},
+            .counter = decoded.counter,
+            .templateRows = decoded.rows,
+            .preferences = decoded.preferences,
         };
         config.localSettingsBody = codec.settingsBody(own).value();
         cli::AsyncSessionWriter::Limits limits;
@@ -105,18 +109,18 @@ struct Remote {
             inspectionBuffer += input;
             w::Bytes raw;
             while (w::readOneFrame(&inspectionBuffer, &raw) == w::FrameReadStatus::Complete) {
-                    w::Frame frame;
-                    w::Bytes plaintext;
-                    if (!w::parseMarconiFrame(raw, &frame) || frame.keyId != session->sessionKeyId() ||
-                        !w::decryptAesGcm(frame, session->sessionKey(), &plaintext))
-                        continue;
-                    const auto outer = w::parsePlaintextFarsPacket(plaintext);
-                    if (outer.klass() != "DeviceDataPacket")
-                        continue;
-                    const auto codec = w::ProtocolContext::create(config.identity).value();
-                    const auto packet = codec.devicePacket(outer.payload(), config.bootstrapId, config.bootstrapKey);
-                    if (packet && packet.value().klass == "SettingsPacket")
-                        settingsReceived.push_back(packet.value().payload);
+                w::Frame frame;
+                w::Bytes plaintext;
+                if (!w::parseMarconiFrame(raw, &frame) || frame.keyId != session->sessionKeyId() ||
+                    !w::decryptAesGcm(frame, session->sessionKey(), &plaintext))
+                    continue;
+                const auto outer = w::parsePlaintextFarsPacket(plaintext);
+                if (outer.klass() != "DeviceDataPacket")
+                    continue;
+                const auto codec = w::ProtocolContext::create(config.identity).value();
+                const auto packet = codec.devicePacket(outer.payload(), config.bootstrapId, config.bootstrapKey);
+                if (packet && packet.value().klass == "SettingsPacket")
+                    settingsReceived.push_back(packet.value().payload);
             }
             const auto progress = session->processInput(input, now);
             require(bool(progress), "remote input failed");
@@ -136,7 +140,7 @@ struct Remote {
     void inject(const w::Bytes& body, w::DevicePacketProfile profile) {
         const auto codec = w::ProtocolContext::create(config.identity).value();
         const auto frame = codec.deviceFrame(body, config.localChannel, profile, config.bootstrapId,
-            config.bootstrapKey, session->sessionKeyId(), session->sessionKey());
+                                             config.bootstrapKey, session->sessionKeyId(), session->sessionKey());
         require(frame && writer->queueFrame(frame.value()) && writer->flush(), "remote injection failed");
     }
 };
@@ -153,7 +157,7 @@ struct Harness {
     unsigned dials = 0;
     std::vector<std::string> hid;
 
-    Harness(bool automatic = false, bool oneSaved = false, bool removedSecond = false) {
+    Harness(bool automatic = false, bool oneSaved = false, bool removedSecond = false, bool noSaved = false) {
         config.localHostName = "linux";
         config.localChannel = 0;
         config.manualAdvertise = true;
@@ -178,29 +182,52 @@ struct Harness {
             if (removedSecond)
                 persisted.removedPeers.push_back(*unsaved);
         }
+        if (noSaved)
+            persisted.peers.clear();
         persisted.preferredPeerId = "peer-1";
         persisted.preferredPeerChannel = 1;
         auto identity = w::ProtocolIdentity{w::hexToBytes("0102030405060708"), {}};
         w::setConfiguredDeviceIdentity(identity.device);
         const auto codec = w::ProtocolContext::create(identity).value();
         w::SettingsPacket settings{
-            .localHostName = "linux", .localChannel = 0, .peerHostName = {}, .counter = 100,
+            .localHostName = "linux",
+            .localChannel = 0,
+            .peerHostName = {},
+            .counter = 100,
             .templateRows = {{false, 0, w::unsetSettingsKeyboardChannel(), "linux", 1},
-                             {false, 1, 1, "windows-1", 1}, {false, 2, 2, "windows-2", 1}},
+                             {false, 1, 1, "windows-1", 1},
+                             {false, 2, 2, "windows-2", 1}},
         };
         history = codec.settingsBody(settings).value();
         cli::PeerDaemon::Services services{
-            .save = [&](const auto& peers) { if (!saves) return false; persisted = peers; return true; },
-            .connect = [&](const std::string&) { ++dials; return cli::PeerDaemon::Dial{}; },
+            .save =
+                [&](const auto& peers) {
+                    if (!saves)
+                        return false;
+                    persisted = peers;
+                    return true;
+                },
+            .connect =
+                [&](const std::string&) {
+                    ++dials;
+                    return cli::PeerDaemon::Dial{};
+                },
             .presence = [](const auto&) {},
-            .switchDevice = [&](const std::string& id, auto, const auto&, auto,
-                                const auto& event, const auto&) { if (event.toPeer) hid.push_back(id); },
+            .switchDevice =
+                [&](const std::string& id, auto, const auto&, auto, const auto& event, const auto&) {
+                    if (event.toPeer)
+                        hid.push_back(id);
+                },
             .cancelSwitches = [](const auto&, auto) {},
             .setEnabled = {},
             .ownerChanged = {},
             .learnKeyboard = {},
             .settings = [&] { return history; },
-            .saveSettings = [&](const auto& body) { history = body; return true; },
+            .saveSettings =
+                [&](const auto& body) {
+                    history = body;
+                    return true;
+                },
             .scan = {},
             .deviceCommand = {},
             .reloadDevices = {},
@@ -212,12 +239,8 @@ struct Harness {
         daemon.reset();
         w::clearConfiguredDeviceIdentity();
     }
-    cli::Bytes command(const cli::Args& tokens) {
-        return std::get<cli::Bytes>(daemon->control(tokens));
-    }
-    std::map<std::string, std::string> status() {
-        return cli::parseControlFields(command({"status"}));
-    }
+    cli::Bytes command(const cli::Args& tokens) { return std::get<cli::Bytes>(daemon->control(tokens)); }
+    std::map<std::string, std::string> status() { return cli::parseControlFields(command({"status"})); }
     void add(unsigned index) {
         auto pair = sockets();
         const auto peer = index < persisted.peers.size() ? persisted.peers[index] : unsaved.value();
@@ -244,25 +267,27 @@ void twoConcurrentPeersAndTargetedSwitch() {
     auto fields = h.status();
     require(fields["peerCount"] == "2" && fields["peer0.ready"] == "1" && fields["peer1.ready"] == "1",
             "both saved peers did not independently become ready");
-    require(fields["peer0.paired"] == "1" && fields["peer1.paired"] == "1" &&
-                h.persisted.peers.size() == 2 && h.persisted.preferredPeerId == "peer-1",
+    require(fields["peer0.paired"] == "1" && fields["peer1.paired"] == "1" && h.persisted.peers.size() == 2 &&
+                h.persisted.preferredPeerId == "peer-1",
             "concurrent handshake lost pairing or changed preferred selection");
     require(h.command({"switch", "direction=1"}).starts_with("error ambiguous"),
             "destinationless two-peer switch silently chose a peer");
     require(h.command({"switch", "peer-id=peer-2", "connection=9999", "direction=1"}).starts_with("error stale"),
             "stale connection selected the current session");
     const auto bGeneration = fields["peer1.connection"];
-    require(h.command({"clipboard", "peer-id=peer-2", "connection=" + bGeneration,
-                       "hex=7461726765746564"}).starts_with("ok"),
+    require(h.command({"clipboard", "peer-id=peer-2", "connection=" + bGeneration, "hex=7461726765746564"})
+                .starts_with("ok"),
             "destination's preparatory clipboard upload was rejected");
-    require(h.command({"switch", "peer-id=peer-2", "connection=" + bGeneration,
-                       "request-id=42", "direction=1", "pos=0.5"}).starts_with("ok"),
-            "targeted B switch was rejected");
+    require(
+        h.command({"switch", "peer-id=peer-2", "connection=" + bGeneration, "request-id=42", "direction=1", "pos=0.5"})
+            .starts_with("ok"),
+        "targeted B switch was rejected");
     require(h.hid.size() == 1 && h.hid.front() == "peer-2", "optimistic HID used another peer's mapping");
     h.remote[0]->inject(w::makeSetCurrentHostBody(1), w::DevicePacketProfile::SetCurrentHost);
     h.daemon->advance(h.now);
-    require(h.command({"switch", "peer-id=peer-1", "connection=" + fields["peer0.connection"],
-                       "request-id=43", "direction=0"}).starts_with("error another"),
+    require(h.command({"switch", "peer-id=peer-1", "connection=" + fields["peer0.connection"], "request-id=43",
+                       "direction=0"})
+                .starts_with("error another"),
             "wrong-peer acknowledgement completed B's pending switch");
     h.pump();
     fields = h.status();
@@ -288,8 +313,8 @@ void isolatedDisconnectAndControl() {
     h.remote[0]->socket.reset();
     h.daemon->advance(h.now);
     auto fields = h.status();
-    require(fields["peer0.connected"] == "0" && fields["peer1.ready"] == "1" &&
-                h.persisted.peers.size() == 2, "disconnecting A cleared B's session or authorization");
+    require(fields["peer0.connected"] == "0" && fields["peer1.ready"] == "1" && h.persisted.peers.size() == 2,
+            "disconnecting A cleared B's session or authorization");
 
     auto pair = sockets();
     cli::ControlInput controls;
@@ -299,8 +324,8 @@ void isolatedDisconnectAndControl() {
     const auto response = readAvailable(pair.second.get());
     require(response.starts_with("ok") && response.find("peer1.ready=1") != std::string::npos,
             "control status could not run beside two peer transports");
-    require(h.command({"unpair", "peer-id=missing"}).starts_with("error") &&
-                h.persisted.peers.size() == 2, "unknown remote removal deleted unrelated trust");
+    require(h.command({"unpair", "peer-id=missing"}).starts_with("error") && h.persisted.peers.size() == 2,
+            "unknown remote removal deleted unrelated trust");
 }
 
 void nativeSelectiveRemoval() {
@@ -316,13 +341,13 @@ void nativeSelectiveRemoval() {
             remote->settingsReceived.clear();
         h.daemon->advance(h.now);
         const auto began = h.now.monotonic;
-        auto response = h.daemon->control({"unpair", "peer-id=" + targetId,
-            "connection=" + fields["peer" + std::to_string(target) + ".connection"]});
+        auto response = h.daemon->control(
+            {"unpair", "peer-id=" + targetId, "connection=" + fields["peer" + std::to_string(target) + ".connection"]});
         require(std::holds_alternative<cli::PendingControlReply>(response), "native removal did not use grace");
         auto pending = std::get<cli::PendingControlReply>(response);
         h.pump(2);
-        require(!pending.poll(h.now.monotonic) && h.persisted.peers.size() == 2 &&
-                    h.daemon->descriptors().size() == 2, "removal skipped 250ms grace");
+        require(!pending.poll(h.now.monotonic) && h.persisted.peers.size() == 2 && h.daemon->descriptors().size() == 2,
+                "removal skipped 250ms grace");
         require(h.remote[0]->settingsReceived.size() == 1 && h.remote[1]->settingsReceived.size() == 1 &&
                     h.remote[0]->settingsReceived.back() == h.remote[1]->settingsReceived.back(),
                 "removal did not disseminate identical Settings plaintext to both remotes");
@@ -339,16 +364,16 @@ void nativeSelectiveRemoval() {
         h.daemon->advance(h.now);
         const auto completed = pending.poll(h.now.monotonic);
         require(completed && completed->starts_with("ok") &&
-                    completed->find("remoteConfirmed=0") != std::string::npos &&
-                    h.persisted.peers.size() == 1 && h.persisted.removedPeers.size() == 1 &&
-                    h.persisted.removedPeers[0].peerId == targetId &&
+                    completed->find("remoteConfirmed=0") != std::string::npos && h.persisted.peers.size() == 1 &&
+                    h.persisted.removedPeers.size() == 1 && h.persisted.removedPeers[0].peerId == targetId &&
                     h.persisted.peers[0].peerId != targetId && h.daemon->descriptors().size() == 1,
                 "removal did not durably revoke exactly the target after grace");
         require(h.status()["peer0.ready"] == "1", "removal interrupted the survivor's ready session");
         const auto retained = codec.settings(w::parseFarsPacketResult(h.history).value().payload).value();
         require(retained.rows[target + 1].hostName.empty() &&
                     retained.rows[survivor + 1].hostName == sent.rows[survivor + 1].hostName &&
-                    retained.counter == sent.counter, "removal persistence lost survivor or changed revision");
+                    retained.counter == sent.counter,
+                "removal persistence lost survivor or changed revision");
         auto duplicate = sockets();
         require(!h.daemon->accept(std::move(duplicate.first), "192.0.2." + std::to_string(target + 1), h.now),
                 "late inbound connection resurrected a tombstoned peer");
@@ -372,8 +397,7 @@ void incomingRemovalScopeAndFailure() {
         require(h.persisted.peers.size() == 2, "incoming removal bypassed grace");
         h.now.monotonic = began + 250ms;
         h.daemon->advance(h.now);
-        require(h.persisted.peers.size() == (own ? 0 : 1) &&
-                    h.persisted.removedPeers.size() == (own ? 2 : 1),
+        require(h.persisted.peers.size() == (own ? 0 : 1) && h.persisted.removedPeers.size() == (own ? 2 : 1),
                 "incoming own/remote marker revoked the wrong authorization scope");
         if (!own)
             require(h.persisted.peers[0].peerId == "peer-1" && h.status()["peer0.ready"] == "1",
@@ -409,20 +433,28 @@ void independentReconnectAndPersistenceFailure() {
 
     Harness offline;
     offline.saves = false;
-    require(offline.command({"peer-disable", "peer-id=peer-2"}).starts_with("error") &&
-                offline.persisted.peers[1].enabled, "failed exact-peer save modified persisted flags");
+    require(
+        offline.command({"peer-disable", "peer-id=peer-2"}).starts_with("error") && offline.persisted.peers[1].enabled,
+        "failed exact-peer save modified persisted flags");
     offline.saves = true;
     require(offline.command({"peer-disable", "peer-id=peer-2"}).starts_with("ok") &&
                 offline.persisted.peers[0].enabled && !offline.persisted.peers[1].enabled,
             "disabling B modified A's configuration");
     require(offline.command({"advertise", "add", "peer=192.0.2.3", "ms=30000"}).starts_with("error") &&
-                offline.persisted.peers.size() == 2, "third peer attempt erased existing records");
+                offline.persisted.peers.size() == 2,
+            "third peer attempt erased existing records");
 }
 
 void additivePairingKeepsFirstPeer() {
     Harness h(false, true);
     h.add(0);
     h.pump();
+    require(h.daemon->discovered("192.0.2.2", 2, "windows-2", true, true) &&
+                !h.daemon->discovered("192.0.2.2", 2, "windows-2", true),
+            "one-peer daemon did not answer explicit discovery independently of pairing");
+    auto unsolicited = sockets();
+    require(!h.daemon->accept(std::move(unsolicited.first), "192.0.2.3", h.now),
+            "discovery opened an unauthorized pairing window");
     const auto generation = h.status()["peer0.connection"];
     const auto reply = h.command({"advertise", "add", "peer=192.0.2.2", "ms=30000"});
     const auto fields = cli::parseControlFields(reply);
@@ -434,7 +466,7 @@ void additivePairingKeepsFirstPeer() {
     auto failedFirstTransport = sockets();
     require(h.daemon->accept(std::move(failedFirstTransport.first), "192.0.2.2", h.now),
             "candidate's first transport was not admitted");
-    failedFirstTransport.second.reset(); // EOF before DeviceConnect.
+    failedFirstTransport.second.reset();  // EOF before DeviceConnect.
     h.pump(2);
     const auto afterFailure = h.status();
     require(afterFailure.at("pairing") == "1" && afterFailure.at("pairingPeerId") == fields.at("peer-id") &&
@@ -464,22 +496,21 @@ void silentPeerExpiresWithoutDroppingSurvivor() {
     require(h.status().at("peer0.ready") == "1", "silent peer expired before deadline");
     // Only B sends new authenticated traffic. A's TCP socket remains open.
     auto& remote = *h.remote[1];
-    const auto heartbeat = w::makeHeartbeatFrame(100, h.now.unixSeconds, remote.session->sessionKeyId(),
-                                                 remote.session->sessionKey());
+    const auto heartbeat =
+        w::makeHeartbeatFrame(100, h.now.unixSeconds, remote.session->sessionKeyId(), remote.session->sessionKey());
     require(remote.writer->queueFrame(heartbeat) && remote.writer->flush(), "could not send B heartbeat");
     h.now.monotonic += 2s;
     h.now.unixSeconds += 2;
     h.daemon->advance(h.now);
     const auto after = h.status();
-    require(after.at("peer0.connected") == "0" && after.at("peer0.paired") == "1" &&
-                after.at("peer1.ready") == "1" && after.at("peer1.connection") == b &&
-                h.persisted.peers.size() == 2 && h.persisted.removedPeers.empty(),
+    require(after.at("peer0.connected") == "0" && after.at("peer0.paired") == "1" && after.at("peer1.ready") == "1" &&
+                after.at("peer1.connection") == b && h.persisted.peers.size() == 2 && h.persisted.removedPeers.empty(),
             "idle timeout left a stale peer ready, revoked pairing, or interrupted the other peer");
 }
 
 void survivorCanReconnectWhenItStillKnowsRemovedHost() {
     Harness h(false, true, true);
-    h.add(0); // Its Settings still has the third row, as on the live peer.
+    h.add(0);  // Its Settings still has the third row, as on the live peer.
     h.pump();
     require(h.status().at("peer0.ready") == "1" && h.persisted.peers.size() == 1 &&
                 h.persisted.removedPeers.size() == 1 && h.persisted.removedPeers[0].peerId == "peer-2",
@@ -488,16 +519,84 @@ void survivorCanReconnectWhenItStillKnowsRemovedHost() {
     require(!h.daemon->accept(std::move(socket.first), "192.0.2.2", h.now),
             "third-party topology re-authorized inbound from the removed host");
 }
+
+void horizontalPlacementSync() {
+    Harness h(false, true, true);
+    h.add(0);
+    h.pump();
+    const auto status = h.status();
+    require(status.at("peer0.horizontalSide") == "right", "initial horizontal layout missing");
+    const auto codec = w::ProtocolContext::create(h.remote[0]->config.identity).value();
+    auto table = codec.settings(w::parseFarsPacketResult(h.history).value().payload).value();
+    table.senderChannel = 1;
+    ++table.counter;
+    std::swap(table.rows[0], table.rows[1]);
+    std::swap(table.rows[1], table.rows[2]);
+    h.remote[0]->inject(codec.settingsTableBody(table).value(), w::DevicePacketProfile::Settings);
+    h.pump();
+    require(h.status().at("peer0.horizontalSide") == "left", "remote row order did not update placement");
+    require(h.command({"peer-place", "peer-id=peer-1", "connection=" + status.at("peer0.connection"), "side=right"})
+                .starts_with("ok "),
+            "local placement edit failed");
+    h.pump();
+    const auto sent = codec.settings(w::parseFarsPacketResult(h.history).value().payload).value();
+    require(sent.counter == table.counter + 1 && sent.senderChannel == 0 && sent.rows[0].channel == 0 &&
+                sent.rows[2].channel == 1 && sent.rows[1].hostName == "windows-2" &&
+                sent.rows[1].keyboardChannel == 2 && h.persisted.peers.size() == 1 &&
+                h.persisted.removedPeers.size() == 1,
+            "placement edit changed channel mappings, third row, or pairing");
+    require(h.remote[0]->session->horizontalPeerOnRight() == false, "local row order did not reach remote session");
+}
+
+void sharedTwoPeerPlacement() {
+    Harness h;
+    h.add(0);
+    h.add(1);
+    h.pump();
+    require(!h.status().contains("peer0.horizontalSide"), "same-side peers claimed the same edge");
+    const auto codec = w::ProtocolContext::create(h.remote[0]->config.identity).value();
+    auto table = codec.settings(w::parseFarsPacketResult(h.history).value().payload).value();
+    ++table.counter;
+    std::swap(table.rows[0], table.rows[2]);
+    std::swap(table.rows[1], table.rows[2]);
+    for (unsigned index = 0; index < 2; ++index) {
+        table.senderChannel = index + 1;
+        h.remote[index]->inject(codec.settingsTableBody(table).value(), w::DevicePacketProfile::Settings);
+    }
+    h.pump();
+    const auto status = h.status();
+    require(status.at("peer0.horizontalSide") == "right" && status.at("peer1.horizontalSide") == "left",
+            "opposite-side Windows placements did not reach Linux status");
+}
 }  // namespace
 
 int main() {
     try {
+        {
+            Harness h(false, false, false, true);
+            require(h.daemon->discovered("192.0.2.1", 1, "windows-1", true, true),
+                    "empty daemon did not answer an explicit search");
+            auto unsolicited = sockets();
+            require(!h.daemon->accept(std::move(unsolicited.first), "192.0.2.2", h.now),
+                    "discovery admitted an unrelated address");
+            h.command({"service-disable"});
+            require(!h.daemon->discovered("192.0.2.1", 1, "windows-1", true, true),
+                    "disabled Flow answered an explicit search");
+            h.command({"service-enable"});
+            require(h.daemon->discovered("192.0.2.1", 1, "windows-1", true, true),
+                    "re-enabled Flow did not answer an explicit search");
+            auto requester = sockets();
+            require(h.daemon->accept(std::move(requester.first), "192.0.2.1", h.now),
+                    "discovery requester could not begin pairing directly");
+        }
         twoConcurrentPeersAndTargetedSwitch();
         isolatedDisconnectAndControl();
         independentReconnectAndPersistenceFailure();
         additivePairingKeepsFirstPeer();
         silentPeerExpiresWithoutDroppingSurvivor();
         survivorCanReconnectWhenItStillKnowsRemovedHost();
+        horizontalPlacementSync();
+        sharedTwoPeerPlacement();
         nativeSelectiveRemoval();
         incomingRemovalScopeAndFailure();
         std::cout << "two-peer coordinator tests passed\n";

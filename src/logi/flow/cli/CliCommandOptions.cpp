@@ -20,8 +20,11 @@ bool parseSetupOptions(const Args& args, SetupOptions* options, std::string* err
     }
 
     const auto parsed = parseCliOptions(args,
-                                        {{"--mouse", true}, {"--keyboard", true}, {"--channel", true},
-                                         {"--dry-run", false}, {"--start", false},
+                                        {{"--mouse", true},
+                                         {"--keyboard", true},
+                                         {"--channel", true},
+                                         {"--dry-run", false},
+                                         {"--start", false},
                                          {"--no-link-device", false}},
                                         false, "setup", error);
     if (!parsed)
@@ -72,10 +75,9 @@ bool parseStatusOptions(const Args& args, StatusOptions* options, std::string* e
         return true;
     }
 
-    const auto parsed = parseCliOptions(args,
-                                        {{"--host", true}, {"--port", true}, {"--interval-ms", true},
-                                         {"--watch", false}, {"--raw", false}},
-                                        false, "status", error);
+    const auto parsed = parseCliOptions(
+        args, {{"--host", true}, {"--port", true}, {"--interval-ms", true}, {"--watch", false}, {"--raw", false}},
+        false, "status", error);
     if (!parsed)
         return false;
 

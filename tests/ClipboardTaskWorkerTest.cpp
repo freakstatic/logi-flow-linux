@@ -23,7 +23,8 @@ int main() {
             entered.set_value();
             released.wait_for(3s);
             return ClipboardTaskWorker::Result{"obsolete-key-frame", {}};
-        }), "first submit rejected");
+        }),
+                "first submit rejected");
         // A blocked source read/compression task cannot block the caller/reader.
         require(entered.get_future().wait_for(2s) == std::future_status::ready, "worker not running");
         for (int i = 0; i < 7; ++i)
@@ -34,7 +35,8 @@ int main() {
         require(worker.submit([&] {
             nextEntered.set_value();
             return ClipboardTaskWorker::Result{"new-session-frame", {}};
-        }), "cancel did not clear pending jobs");
+        }),
+                "cancel did not clear pending jobs");
         release.set_value();
         require(nextEntered.get_future().wait_for(2s) == std::future_status::ready, "worker did not resume");
         const auto deadline = std::chrono::steady_clock::now() + 2s;

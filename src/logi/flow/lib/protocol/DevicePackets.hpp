@@ -4,7 +4,13 @@
 
 namespace logi::flow::lib {
 
-enum class DevicePacketProfile { Connect, Settings, InitiateForward, InitiateReverse, SetCurrentHost };
+enum class DevicePacketProfile {
+    Connect,
+    Settings,
+    InitiateForward,
+    InitiateReverse,
+    SetCurrentHost
+};
 
 struct DeviceConnectInfo {
     std::uint32_t channel = 0;

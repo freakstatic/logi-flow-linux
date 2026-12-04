@@ -9,8 +9,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include <cerrno>
 #include <algorithm>
+#include <cerrno>
 #include <set>
 
 namespace logi::flow::cli {
@@ -47,8 +47,8 @@ namespace {
 
 template <typename SendFrame>
 Bytes advertiseClipboardText(const SendFrame& sendFrame, int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
-                             const std::string& localHostName, ClipboardSyncState& clipboardState,
-                             const Args& tokens, std::string* message) {
+                             const std::string& localHostName, ClipboardSyncState& clipboardState, const Args& tokens,
+                             std::string* message) {
     std::string hex = tokenValue(tokens, "hex");
     if (hex.empty())
         hex = tokenValue(tokens, "data");
@@ -85,15 +85,14 @@ Bytes advertiseClipboardText(const SendFrame& sendFrame, int sock, const Bytes& 
 
     if (message)
         *message = "sent ClipboardUpdatePacket clipboardId=" + clipboardId + " format=" + format +
-                   " bytes=" + std::to_string(data.size()) +
-                   "; waiting for GetFormatDataPacket";
+                   " bytes=" + std::to_string(data.size()) + "; waiting for GetFormatDataPacket";
     return {"ok " + (message ? *message : std::string("clipboard sent")) + "\n"};
 }
 
 template <typename SendFrame>
 Bytes advertiseClipboardFiles(const SendFrame& sendFrame, int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
-                              const std::string& localHostName, ClipboardSyncState& clipboardState,
-                              const Args& tokens, std::string* message) {
+                              const std::string& localHostName, ClipboardSyncState& clipboardState, const Args& tokens,
+                              std::string* message) {
     // Paths are sent as hex to preserve whitespace and avoid ambiguity in
     // the whitespace-delimited local control protocol. Keep file=<path>
     // for simple CLI callers for backwards compatibility.
@@ -123,7 +122,8 @@ Bytes advertiseClipboardFiles(const SendFrame& sendFrame, int sock, const Bytes&
     std::set<std::string> uniquePaths;
     std::uint64_t totalFileSize = 0;
     for (const auto& path : filePaths) {
-        if (path.empty() || path.size() > 4096 || path.find('\0') != std::string::npos || !uniquePaths.insert(path).second)
+        if (path.empty() || path.size() > 4096 || path.find('\0') != std::string::npos ||
+            !uniquePaths.insert(path).second)
             return {"error invalid or duplicate clipboard file path\n"};
         struct stat st{};
         UniqueFd source(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
@@ -144,7 +144,7 @@ Bytes advertiseClipboardFiles(const SendFrame& sendFrame, int sock, const Bytes&
         if (desc.fileName.empty() || desc.fileName == "." || desc.fileName == "..")
             return {"error invalid clipboard file name\n"};
         desc.filePath = path;
-        desc.lastStatusTime = static_cast<std::int64_t>(st.st_ctim.tv_sec);
+        desc.creationTime = static_cast<std::int64_t>(st.st_ctim.tv_sec);
         desc.lastWriteTime = static_cast<std::int64_t>(st.st_mtim.tv_sec);
         desc.lastAccessTime = static_cast<std::int64_t>(st.st_atim.tv_sec);
         desc.fileSize = static_cast<std::uint64_t>(st.st_size);
@@ -157,8 +157,8 @@ Bytes advertiseClipboardFiles(const SendFrame& sendFrame, int sock, const Bytes&
     if (token.empty())
         return {"error clipboard ID generation failed: " + error + "\n"};
     const std::string clipboardId = localHostName + token;
-    const Bytes updateFrame = makeClipboardUpdateFrame(localHostName, clipboardId, {"file"}, sessionKeyId, sessionKey,
-                                                       &error);
+    const Bytes updateFrame =
+        makeClipboardUpdateFrame(localHostName, clipboardId, {"file"}, sessionKeyId, sessionKey, &error);
     if (updateFrame.empty())
         return {"error ClipboardUpdate build/encrypt: " + error + "\n"};
     if (!sendFrame(updateFrame))
@@ -180,31 +180,33 @@ Bytes advertiseClipboardFiles(const SendFrame& sendFrame, int sock, const Bytes&
 }  // namespace
 
 Bytes sendClipboardControlFrames(AsyncSessionWriter& transport, const Bytes& sessionKeyId, const Bytes& sessionKey,
-                                 const std::string& localHostName, ClipboardSyncState& state,
-                                 const Args& tokens, std::string* message) {
+                                 const std::string& localHostName, ClipboardSyncState& state, const Args& tokens,
+                                 std::string* message) {
     return advertiseClipboardText([&transport](const Bytes& frame) { return transport.sendControlFrame(frame); },
-        transport.descriptor(), sessionKeyId, sessionKey, localHostName, state, tokens, message);
+                                  transport.descriptor(), sessionKeyId, sessionKey, localHostName, state, tokens,
+                                  message);
 }
 
 Bytes sendClipboardControlFrames(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
-                                 const std::string& localHostName, ClipboardSyncState& state,
-                                 const Args& tokens, std::string* message) {
-    return advertiseClipboardText([sock](const Bytes& frame) { return writeAll(sock, frame); },
-        sock, sessionKeyId, sessionKey, localHostName, state, tokens, message);
+                                 const std::string& localHostName, ClipboardSyncState& state, const Args& tokens,
+                                 std::string* message) {
+    return advertiseClipboardText([sock](const Bytes& frame) { return writeAll(sock, frame); }, sock, sessionKeyId,
+                                  sessionKey, localHostName, state, tokens, message);
 }
 
 Bytes sendClipboardFileControlFrames(AsyncSessionWriter& transport, const Bytes& sessionKeyId, const Bytes& sessionKey,
-                                     const std::string& localHostName, ClipboardSyncState& state,
-                                     const Args& tokens, std::string* message) {
+                                     const std::string& localHostName, ClipboardSyncState& state, const Args& tokens,
+                                     std::string* message) {
     return advertiseClipboardFiles([&transport](const Bytes& frame) { return transport.sendControlFrame(frame); },
-        transport.descriptor(), sessionKeyId, sessionKey, localHostName, state, tokens, message);
+                                   transport.descriptor(), sessionKeyId, sessionKey, localHostName, state, tokens,
+                                   message);
 }
 
 Bytes sendClipboardFileControlFrames(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
-                                     const std::string& localHostName, ClipboardSyncState& state,
-                                     const Args& tokens, std::string* message) {
-    return advertiseClipboardFiles([sock](const Bytes& frame) { return writeAll(sock, frame); },
-        sock, sessionKeyId, sessionKey, localHostName, state, tokens, message);
+                                     const std::string& localHostName, ClipboardSyncState& state, const Args& tokens,
+                                     std::string* message) {
+    return advertiseClipboardFiles([sock](const Bytes& frame) { return writeAll(sock, frame); }, sock, sessionKeyId,
+                                   sessionKey, localHostName, state, tokens, message);
 }
 
 Bytes sendClipboardGetFormatDataFrame(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
@@ -241,8 +243,8 @@ Bytes sendClipboardFormatDataReply(int sock, const Bytes& sessionKeyId, const By
     if (sock < 0 || sessionKeyId.empty() || sessionKey.empty())
         return {"error no active Flow session\n"};
 
-    if (clipboardId.empty() || clipboardState.localClipboardId != clipboardId ||
-        formatName.empty() || clipboardState.localFormat != formatName)
+    if (clipboardId.empty() || clipboardState.localClipboardId != clipboardId || formatName.empty() ||
+        clipboardState.localFormat != formatName)
         return {"error clipboard ID or format was not advertised\n"};
 
     const std::string& replyFormat = clipboardState.localFormat;
@@ -288,8 +290,8 @@ Bytes sendGetFileDescriptorsFrame(int sock, const Bytes& sessionKeyId, const Byt
 
 Bytes sendGetFileDataFrame(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey,
                            const std::string& localHostName, const std::string& clipboardId,
-                            const std::string& filePath, const logi::flow::lib::FileDescriptor& descriptor,
-                            std::string* message, std::string* requestIdOut) {
+                           const std::string& filePath, const logi::flow::lib::FileDescriptor& descriptor,
+                           std::string* message, std::string* requestIdOut) {
     if (requestIdOut)
         requestIdOut->clear();
     if (sock < 0 || sessionKeyId.empty() || sessionKey.empty())
@@ -335,9 +337,9 @@ Bytes sendFileDescriptorsReply(int sock, const Bytes& sessionKeyId, const Bytes&
 }
 
 Bytes sendFileDataReply(int sock, const Bytes& sessionKeyId, const Bytes& sessionKey, const std::string& localHostName,
-                         const std::string& clipboardId, const std::string& requestId, const std::string& filePath,
-                         const logi::flow::lib::FileDescriptor& descriptor, std::string* message,
-                         std::uint64_t startOffset, std::optional<std::uint32_t> requestedCount) {
+                        const std::string& clipboardId, const std::string& requestId, const std::string& filePath,
+                        const logi::flow::lib::FileDescriptor& descriptor, std::string* message,
+                        std::uint64_t startOffset, std::optional<std::uint32_t> requestedCount) {
     if (sock < 0 || sessionKeyId.empty() || sessionKey.empty())
         return {"error no active Flow session\n"};
 
@@ -348,7 +350,7 @@ Bytes sendFileDataReply(int sock, const Bytes& sessionKeyId, const Bytes& sessio
     // Re-open without following a replacement symlink, then verify the inode
     // still matches the file that was advertised.
     UniqueFd source(::open(filePath.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
-    struct stat st {};
+    struct stat st{};
     if (!source || fstat(source.get(), &st) != 0 || !S_ISREG(st.st_mode))
         return {"error cannot open advertised clipboard file\n"};
     if (st.st_size < 0 || static_cast<std::uint64_t>(st.st_size) > logi::flow::lib::kMaxClipboardFileSize)
@@ -358,8 +360,8 @@ Bytes sendFileDataReply(int sock, const Bytes& sessionKeyId, const Bytes& sessio
         return {"error clipboard file changed after it was advertised\n"};
     if (startOffset > size)
         return {"error requested clipboard file offset is out of range\n"};
-    const auto count = requestedCount.value_or(static_cast<std::uint32_t>(std::min<std::uint64_t>(
-        logi::flow::lib::kDefaultClipboardRequestedCount, size - startOffset)));
+    const auto count = requestedCount.value_or(static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(logi::flow::lib::kDefaultClipboardRequestedCount, size - startOffset)));
     if (count > logi::flow::lib::kDefaultClipboardRequestedCount)
         return {"error requested clipboard file range exceeds limit\n"};
     Bytes data(static_cast<std::size_t>(std::min<std::uint64_t>(count, size - startOffset)), '\0');

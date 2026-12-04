@@ -1,6 +1,7 @@
-#include "logi/flow/lib/FlowProtocol.hpp"
 #include "logi/flow/lib/ClipboardInflate.hpp"
+#include "logi/flow/lib/FlowProtocol.hpp"
 #include "logi/flow/lib/PlaintextPacket.hpp"
+
 #include "fixtures/SettingsCounterEvidence.hpp"
 
 #include <iostream>
@@ -82,8 +83,8 @@ void testMarconiFrameRejectsInvalidLengths() {
     // The field lengths sum to 2^32 + 27, which wraps to 27 in the upstream
     // CiphertextHeader::GetTotalLength() implementation. The actual frame has
     // only 27 content bytes after its CiphertextHeader.
-    const Bytes overflowingLength = makeSyntheticMarconiFrame(35, flow::kAesGcmNonceBytes, 0xffffffffu,
-                                                                flow::kAesGcmTagBytes);
+    const Bytes overflowingLength =
+        makeSyntheticMarconiFrame(35, flow::kAesGcmNonceBytes, 0xffffffffu, flow::kAesGcmTagBytes);
     require(!flow::parseMarconiFrame(overflowingLength, &frame, &error),
             "overflowing AES-GCM ciphertext length was accepted");
 }
@@ -114,8 +115,8 @@ void requireSettingsRow(const flow::SettingsRow& row, const ExpectedSettingsRow&
 }
 
 void testClipboardPayloadRoundTrips() {
-    const Bytes updateBody = flow::makeClipboardUpdateBody("desktop-pc", "0123456789abcdef0123456789abcdef",
-                                                           {"text/plain", "text/html"});
+    const Bytes updateBody =
+        flow::makeClipboardUpdateBody("desktop-pc", "0123456789abcdef0123456789abcdef", {"text/plain", "text/html"});
     auto updatePacket = flow::parseFarsPacketResult(updateBody);
     require(static_cast<bool>(updatePacket), "ClipboardUpdatePacket body did not parse");
     require(updatePacket.value().klass == "ClipboardUpdatePacket", "ClipboardUpdatePacket class mismatch");
@@ -145,9 +146,8 @@ void testClipboardPayloadRoundTrips() {
     require(formatPacket.value().klass == "FormatDataPacket", "FormatDataPacket class mismatch");
 
     auto formatResult = flow::parseFormatDataPayloadResult(formatPacket.value().payload);
-    require(static_cast<bool>(formatResult),
-            "FormatDataPacket Result payload did not parse: " +
-                (formatResult ? std::string{} : formatResult.error().message()));
+    require(static_cast<bool>(formatResult), "FormatDataPacket Result payload did not parse: " +
+                                                 (formatResult ? std::string{} : formatResult.error().message()));
     require(formatResult.value().hostName == "desktop-pc", "FormatDataPacket Result host mismatch");
     require(formatResult.value().clipboardId == "0123456789abcdef0123456789abcdef",
             "FormatDataPacket Result clipboardId mismatch");
@@ -160,32 +160,30 @@ void testClipboardPayloadRoundTrips() {
     require(flow::parseFormatDataPayload(formatPacket.value().payload, &parsedFormat),
             "FormatDataPacket payload did not parse");
     require(parsedFormat.hostName == "desktop-pc", "FormatDataPacket host mismatch");
-    require(parsedFormat.clipboardId == "0123456789abcdef0123456789abcdef",
-            "FormatDataPacket clipboardId mismatch");
-    require(parsedFormat.requestId == "fedcba9876543210fedcba9876543210",
-            "FormatDataPacket requestId mismatch");
+    require(parsedFormat.clipboardId == "0123456789abcdef0123456789abcdef", "FormatDataPacket clipboardId mismatch");
+    require(parsedFormat.requestId == "fedcba9876543210fedcba9876543210", "FormatDataPacket requestId mismatch");
     require(parsedFormat.formatName == "text/plain", "FormatDataPacket format mismatch");
     require(parsedFormat.data == formatData, "FormatDataPacket data mismatch");
 
     const Bytes largeText(20 * 1024 * 1024, 't');
-    const Bytes largeTextBody = flow::makeFormatDataBody(
-        "desktop-pc", "0123456789abcdef0123456789abcdef", "large-text-request", "text/plain", largeText);
+    const Bytes largeTextBody = flow::makeFormatDataBody("desktop-pc", "0123456789abcdef0123456789abcdef",
+                                                         "large-text-request", "text/plain", largeText);
     const auto largeTextPacket = flow::parseFarsPacketResult(largeTextBody);
     require(static_cast<bool>(largeTextPacket), "large FormatDataPacket body did not parse");
     const auto largeTextResult = flow::parseFormatDataPayloadResult(largeTextPacket.value().payload);
     require(static_cast<bool>(largeTextResult), "large FormatDataPacket text did not decompress");
     require(largeTextResult.value().data == largeText, "large FormatDataPacket text was corrupted");
 
-    const Bytes emptyTextBody = flow::makeFormatDataBody(
-        "desktop-pc", "0123456789abcdef0123456789abcdef", "empty-text-request", "text/plain", {});
+    const Bytes emptyTextBody = flow::makeFormatDataBody("desktop-pc", "0123456789abcdef0123456789abcdef",
+                                                         "empty-text-request", "text/plain", {});
     const auto emptyTextPacket = flow::parseFarsPacketResult(emptyTextBody);
     require(static_cast<bool>(emptyTextPacket), "empty FormatDataPacket body did not parse");
     const auto emptyTextResult = flow::parseFormatDataPayloadResult(emptyTextPacket.value().payload);
     require(static_cast<bool>(emptyTextResult), "empty FormatDataPacket text did not decompress");
     require(emptyTextResult.value().data.empty(), "empty FormatDataPacket text was not preserved");
 
-    Bytes malformedTextBody = flow::makeFormatDataBody(
-        "desktop-pc", "0123456789abcdef0123456789abcdef", "bad-text-request", "text/plain", "compressed text");
+    Bytes malformedTextBody = flow::makeFormatDataBody("desktop-pc", "0123456789abcdef0123456789abcdef",
+                                                       "bad-text-request", "text/plain", "compressed text");
     const Bytes validCompressedText = flow::deflateClipboardPayload("compressed text");
     const auto compressedOffset = malformedTextBody.rfind(validCompressedText);
     require(compressedOffset != Bytes::npos, "compressed text bytes not found in FormatDataPacket");
@@ -212,8 +210,7 @@ void testClipboardPayloadRoundTrips() {
     require(parsedGetFormat.hostName == "desktop-pc", "GetFormatDataPacket host mismatch");
     require(parsedGetFormat.clipboardId == "0123456789abcdef0123456789abcdef",
             "GetFormatDataPacket clipboardId mismatch");
-    require(parsedGetFormat.requestId == "fedcba9876543210fedcba9876543210",
-            "GetFormatDataPacket requestId mismatch");
+    require(parsedGetFormat.requestId == "fedcba9876543210fedcba9876543210", "GetFormatDataPacket requestId mismatch");
     require(parsedGetFormat.formatName == "text/plain", "GetFormatDataPacket format mismatch");
 
     require(flow::classifyClipboardPacket("ClipboardUpdatePacket") == flow::ClipboardPacketKind::Update,
@@ -249,9 +246,9 @@ void testClipboardFrameRoundTrips() {
         return std::tuple<std::string, Bytes, std::string>{innerClass, innerPayload, ownerHost};
     };
 
-    const Bytes getFormatFrame = flow::makeGetFormatDataFrame(
-        "desktop-pc", "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210", "text/plain",
-        sessionKeyId, sessionKey, &error);
+    const Bytes getFormatFrame = flow::makeGetFormatDataFrame("desktop-pc", "0123456789abcdef0123456789abcdef",
+                                                              "fedcba9876543210fedcba9876543210", "text/plain",
+                                                              sessionKeyId, sessionKey, &error);
     require(!getFormatFrame.empty(), "GetFormatData frame build failed: " + error);
     auto [getClass, getPayload, getOwner] = decryptClipboardFrame(getFormatFrame);
     require(getClass == "GetFormatDataPacket", "GetFormatData frame inner class mismatch");
@@ -262,13 +259,12 @@ void testClipboardFrameRoundTrips() {
     require(parsedGetFormat.hostName == "desktop-pc", "GetFormatData frame host mismatch");
     require(parsedGetFormat.clipboardId == "0123456789abcdef0123456789abcdef",
             "GetFormatData frame clipboardId mismatch");
-    require(parsedGetFormat.requestId == "fedcba9876543210fedcba9876543210",
-            "GetFormatData frame requestId mismatch");
+    require(parsedGetFormat.requestId == "fedcba9876543210fedcba9876543210", "GetFormatData frame requestId mismatch");
     require(parsedGetFormat.formatName == "text/plain", "GetFormatData frame format mismatch");
 
-    const Bytes formatFrame = flow::makeFormatDataFrame(
-        "desktop-pc", "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210", "text/plain",
-        "clipboard data", sessionKeyId, sessionKey, &error);
+    const Bytes formatFrame =
+        flow::makeFormatDataFrame("desktop-pc", "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210",
+                                  "text/plain", "clipboard data", sessionKeyId, sessionKey, &error);
     require(!formatFrame.empty(), "FormatData frame build failed: " + error);
     auto [formatClass, formatPayload, formatOwner] = decryptClipboardFrame(formatFrame);
     require(formatClass == "FormatDataPacket", "FormatData frame inner class mismatch");
@@ -276,10 +272,8 @@ void testClipboardFrameRoundTrips() {
     flow::FormatDataPayload parsedFormat;
     require(flow::parseFormatDataPayload(formatPayload, &parsedFormat), "FormatData frame inner payload parse failed");
     require(parsedFormat.hostName == "desktop-pc", "FormatData frame host mismatch");
-    require(parsedFormat.clipboardId == "0123456789abcdef0123456789abcdef",
-            "FormatData frame clipboardId mismatch");
-    require(parsedFormat.requestId == "fedcba9876543210fedcba9876543210",
-            "FormatData frame requestId mismatch");
+    require(parsedFormat.clipboardId == "0123456789abcdef0123456789abcdef", "FormatData frame clipboardId mismatch");
+    require(parsedFormat.requestId == "fedcba9876543210fedcba9876543210", "FormatData frame requestId mismatch");
     require(parsedFormat.formatName == "text/plain", "FormatData frame format mismatch");
     require(parsedFormat.data == "clipboard data", "FormatData frame data mismatch");
 }
@@ -304,8 +298,8 @@ void testFileClipboardPayloadRoundTrips() {
     require(descriptors.value().descriptors[0].filePath == descriptor.filePath,
             "FileDescriptorsPacket path with spaces mismatch");
 
-    const Bytes getDataBody = flow::makeGetFileDataBody("desktop-pc", "clipboard-id", "request-id",
-                                                        descriptor.filePath, descriptor);
+    const Bytes getDataBody =
+        flow::makeGetFileDataBody("desktop-pc", "clipboard-id", "request-id", descriptor.filePath, descriptor);
     const auto getDataPacket = flow::parseFarsPacketResult(getDataBody);
     require(static_cast<bool>(getDataPacket), "GetFileDataPacket body did not parse");
     auto getData = flow::parseGetFileDataPayloadResult(getDataPacket.value().payload);
@@ -316,8 +310,8 @@ void testFileClipboardPayloadRoundTrips() {
 
     const Bytes content = "hello file data";
     descriptor.fileSize = content.size();
-    const Bytes fileDataBody = flow::makeFileDataBody("desktop-pc", "clipboard-id", "request-id",
-                                                      descriptor.filePath, descriptor, content);
+    const Bytes fileDataBody =
+        flow::makeFileDataBody("desktop-pc", "clipboard-id", "request-id", descriptor.filePath, descriptor, content);
     const auto fileDataPacket = flow::parseFarsPacketResult(fileDataBody);
     require(static_cast<bool>(fileDataPacket), "FileDataPacket body did not parse");
     auto fileData = flow::parseFileDataPayloadResult(fileDataPacket.value().payload);
@@ -452,9 +446,9 @@ void testRemoveFromFlowSettingsPacketIsRecognized() {
     require(!rows[0].isCompact && rows[0].channel == 0 && rows[0].keyboardChannel == 0xffffffffu,
             "remove-from-flow full channel-0 row shape mismatch");
     require(rows[0].hostName == marker, "remove-from-flow compact local marker mismatch");
-    require(!rows[1].isCompact && rows[1].channel == 1 &&
-                rows[1].keyboardChannel == flow::unsetSettingsKeyboardChannel(),
-            "remove-from-flow channel-1 row shape mismatch");
+    require(
+        !rows[1].isCompact && rows[1].channel == 1 && rows[1].keyboardChannel == flow::unsetSettingsKeyboardChannel(),
+        "remove-from-flow channel-1 row shape mismatch");
     require(rows[1].hostName == marker, "remove-from-flow peer marker mismatch");
     require(!rows[2].isCompact && rows[2].channel == 2 &&
                 rows[2].keyboardChannel == flow::unsetSettingsKeyboardChannel() && rows[2].hostName.empty(),
@@ -506,13 +500,12 @@ void testPlaceholderSettingsPacketParsesCompactAndFullRows() {
 void testSettingsReplyAcceptsVacantThirdFlowSlot() {
     const std::vector<flow::SettingsRow> observedRows{
         {.isCompact = false, .channel = 0, .keyboardChannel = 0xffffffffu, .hostName = "desktop-pc", .enabled = 1},
-        {.isCompact = false, .channel = 1, .keyboardChannel = 0xffffffffu,
-         .hostName = "DESKTOP-BHSEAP9", .enabled = 1},
+        {.isCompact = false, .channel = 1, .keyboardChannel = 0xffffffffu, .hostName = "DESKTOP-BHSEAP9", .enabled = 1},
         {.isCompact = false, .channel = 2, .keyboardChannel = 0xffffffffu, .hostName = "", .enabled = 1},
     };
     // Row topology observed from Windows on 2026-10-18, not a captured payload.
-    const auto body = flow::makeSettingsBodyFromTemplateRows(
-        observedRows, "desktop-pc", 0, 0xffffffffu, "DESKTOP-BHSEAP9", 1, 0xffffffffu, 15999, true, true);
+    const auto body = flow::makeSettingsBodyFromTemplateRows(observedRows, "desktop-pc", 0, 0xffffffffu,
+                                                             "DESKTOP-BHSEAP9", 1, 0xffffffffu, 15999, true, true);
     const auto packet = flow::parseFarsPacketResult(body);
     require(static_cast<bool>(packet), "vacant-slot Settings body did not parse");
     const auto rows = flow::parseSettingsRows(packet.value().payload);
@@ -520,14 +513,15 @@ void testSettingsReplyAcceptsVacantThirdFlowSlot() {
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const auto& expected = observedRows[i];
         requireSettingsRow(rows[i],
-                           {.isCompact = expected.isCompact, .channel = expected.channel,
-                            .keyboardChannel = expected.keyboardChannel, .hostName = expected.hostName,
+                           {.isCompact = expected.isCompact,
+                            .channel = expected.channel,
+                            .keyboardChannel = expected.keyboardChannel,
+                            .hostName = expected.hostName,
                             .enabled = expected.enabled},
                            "vacant-slot Settings row " + std::to_string(i));
     }
     const auto plan = flow::analyzeSettingsReplyPlan(rows, "desktop-pc", 0, "DESKTOP-BHSEAP9", 1);
-    require(plan.action == flow::SettingsReplyPlan::Action::Reply && plan.peerRowConfirmed &&
-                !plan.duplicateLocalRows,
+    require(plan.action == flow::SettingsReplyPlan::Action::Reply && plan.peerRowConfirmed && !plan.duplicateLocalRows,
             "vacant third Flow slot blocked the two occupied peer rows");
     require(plan.localChannel.value() == 0 && plan.peerChannel.value() == 1,
             "vacant-slot reply changed occupied Flow channels");
@@ -581,23 +575,21 @@ void testSettingsReplyAcceptsOccupiedThirdFlowSlot() {
     const auto plan = flow::analyzeSettingsReplyPlan(observedRows, "desktop-pc", 0, "DESKTOP-BHSEAP9", 1);
     require(plan.action == flow::SettingsReplyPlan::Action::Reply && plan.peerRowConfirmed && !plan.duplicateLocalRows,
             "occupied third Flow slot blocked confirmation of the observed peer rows");
-    require(plan.localChannel.value() == 0 && plan.peerChannel.value() == 1 &&
-                plan.peerKeyboardChannel.value() == 1,
+    require(plan.localChannel.value() == 0 && plan.peerChannel.value() == 1 && plan.peerKeyboardChannel.value() == 1,
             "occupied third-slot reply changed peer channel mapping");
-    const auto reply = flow::makeSettingsBodyFromTemplateRows(observedRows, "desktop-pc", 0, 0,
-        "DESKTOP-BHSEAP9", 1, 1, 16018, true, true);
+    const auto reply = flow::makeSettingsBodyFromTemplateRows(observedRows, "desktop-pc", 0, 0, "DESKTOP-BHSEAP9", 1, 1,
+                                                              16018, true, true);
     const auto decoded = flow::parseFarsPacketResult(reply);
     require(static_cast<bool>(decoded), "occupied third-slot reply did not serialize");
     const auto rows = flow::parseSettingsRows(decoded.value().payload);
-    require(rows.size() == 3 && rows[0].channel == 0 && rows[0].keyboardChannel == 0 &&
-                rows[2].channel == 2 && rows[2].keyboardChannel == 2 &&
-                rows[2].hostName == "dinm1H85271XBC" && rows[2].enabled == 1 &&
+    require(rows.size() == 3 && rows[0].channel == 0 && rows[0].keyboardChannel == 0 && rows[2].channel == 2 &&
+                rows[2].keyboardChannel == 2 && rows[2].hostName == "dinm1H85271XBC" && rows[2].enabled == 1 &&
                 flow::settingsCounterFromPayload(decoded.value().payload, 0) == 16018,
             "reply did not preserve the third peer and explicit keyboard channel zero");
     auto requireUnconfirmed = [&](const auto& incomplete) {
         const auto rejected = flow::analyzeSettingsReplyPlan(incomplete, "desktop-pc", 0, "DESKTOP-BHSEAP9", 1);
-        require(rejected.action != flow::SettingsReplyPlan::Action::Reply ||
-                    !rejected.peerRowConfirmed || rejected.duplicateLocalRows,
+        require(rejected.action != flow::SettingsReplyPlan::Action::Reply || !rejected.peerRowConfirmed ||
+                    rejected.duplicateLocalRows,
                 "malformed occupied-third-slot topology confirmed a peer");
     };
     for (const auto& host : {"", "desktop-pc", "DESKTOP-BHSEAP9", "--remove", "--remove-from-flow"}) {
@@ -655,9 +647,9 @@ void testObservedSettingsCounterExchanges() {
     };
     const auto corrected = decode(settings_evidence::reconciliation);
     for (const auto& rows : corrected)
-        require(rows.size() == 3 && rows[0].channel == 0 && rows[0].hostName.empty() &&
-                    rows[1].channel == 1 && rows[2].channel == 2 &&
-                    rows[1].hostName == "DESKTOP-BHSEAP9" && rows[2].hostName == "dinm1H85271XBC",
+        require(rows.size() == 3 && rows[0].channel == 0 && rows[0].hostName.empty() && rows[1].channel == 1 &&
+                    rows[2].channel == 2 && rows[1].hostName == "DESKTOP-BHSEAP9" &&
+                    rows[2].hostName == "dinm1H85271XBC",
                 "Settings correction evidence topology changed");
     require(corrected[0][1].keyboardChannel == 1 && corrected[0][2].keyboardChannel == 0xffffffffu &&
                 corrected[1][1].keyboardChannel == 0xffffffffu && corrected[1][2].keyboardChannel == 2,
@@ -681,8 +673,7 @@ void testObservedSettingsCounterExchanges() {
             "observed 15706/15707 response and keyboard correction changed");
 
     const auto nonAdjacent = decode(settings_evidence::nonAdjacent);
-    require(nonAdjacent[0].size() == 3 && nonAdjacent[1].size() == 3,
-            "nonadjacent-counter evidence rows missing");
+    require(nonAdjacent[0].size() == 3 && nonAdjacent[1].size() == 3, "nonadjacent-counter evidence rows missing");
     for (std::size_t i = 0; i < nonAdjacent[0].size(); ++i) {
         const auto& a = nonAdjacent[0][i];
         const auto& b = nonAdjacent[1][i];
@@ -757,8 +748,7 @@ void testTemplateReplyPreservesChannelZeroTopology() {
             "channel-zero template compact local row mismatch");
     require(replyRows[1].channel == 1 && replyRows[1].hostName.empty() && replyRows[1].keyboardChannel == 0xffffffffu,
             "channel-zero template gap row mismatch");
-    require(replyRows[2].channel == 2 && replyRows[2].hostName == "dinm1H85271XBC" &&
-                replyRows[2].keyboardChannel == 2,
+    require(replyRows[2].channel == 2 && replyRows[2].hostName == "dinm1H85271XBC" && replyRows[2].keyboardChannel == 2,
             "channel-zero template peer row mismatch");
 }
 
@@ -786,8 +776,9 @@ void testTemplateReplyPreservesNoKeyboardPlaceholder() {
 
     const auto replyRows = flow::parseSettingsRows(packet.value().payload);
     require(replyRows.size() == 3, "no-keyboard template reply rows count mismatch");
-    require(!replyRows[0].isCompact && replyRows[0].keyboardChannel == 0xffffffffu && replyRows[0].hostName == "desktop-pc",
-            "no-keyboard template compact local row mismatch");
+    require(
+        !replyRows[0].isCompact && replyRows[0].keyboardChannel == 0xffffffffu && replyRows[0].hostName == "desktop-pc",
+        "no-keyboard template compact local row mismatch");
     require(replyRows[1].channel == 1 && replyRows[1].hostName.empty() && replyRows[1].keyboardChannel == 0xffffffffu,
             "no-keyboard template gap row mismatch");
     require(replyRows[2].channel == 2 && replyRows[2].hostName == "dinm1H85271XBC" &&
@@ -808,8 +799,8 @@ void testTemplateReplyPreservesChannelOneTopology() {
     require(ok, "channel-one template payload decode failed");
     const auto rows = flow::parseSettingsRows(settledPayload);
 
-    const Bytes body =
-        flow::makeSettingsBodyFromTemplateRows(rows, "DESKTOP-BHSEAP9", 1, 1, "dinm1H85271XBC", 2, 2, 15888, true, true);
+    const Bytes body = flow::makeSettingsBodyFromTemplateRows(rows, "DESKTOP-BHSEAP9", 1, 1, "dinm1H85271XBC", 2, 2,
+                                                              15888, true, true);
     auto packet = flow::parseFarsPacketResult(body);
     require(static_cast<bool>(packet), "channel-one template SettingsPacket body did not parse");
     const auto replyRows = flow::parseSettingsRows(packet.value().payload);
@@ -819,8 +810,7 @@ void testTemplateReplyPreservesChannelOneTopology() {
     require(
         replyRows[1].channel == 1 && replyRows[1].hostName == "DESKTOP-BHSEAP9" && replyRows[1].keyboardChannel == 1,
         "channel-one template local row mismatch");
-    require(replyRows[2].channel == 2 && replyRows[2].hostName == "dinm1H85271XBC" &&
-                replyRows[2].keyboardChannel == 2,
+    require(replyRows[2].channel == 2 && replyRows[2].hostName == "dinm1H85271XBC" && replyRows[2].keyboardChannel == 2,
             "channel-one template peer row mismatch");
 }
 
@@ -858,7 +848,8 @@ void testSettledChannelZeroPairingFixture() {
                        {.isCompact = false, .channel = 1, .keyboardChannel = 0xffffffffu, .hostName = "", .enabled = 1},
                        "settled channel-zero gap row");
     requireSettingsRow(
-        replyRows[2], {.isCompact = false, .channel = 2, .keyboardChannel = 2, .hostName = "dinm1H85271XBC", .enabled = 1},
+        replyRows[2],
+        {.isCompact = false, .channel = 2, .keyboardChannel = 2, .hostName = "dinm1H85271XBC", .enabled = 1},
         "settled channel-zero peer row");
 }
 
@@ -878,8 +869,7 @@ void testMixedChannelZeroPlaceholderPeerFixture() {
     require(peerRows.size() == 3, "mixed channel-zero placeholder rows count mismatch");
 
     const auto plan = flow::analyzeSettingsReplyPlan(peerRows, "desktop-pc", 0, "dinm1H85271XBC", 2);
-    require(plan.action == flow::SettingsReplyPlan::Action::Reply,
-            "mixed channel-zero placeholder should reply");
+    require(plan.action == flow::SettingsReplyPlan::Action::Reply, "mixed channel-zero placeholder should reply");
     require(plan.localChannel.value() == 0, "mixed channel-zero local channel mismatch");
     require(plan.localKeyboardChannel.value() == 1, "mixed channel-zero local keyboard mismatch");
     require(plan.peerChannel.value() == 2, "mixed channel-zero peer channel mismatch");
@@ -916,7 +906,7 @@ void testTemplateReplyPreservesChannelTwoTopology() {
 }  // namespace
 
 int main() {
-    flow::setConfiguredKeyboardIdentity(flow::hexToBytes("0006b35b42c45736")); // Explicit historical fixture.
+    flow::setConfiguredKeyboardIdentity(flow::hexToBytes("0006b35b42c45736"));  // Explicit historical fixture.
     bool defaultIdentityOk = false;
     const Bytes defaultIdentity = flow::hexToBytes("0006b0234c477493", &defaultIdentityOk);
     require(defaultIdentityOk, "default identity decode failed");

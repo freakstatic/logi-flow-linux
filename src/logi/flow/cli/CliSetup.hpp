@@ -1,9 +1,9 @@
 #pragma once
 
 #include "logi/flow/cli/CliCommandOptions.hpp"
+#include "logi/flow/cli/CliTypes.hpp"
 #include "logi/flow/cli/DaemonSettings.hpp"
 #include "logi/flow/cli/HidSwitch.hpp"
-#include "logi/flow/cli/CliTypes.hpp"
 
 #include <functional>
 #include <istream>
@@ -30,7 +30,7 @@ struct SetupRuntime {
     std::function<void(std::ostream&)> reportInputDevicePermissions;
 };
 
-int runSetup(const SetupOptions& options, SetupRuntime& runtime, std::istream& in, std::ostream& out,
-             std::ostream& err, bool* startDaemon = nullptr);
+int runSetup(const SetupOptions& options, SetupRuntime& runtime, std::istream& in, std::ostream& out, std::ostream& err,
+             bool* startDaemon = nullptr);
 
 }  // namespace logi::flow::cli

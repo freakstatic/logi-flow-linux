@@ -37,8 +37,10 @@ bool await(const std::function<bool()>& done, int timeoutMs = 3000) {
 void statusContract() {
     const control::FlowStatus status{control::FlowMove{7, 0, 0.25}, control::SwitchAcknowledgement{8, 2}};
     const auto text = control::formatFlowStatus(status);
-    require(text == " peerFlow.seq=7 peerFlow.direction=0 peerFlow.position=0.250000 peerFlow.ackSeq=8 peerFlow.ackTarget=2",
-            "control field formatting changed");
+    require(
+        text ==
+            " peerFlow.seq=7 peerFlow.direction=0 peerFlow.position=0.250000 peerFlow.ackSeq=8 peerFlow.ackTarget=2",
+        "control field formatting changed");
     const auto parsed = ui::parseFlowStatus(ui::parseStatusLine(QString::fromStdString("ok" + text + "\n")));
     require(parsed.move && parsed.move->sequence == 7 && parsed.move->direction == 0 && parsed.move->position == 0.25,
             "daemon movement fields do not reach the UI model");
@@ -60,14 +62,20 @@ void controlClient() {
     ui::DaemonControlClient client;
     int completions = 0;
     ui::DaemonControlReply reply;
-    auto complete = [&](ui::DaemonControlReply result) { ++completions; reply = std::move(result); };
+    auto complete = [&](ui::DaemonControlReply result) {
+        ++completions;
+        reply = std::move(result);
+    };
     QByteArray command;
     QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
         auto* socket = server.nextPendingConnection();
         QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket, &command] {
             command += socket->readAll();
             socket->write("ok frag");
-            QTimer::singleShot(10, socket, [socket] { socket->write("mented\n"); socket->disconnectFromHost(); });
+            QTimer::singleShot(10, socket, [socket] {
+                socket->write("mented\n");
+                socket->disconnectFromHost();
+            });
         });
         QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
     });
@@ -84,7 +92,7 @@ void controlClient() {
     QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
         auto* socket = server.nextPendingConnection();
         QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket] {
-            socket->readAll(); // Closing with unread request bytes can reset/truncate TCP.
+            socket->readAll();  // Closing with unread request bytes can reset/truncate TCP.
             socket->write(QByteArray(ui::DaemonControlClient::kMaxResponseBytes + 1, 'x'));
             socket->disconnectFromHost();
         });

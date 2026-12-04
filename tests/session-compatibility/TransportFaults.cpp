@@ -1,7 +1,6 @@
 // Linker interposition ONLY in logi-flow-session-test-peer. Production binaries
 // have neither these hooks nor the environment variable/file control surface.
 #include <arpa/inet.h>
-#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -11,6 +10,7 @@
 #include <cstdlib>
 #include <deque>
 #include <fstream>
+#include <poll.h>
 #include <string>
 #include <thread>
 
@@ -100,7 +100,7 @@ void readGate() {
 extern "C" ssize_t __wrap_send(int fd, const void* data, size_t length, int flags) {
     const int entryErrno = errno;
     const auto sendReal = [&](size_t size) {
-        errno = entryErrno; // File/socket inspection must not alter unarmed behavior.
+        errno = entryErrno;  // File/socket inspection must not alter unarmed behavior.
         return __real_send(fd, data, size, flags);
     };
     if (path("fault.plan").empty() || !isLoopbackFlowSocket(fd))
@@ -154,7 +154,7 @@ extern "C" int __wrap_poll(pollfd* fds, nfds_t count, int timeout) {
     }
     if (count == 1 && fds[0].fd == gateFd && (fds[0].events & POLLIN)) {
         gateFd = -1;
-        readGate(); // Parent queues data before releasing the real poll.
+        readGate();  // Parent queues data before releasing the real poll.
     }
     errno = entryErrno;
     return __real_poll(fds, count, timeout);

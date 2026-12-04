@@ -16,10 +16,10 @@ std::optional<AdvertiseRequest> parseAdvertiseRequest(const Args& tokens, Bytes*
         error->clear();
     AdvertiseRequest request;
     request.peerAddress = tokenValue(tokens, "peer");
-    request.forcePair = std::find(tokens.begin(), tokens.end(), "pair") != tokens.end();
-    request.postRemove = std::find(tokens.begin(), tokens.end(), "after-remove") != tokens.end() ||
-                         std::find(tokens.begin(), tokens.end(), "post-remove") != tokens.end();
-    if (std::find(tokens.begin(), tokens.end(), "stop") != tokens.end()) {
+    request.forcePair = std::ranges::find(tokens, "pair") != tokens.end();
+    request.postRemove = std::ranges::find(tokens, "after-remove") != tokens.end() ||
+                         std::ranges::find(tokens, "post-remove") != tokens.end();
+    if (std::ranges::find(tokens, "stop") != tokens.end()) {
         request.mode = AdvertiseMode::Stop;
         return request;
     }
@@ -82,7 +82,8 @@ Bytes AdvertiseCommandPolicy::apply(const AdvertiseRequest& request) {
     // discovery-driven queue deliberately won't choose a pairing target. Seed
     // the outbound attempt here, just as for an explicit control peer address.
     const auto pairingTarget = request.peerAddress.empty() ? peerAddress : request.peerAddress;
-    const bool pairInsteadOfSavedReconnect = request.forcePair || request.postRemove || (peerState.valid && noReconnect);
+    const bool pairInsteadOfSavedReconnect =
+        request.forcePair || request.postRemove || (peerState.valid && noReconnect);
     if (pairInsteadOfSavedReconnect) {
         if (peerState.valid) {
             out << (request.forcePair ? "forcing" : "starting") << " pairing advertise; clearing saved peer "
@@ -105,8 +106,8 @@ Bytes AdvertiseCommandPolicy::apply(const AdvertiseRequest& request) {
         connection.advertisePeerAddress = request.peerAddress;
         connection.pendingOutboundPeer = pairingTarget;
         if (adState.pairAdvertiseAfterRemove && pairingTarget.empty()) {
-            adState.pairAdvertiseDiscoveryOnlyUntilMs = std::min<std::int64_t>(
-                adState.untilMs, elapsedMs(daemonStart) + kPairAdvertiseDiscoveryPreferMs);
+            adState.pairAdvertiseDiscoveryOnlyUntilMs =
+                std::min<std::int64_t>(adState.untilMs, elapsedMs(daemonStart) + kPairAdvertiseDiscoveryPreferMs);
             out << "pairing advertise is using post-remove handshake mode from control flag\n";
             out << "pairing advertise after remove will briefly prefer InitiateDiscovery before beacon "
                    "fallback\n";
@@ -117,7 +118,8 @@ Bytes AdvertiseCommandPolicy::apply(const AdvertiseRequest& request) {
         return "ok advertising=1 pairing=1 forcePair=" + std::string(request.forcePair ? "1" : "0") +
                " postRemove=" + std::string(adState.pairAdvertiseAfterRemove ? "1" : "0") +
                " advertiseRemainingMs=" + std::to_string(adState.advertiseRemainingMs(daemonStart)) +
-               (connection.advertisePeerAddress.empty() ? std::string{} : " peer=" + connection.advertisePeerAddress) + "\n";
+               (connection.advertisePeerAddress.empty() ? std::string{} : " peer=" + connection.advertisePeerAddress) +
+               "\n";
     }
     if (peerState.valid) {
         adState.pairAdvertise = false;
@@ -126,7 +128,8 @@ Bytes AdvertiseCommandPolicy::apply(const AdvertiseRequest& request) {
         connection.savedPeerPresenceEnabled = true;
         connection.savedPeerReconnectEnabled = !noReconnect;
         connection.advertisePeerAddress.clear();
-        if (connection.savedPeerReconnectEnabled && !peerState.peerAddress.empty() && connection.pendingOutboundPeer.empty()) {
+        if (connection.savedPeerReconnectEnabled && !peerState.peerAddress.empty() &&
+            connection.pendingOutboundPeer.empty()) {
             connection.pendingOutboundPeer = peerState.peerAddress;
             connection.queuedSavedPeerOutbound = true;
             out << "queued saved-peer reconnect to " << peerState.peerAddress << " after advertise\n";
@@ -148,8 +151,8 @@ Bytes AdvertiseCommandPolicy::apply(const AdvertiseRequest& request) {
     if (adState.pairAdvertiseAfterRemove)
         out << "pairing advertise is using post-remove handshake mode from control flag\n";
     if (adState.pairAdvertiseAfterRemove && pairingTarget.empty()) {
-        adState.pairAdvertiseDiscoveryOnlyUntilMs = std::min<std::int64_t>(
-            adState.untilMs, elapsedMs(daemonStart) + kPairAdvertiseDiscoveryPreferMs);
+        adState.pairAdvertiseDiscoveryOnlyUntilMs =
+            std::min<std::int64_t>(adState.untilMs, elapsedMs(daemonStart) + kPairAdvertiseDiscoveryPreferMs);
         out << "pairing advertise after remove will briefly prefer InitiateDiscovery before beacon fallback\n";
     } else {
         adState.pairAdvertiseDiscoveryOnlyUntilMs = 0;
@@ -157,7 +160,8 @@ Bytes AdvertiseCommandPolicy::apply(const AdvertiseRequest& request) {
     broadcastPresence();
     return "ok advertising=1 pairing=1 postRemove=" + std::string(adState.pairAdvertiseAfterRemove ? "1" : "0") +
            " advertiseRemainingMs=" + std::to_string(adState.advertiseRemainingMs(daemonStart)) +
-           (connection.advertisePeerAddress.empty() ? std::string{} : " peer=" + connection.advertisePeerAddress) + "\n";
+           (connection.advertisePeerAddress.empty() ? std::string{} : " peer=" + connection.advertisePeerAddress) +
+           "\n";
 }
 
 }  // namespace logi::flow::cli

@@ -15,13 +15,13 @@ InboundAdmission InboundPeerPolicy::evaluate(const std::string& address) const {
     bool knownPeer = peer.valid && peer.peerAddress == address;
     if (!knownPeer) {
         const auto saved = loadSavedPeers(config.stateFile);
-        knownPeer = std::any_of(saved.peers.begin(), saved.peers.end(), [&](const auto& savedPeer) {
-            return savedPeer.peerAddress == address;
-        });
+        knownPeer =
+            std::ranges::any_of(saved.peers, [&](const auto& savedPeer) { return savedPeer.peerAddress == address; });
     }
     const bool pairingWindow = advertising.pairingAdvertiseActive(daemonStart) ||
-        (!config.manualAdvertise && !peer.valid && advertising.advertisingActive(daemonStart));
-    const bool requestedAddress = (peerAddress.empty() || peerAddress == address) &&
+                               (!config.manualAdvertise && !peer.valid && advertising.advertisingActive(daemonStart));
+    const bool requestedAddress =
+        (peerAddress.empty() || peerAddress == address) &&
         (connection.advertisePeerAddress.empty() || connection.advertisePeerAddress == address);
     if (!knownPeer && !(pairingWindow && requestedAddress)) {
         out << "rejected unknown inbound Flow peer " << address << "; explicit pairing is required\n";

@@ -34,7 +34,13 @@ HidppIoResult exchangeHidpp(int fd, std::uint8_t deviceIndex, std::uint8_t featu
         return {HidppIoStatus::WriteFailed, {}, EBADF};
     std::array<unsigned char, 64> buf{};
     for (int i = 0; i < 16; ++i) {
-        if (!fdReadable(fd, 0) || read(fd, buf.data(), buf.size()) <= 0)
+        if (!fdReadable(fd, 0))
+            break;
+        ssize_t drained = 0;
+        do {
+            drained = read(fd, buf.data(), buf.size());
+        } while (drained < 0 && errno == EINTR);
+        if (drained <= 0)
             break;
     }
     std::array<unsigned char, 20> report{};
@@ -43,10 +49,22 @@ HidppIoResult exchangeHidpp(int fd, std::uint8_t deviceIndex, std::uint8_t featu
     report[2] = featureIndex;
     report[3] = (function & 0xf0) | 0x08;
     std::copy_n(params.begin(), std::min(params.size(), report.size() - 4), report.begin() + 4);
-    const auto written = write(fd, report.data(), report.size());
-    if (written != static_cast<ssize_t>(report.size()))
-        return {HidppIoStatus::WriteFailed, {}, written < 0 ? errno : 0};
     const auto start = Clock::now();
+    ssize_t written = -1;
+    for (;;) {
+        written = write(fd, report.data(), report.size());
+        if (written == static_cast<ssize_t>(report.size()))
+            break;
+        if (written < 0 && errno == EINTR)
+            continue;
+        if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && elapsedMs(start) < timeoutMs) {
+            const int remaining = std::max(1, timeoutMs - static_cast<int>(elapsedMs(start)));
+            if (fdWritable(fd, remaining))
+                continue;
+            return {HidppIoStatus::WriteFailed, {}, EAGAIN};
+        }
+        return {HidppIoStatus::WriteFailed, {}, written < 0 ? errno : 0};
+    }
     while (elapsedMs(start) < timeoutMs) {
         const int remaining = std::max(1, timeoutMs - static_cast<int>(elapsedMs(start)));
         if (!fdReadable(fd, remaining))
@@ -77,7 +95,7 @@ bool setHidppCurrentHost(int fd, std::uint8_t deviceIndex, std::uint8_t featureI
         return true;
     if (io.status != HidppIoStatus::Reply)
         return false;
-    if (reply.size() >= 4 && u8(reply[2]) == 0x8f)
+    if (reply.size() >= 4 && (u8(reply[2]) == 0x8f || u8(reply[2]) == 0xff))
         return false;
     return reply.size() >= 4 && u8(reply[0]) == 0x11 && u8(reply[2]) == featureIndex && (u8(reply[3]) & 0xf0) == 0x10;
 }

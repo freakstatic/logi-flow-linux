@@ -4,6 +4,7 @@
 #include "logi/flow/cli/DaemonSettings.hpp"
 #include "logi/flow/cli/DeviceIdentity.hpp"
 #include "logi/flow/cli/HidSwitch.hpp"
+#include "logi/flow/cli/LocalControlClient.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
 
 #include <sys/socket.h>
@@ -105,7 +106,8 @@ std::optional<DeviceRole> inferDeviceRole(const HidRawDeviceInfo& device) {
     return std::nullopt;
 }
 
-std::optional<DeviceRole> inferSavedRoleForRemoval(const Args& args, const DaemonSettings& settings, std::ostream& err) {
+std::optional<DeviceRole> inferSavedRoleForRemoval(const Args& args, const DaemonSettings& settings,
+                                                   std::ostream& err) {
     const std::string path = !deviceTokenValue(args, "flow-device", "--flow-device").empty()
                                  ? deviceTokenValue(args, "flow-device", "--flow-device")
                              : !deviceTokenValue(args, "device", "--device").empty()
@@ -183,23 +185,45 @@ std::optional<int> deviceControlPort(const Args& args) {
     return parseInt(value);
 }
 
-std::string buildDeviceControlRequest(const Args& args, const std::string& mode) {
+bool hasControlDelimiter(std::string_view value) {
+    return std::ranges::any_of(value, [](unsigned char c) { return std::isspace(c) || c == '\r' || c == '\n'; });
+}
+
+std::optional<std::string> buildDeviceControlRequest(const Args& args, const std::string& mode, std::ostream& err) {
+    if (hasControlDelimiter(mode)) {
+        err << "invalid device control mode\n";
+        return std::nullopt;
+    }
     std::ostringstream request;
     request << "device " << mode;
     if (hasDeviceFlag(args, "all", "--all"))
         request << " all";
-    if (const std::string kind = deviceTokenValue(args, "kind", "--kind"); !kind.empty())
+    if (const std::string kind = deviceTokenValue(args, "kind", "--kind"); !kind.empty()) {
+        if (hasControlDelimiter(kind)) {
+            err << "invalid --kind value\n";
+            return std::nullopt;
+        }
         request << " kind=" << kind;
+    }
     if (const std::string path = !deviceTokenValue(args, "flow-device", "--flow-device").empty()
                                      ? deviceTokenValue(args, "flow-device", "--flow-device")
                                  : !deviceTokenValue(args, "device", "--device").empty()
                                      ? deviceTokenValue(args, "device", "--device")
                                      : deviceTokenValue(args, "path", "--path");
         !path.empty()) {
+        if (hasControlDelimiter(path)) {
+            err << "invalid device path value\n";
+            return std::nullopt;
+        }
         request << " path=" << path;
     }
-    if (const std::string index = deviceTokenValue(args, "index", "--index"); !index.empty())
+    if (const std::string index = deviceTokenValue(args, "index", "--index"); !index.empty()) {
+        if (hasControlDelimiter(index)) {
+            err << "invalid --index value\n";
+            return std::nullopt;
+        }
         request << " index=" << index;
+    }
     request << "\n";
     return request.str();
 }
@@ -213,30 +237,24 @@ std::optional<bool> trySendDeviceCommandToDaemon(const Args& args, const std::st
         return false;
     }
 
+    const auto request = buildDeviceControlRequest(args, mode, err);
+    if (!request)
+        return false;
+
     std::ostringstream connectError;
-    UniqueFd fd(connectTcp(host, static_cast<std::uint16_t>(*port), 500, connectError));
-    if (!fd)
+    LocalControlClient client(host, *port, {.connectMs = 500, .writeMs = 2000, .readMs = 30000}, connectError);
+    const auto exchange = client.exchange(*request);
+    if (exchange.status == ControlExchangeStatus::ConnectFailed)
         return std::nullopt;
-
-    const std::string request = buildDeviceControlRequest(args, mode);
-    if (!writeAll(fd.get(), request)) {
-        err << "failed to write device control request\n";
+    if (!exchange.complete()) {
+        client.reportFailure(exchange, err);
         return false;
     }
 
-    std::array<char, 4096> buf{};
-    if (!fdReadable(fd.get(), 3000)) {
-        err << "device control request timed out\n";
-        return false;
-    }
-    const ssize_t n = recv(fd.get(), buf.data(), buf.size(), 0);
-    if (n <= 0) {
-        err << "failed to read device control reply\n";
-        return false;
-    }
-
-    const Bytes reply(buf.data(), static_cast<std::size_t>(n));
+    const Bytes& reply = exchange.response;
     out << reply;
+    if (!reply.ends_with('\n'))
+        out << '\n';
     out.flush();
     // A deferred runtime refresh still acknowledges a successful settings update.
     return startsWith(reply, "ok") || startsWith(reply, "defer:");
@@ -274,9 +292,8 @@ DeviceCommandResult handleDeviceSettingsCommand(const Args& rawArgs,
         const auto requestedRole = parseRequestedRole(args, validationErrors);
         if (!deviceTokenValue(args, "kind", "--kind").empty() && !requestedRole.has_value())
             return {.reply = Bytes("error " + trim(validationErrors.str()) + "\n")};
-        const auto roleToRemove = requestedRole.has_value()
-                                      ? requestedRole
-                                      : inferSavedRoleForRemoval(args, settings, validationErrors);
+        const auto roleToRemove =
+            requestedRole.has_value() ? requestedRole : inferSavedRoleForRemoval(args, settings, validationErrors);
         if (!roleToRemove.has_value())
             return {.reply = Bytes("error " + trim(validationErrors.str()) + "\n")};
         const DeviceRole role = roleToRemove.value();
@@ -317,8 +334,8 @@ DeviceCommandResult handleDeviceSettingsCommand(const Args& rawArgs,
 
         const auto inferredRole = inferDeviceRole(device.value());
         if (!inferredRole.has_value()) {
-            return {.reply = Bytes("error could not infer device role for " + device->path + " " + device->hidName +
-                                   "\n")};
+            return {.reply =
+                        Bytes("error could not infer device role for " + device->path + " " + device->hidName + "\n")};
         }
 
         const DeviceRole role = requestedRole.value_or(inferredRole.value());
@@ -332,7 +349,7 @@ DeviceCommandResult handleDeviceSettingsCommand(const Args& rawArgs,
         std::optional<int> flowChannel;
         {
             flowChannel = inferFlowChannelFromHidDevice(device->path, role == DeviceRole::Mouse ? 1000 : 250,
-                                                         &validationErrors, &hidMessage);
+                                                        &validationErrors, &hidMessage);
             if (role == DeviceRole::Mouse && !flowChannel.has_value()) {
                 return {.reply = Bytes("error failed to infer Flow channel from " + device->path + ": " + hidMessage +
                                        "\n")};

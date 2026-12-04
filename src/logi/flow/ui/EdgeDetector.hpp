@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/UniqueFd.hpp"
+
 #include <QMutex>
 #include <QObject>
 #include <QRect>
@@ -7,9 +9,10 @@
 #include <QVector>
 
 #include <atomic>
-#include <cstdint>
 #include <chrono>
+#include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace logi::flow::ui {
 
@@ -104,6 +107,7 @@ signals:
 private:
     friend struct EdgeDetectorTestAccess;
     void readLoop();
+    void probeActiveDevice();
     QStringList findMouseDevices() const;
     int openDevices(const QStringList& devices);
     void closeDevices();
@@ -116,52 +120,53 @@ private:
     void emitStatus(const QString& message);
 
     // Screen geometry (atomic-ish via mutex)
-    QMutex m_geometryMutex;
-    QRect m_virtualGeometry;
-    QVector<QRect> m_screenGeometries;
-    int m_screenWidth = 0;
-    int m_screenHeight = 0;
+    QMutex _geometry_mutex;
+    QRect _virtual_geometry;
+    QVector<QRect> _screen_geometries;
+    int _screen_width = 0;
+    int _screen_height = 0;
 
     // Edge detection state
-    int m_edgeThreshold = 5;
-    int m_cooldownMs = 500;
-    std::atomic<bool> m_running{false};
-    std::atomic<bool> m_cursorSyncPending{false};
-    std::atomic<std::uint64_t> m_generation{0};
+    int _edge_threshold = 5;
+    int _cooldown_ms = 500;
+    std::atomic<bool> _running{false};
+    std::atomic<bool> _cursor_sync_pending{false};
+    std::atomic<std::uint64_t> _generation{0};
 
     // Cursor tracking
-    QMutex m_cursorMutex;
-    double m_cursorX = 0;
-    double m_cursorY = 0;
-    bool m_cursorInitialized = false;
-    bool m_disarmUntilLeaveEdge = false;
-    std::optional<std::chrono::steady_clock::time_point> m_lastTrigger;
+    QMutex _cursor_mutex;
+    double _cursor_x = 0;
+    double _cursor_y = 0;
+    bool _cursor_initialized = false;
+    bool _disarm_until_leave_edge = false;
+    std::optional<std::chrono::steady_clock::time_point> _last_trigger;
 
     // File descriptors
-    QList<int> m_fds;
+    std::vector<core::UniqueFd> _fds;
+    core::UniqueFd _wake_fd;
 
     // EVIOCGNAME result for the selected mouse device, captured in
     // openDevices() so start() can surface it through statusMessage().
-    QString m_selectedDeviceName;
+    QString _selected_device_name;
 
     // User override: when non-empty, start() uses this path instead of
     // probing.  Set via setPreferredDevice() before start().
-    QString m_preferredDevicePath;
+    QString _preferred_device_path;
 
     // Cached mouse candidates from the last findMouseDevices() pass.
     // Surfaced via deviceCandidates() so the UI can build a picker.
-    mutable QVector<MouseCandidate> m_candidates;
+    mutable QVector<MouseCandidate> _candidates;
 
     // Absolute-axis range for touchpad scaling (queried via EVIOCGABS).
     // When non-zero, ABS_X/ABS_Y values are scaled from [absMin, absMax]
     // to [0, screenWidth-1] / [0, screenHeight-1].
-    int m_absMinX = 0;
-    int m_absMaxX = 0;
-    int m_absMinY = 0;
-    int m_absMaxY = 0;
+    int _abs_min_x = 0;
+    int _abs_max_x = 0;
+    int _abs_min_y = 0;
+    int _abs_max_y = 0;
 
     // Thread
-    QThread* m_thread = nullptr;
+    QThread* _thread = nullptr;
 };
 
 }  // namespace logi::flow::ui

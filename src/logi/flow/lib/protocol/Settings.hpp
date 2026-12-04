@@ -19,7 +19,11 @@ struct SettingsRow {
 };
 
 struct SettingsReplyPlan {
-    enum class Action { Reply, Defer, RemoveFromFlow };
+    enum class Action {
+        Reply,
+        Defer,
+        RemoveFromFlow
+    };
     Action action = Action::Defer;
     FlowChannelId localChannel;
     KeyboardChannelId localKeyboardChannel;
@@ -64,28 +68,33 @@ struct DecodedSettings {
 };
 
 struct HostRemovalSettings {
-    Bytes broadcastBody; // Only the target hostname is the native removal marker.
-    Bytes localBody;     // Same table/revision with only that hostname empty.
+    Bytes broadcastBody;  // Only the target hostname is the native removal marker.
+    Bytes localBody;      // Same table/revision with only that hostname empty.
 };
 
 // Native v1 contains three full rows, including vacant slots. Builders return
 // empty bytes for unrepresentable topologies; template rows never become compact.
 [[nodiscard]] Bytes makeSettingsBody(const std::string& localHostName, std::uint32_t localChannel,
-    const std::string& peerHostName, std::uint32_t peerChannel, std::uint32_t settingsCounter,
-    bool peerEnabled, bool localEnabled, std::uint32_t localKeyboardChannel, std::uint32_t peerKeyboardChannel);
+                                     const std::string& peerHostName, std::uint32_t peerChannel,
+                                     std::uint32_t settingsCounter, bool peerEnabled, bool localEnabled,
+                                     std::uint32_t localKeyboardChannel, std::uint32_t peerKeyboardChannel);
 [[nodiscard]] Bytes makeSettingsBody(const std::string& localHostName, std::uint32_t localChannel,
-    const std::string& peerHostName, std::uint32_t peerChannel, std::uint32_t settingsCounter,
-    bool peerEnabled, bool localEnabled, std::uint32_t peerKeyboardChannel = 0);
+                                     const std::string& peerHostName, std::uint32_t peerChannel,
+                                     std::uint32_t settingsCounter, bool peerEnabled, bool localEnabled,
+                                     std::uint32_t peerKeyboardChannel = 0);
 [[nodiscard]] Bytes makeRemoveFromFlowSettingsBody(std::uint32_t localChannel, std::uint32_t peerChannel,
-                                                  std::uint32_t settingsCounter);
+                                                   std::uint32_t settingsCounter);
 [[nodiscard]] Bytes makeSettingsBodyFromTemplateRows(const std::vector<SettingsRow>& templateRows,
-    const std::string& localHostName, std::uint32_t localChannel, std::uint32_t localKeyboardChannel,
-    const std::string& peerHostName, std::uint32_t peerChannel, std::uint32_t peerKeyboardChannel,
-    std::uint32_t settingsCounter, bool peerEnabled, bool localEnabled);
+                                                     const std::string& localHostName, std::uint32_t localChannel,
+                                                     std::uint32_t localKeyboardChannel,
+                                                     const std::string& peerHostName, std::uint32_t peerChannel,
+                                                     std::uint32_t peerKeyboardChannel, std::uint32_t settingsCounter,
+                                                     bool peerEnabled, bool localEnabled);
 [[nodiscard]] std::uint32_t settingsCounterFromPayload(const Bytes& payload, std::uint32_t fallback);
 [[nodiscard]] std::vector<SettingsRow> parseSettingsRows(const Bytes& payload);
 [[nodiscard]] SettingsReplyPlan analyzeSettingsReplyPlan(const std::vector<SettingsRow>& rows,
-    const std::string& localHostName, std::uint32_t localChannel, const std::string& peerHostName, std::uint32_t peerChannel);
+                                                         const std::string& localHostName, std::uint32_t localChannel,
+                                                         const std::string& peerHostName, std::uint32_t peerChannel);
 [[nodiscard]] std::optional<Bytes> parseSettingsKeyboardIdentity(const Bytes& payload);
 
 }  // namespace logi::flow::lib

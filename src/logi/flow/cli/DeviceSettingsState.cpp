@@ -1,5 +1,6 @@
 #include "logi/flow/cli/DeviceSettingsState.hpp"
 
+#include "logi/flow/cli/SocketUtil.hpp"
 #include "logi/flow/lib/FlowProtocol.hpp"
 
 #include <fcntl.h>
@@ -7,9 +8,10 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
-#include <cerrno>
 #include <cctype>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <iomanip>
@@ -19,18 +21,12 @@
 
 namespace logi::flow::cli {
 namespace {
-constexpr std::size_t kMaxBody = 16 * 1024;
+constexpr std::size_t kMaxBody = std::size_t{16} * 1024;
 constexpr std::size_t kMaxFile = kMaxBody * 2 + 1024;
-
-struct File {
-    int fd;
-    ~File() { if (fd >= 0) close(fd); }
-};
 
 bool privateOwned(int fd, bool directory) {
     struct stat status{};
-    return fstat(fd, &status) == 0 && status.st_uid == geteuid() &&
-           (status.st_mode & 0077) == 0 &&
+    return fstat(fd, &status) == 0 && status.st_uid == geteuid() && (status.st_mode & 0077) == 0 &&
            (directory ? S_ISDIR(status.st_mode) : S_ISREG(status.st_mode));
 }
 }  // namespace
@@ -49,39 +45,39 @@ std::optional<std::string> DeviceSettingsState::physicalKey(const ConfiguredFlow
     bool ok = false;
     const auto serial = lib::hexToBytes(hex, &ok, nullptr);
     if (!ok || serial.size() < 4 || serial.size() > 32 ||
-        std::all_of(serial.begin(), serial.end(), [](unsigned char c) { return c == 0; }) ||
-        std::all_of(serial.begin(), serial.end(), [](unsigned char c) { return c == 0xff; }))
+        std::ranges::all_of(serial, [](unsigned char c) { return c == 0; }) ||
+        std::ranges::all_of(serial, [](unsigned char c) { return c == 0xff; }))
         return std::nullopt;
     std::ostringstream key;
-    key << std::hex << std::setfill('0') << std::setw(4) << device.vendorId << '-'
-        << std::setw(4) << device.productId << '-' << hex;
+    key << std::hex << std::setfill('0') << std::setw(4) << device.vendorId << '-' << std::setw(4) << device.productId
+        << '-' << hex;
     return key.str();
 }
 
 DeviceSettingsState::DeviceSettingsState(std::string stateFile, const std::optional<ConfiguredFlowDevice>& device,
                                          lib::ProtocolIdentity identity, std::ostream& err)
-    : err_(err) {
+    : _err(err) {
     const auto key = device ? physicalKey(*device) : std::nullopt;
     auto protocol = lib::ProtocolContext::create(std::move(identity));
     if (!key || stateFile.empty() || !protocol) {
         diagnose("persistence disabled: no validated physical mouse identity/VID/PID or codec identity");
         return;
     }
-    key_ = *key;
-    directory_ = std::move(stateFile) + ".device-settings";
-    path_ = directory_ + '/' + key_ + ".conf";
-    protocol_ = std::move(protocol.value());
+    _key = *key;
+    _directory = std::move(stateFile) + ".device-settings";
+    _path = _directory + '/' + _key + ".conf";
+    _protocol = std::move(protocol.value());
 }
 
 void DeviceSettingsState::diagnose(const std::string& reason) const {
-    err_ << "device Settings snapshot: " << reason;
-    if (!path_.empty())
-        err_ << " (" << path_ << ')';
-    err_ << '\n';
+    _err << "device Settings snapshot: " << reason;
+    if (!_path.empty())
+        _err << " (" << _path << ')';
+    _err << '\n';
 }
 
 bool DeviceSettingsState::validate(const lib::Bytes& body) const {
-    if (!protocol_ || body.empty() || body.size() > kMaxBody) {
+    if (!_protocol || body.empty() || body.size() > kMaxBody) {
         diagnose("rejected empty/oversize body or disabled identity");
         return false;
     }
@@ -90,7 +86,7 @@ bool DeviceSettingsState::validate(const lib::Bytes& body) const {
         diagnose("rejected invalid FARS class/format");
         return false;
     }
-    if (!protocol_->settings(parsed.value().payload)) {
+    if (!_protocol->settings(parsed.value().payload)) {
         diagnose("rejected Settings schema or configured protocol device identity mismatch");
         return false;
     }
@@ -102,37 +98,38 @@ bool DeviceSettingsState::validate(const lib::Bytes& body) const {
 }
 
 void DeviceSettingsState::load() {
-    if (loaded_)
+    if (_loaded)
         return;
-    loaded_ = true;
+    _loaded = true;
     if (!enabled())
         return;
-    const File directory{open(directory_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)};
-    if (directory.fd < 0) {
+    const UniqueFd directory(open(_directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    if (!directory) {
         if (errno != ENOENT)
             diagnose("cannot open private snapshot directory: " + std::string(std::strerror(errno)));
         return;
     }
-    if (!privateOwned(directory.fd, true)) {
+    if (!privateOwned(directory.get(), true)) {
         diagnose("rejected unsafe snapshot directory ownership/mode");
         return;
     }
-    const File file{openat(directory.fd, (key_ + ".conf").c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
-    if (file.fd < 0) {
+    const UniqueFd file(
+        openat(directory.get(), (_key + ".conf").c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    if (!file) {
         if (errno != ENOENT)
             diagnose("cannot open snapshot: " + std::string(std::strerror(errno)));
         return;
     }
     struct stat status{};
-    if (!privateOwned(file.fd, false) || fstat(file.fd, &status) != 0 || status.st_size < 0 ||
+    if (!privateOwned(file.get(), false) || fstat(file.get(), &status) != 0 || status.st_size < 0 ||
         static_cast<std::uintmax_t>(status.st_size) > kMaxFile) {
         diagnose("rejected unsafe/oversize snapshot file");
         return;
     }
     std::string text;
-    char buffer[4096];
+    std::array<char, 4096> buffer{};
     for (;;) {
-        const auto count = read(file.fd, buffer, sizeof(buffer));
+        const auto count = read(file.get(), buffer.data(), buffer.size());
         if (count < 0 && errno == EINTR)
             continue;
         if (count < 0 || text.size() + static_cast<std::size_t>(count) > kMaxFile) {
@@ -141,9 +138,9 @@ void DeviceSettingsState::load() {
         }
         if (count == 0)
             break;
-        text.append(buffer, static_cast<std::size_t>(count));
+        text.append(buffer.data(), static_cast<std::size_t>(count));
     }
-    const auto prefix = "version=1\nkey=" + key_ + "\nbodyhex=";
+    const auto prefix = "version=1\nkey=" + _key + "\nbodyhex=";
     if (!text.starts_with(prefix) || !text.ends_with('\n')) {
         diagnose("rejected snapshot format/version/physical key");
         return;
@@ -160,7 +157,7 @@ void DeviceSettingsState::load() {
             diagnose("rejected malformed snapshot body hex");
         return;
     }
-    body_ = std::move(body);
+    _body = std::move(body);
 }
 
 bool DeviceSettingsState::update(const lib::Bytes& body) {
@@ -168,23 +165,22 @@ bool DeviceSettingsState::update(const lib::Bytes& body) {
         return false;
     if (!validate(body))
         return false;
-    loaded_ = true;
-    body_ = body;
+    _loaded = true;
+    _body = body;
     return save();
 }
 
 bool DeviceSettingsState::clearPeerTopology(const std::string& localHost, std::uint32_t localChannel) {
-    if (!enabled() || body_.empty())
+    if (!enabled() || _body.empty())
         return true;
-    const auto packet = lib::parseFarsPacketResult(body_);
+    const auto packet = lib::parseFarsPacketResult(_body);
     if (!packet)
         return false;
-    const auto settings = protocol_->settings(packet.value().payload);
+    const auto settings = _protocol->settings(packet.value().payload);
     if (!settings)
         return false;
-    const bool hasPeer = std::any_of(settings.value().rows.begin(), settings.value().rows.end(), [&](const auto& row) {
-        return !row.hostName.empty() && row.hostName != localHost;
-    });
+    const bool hasPeer = std::ranges::any_of(
+        settings.value().rows, [&](const auto& row) { return !row.hostName.empty() && row.hostName != localHost; });
     if (!hasPeer)
         return true;
 
@@ -199,7 +195,7 @@ bool DeviceSettingsState::clearPeerTopology(const std::string& localHost, std::u
         .templateRows = {},
         .preferences = lib::SettingsPreferences{},
     };
-    const auto normalized = protocol_->settingsBody(local);
+    const auto normalized = _protocol->settingsBody(local);
     if (!normalized) {
         diagnose("could not normalize device Settings after explicit unpair");
         return false;
@@ -208,32 +204,33 @@ bool DeviceSettingsState::clearPeerTopology(const std::string& localHost, std::u
 }
 
 bool DeviceSettingsState::save() const {
-    if (mkdir(directory_.c_str(), 0700) != 0 && errno != EEXIST) {
+    if (mkdir(_directory.c_str(), 0700) != 0 && errno != EEXIST) {
         diagnose("cannot create private snapshot directory: " + std::string(std::strerror(errno)));
         return false;
     }
-    const File directory{open(directory_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)};
-    if (directory.fd < 0 || !privateOwned(directory.fd, true)) {
+    const UniqueFd directory(open(_directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    if (!directory || !privateOwned(directory.get(), true)) {
         diagnose("cannot save in unsafe/unavailable snapshot directory");
         return false;
     }
     static std::atomic<unsigned long> sequence{0};
     std::string temporary;
-    int fd = -1;
+    UniqueFd fd;
     for (int attempt = 0; attempt < 32; ++attempt) {
         temporary = ".settings-" + std::to_string(getpid()) + '-' + std::to_string(sequence++);
-        fd = openat(directory.fd, temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
-        if (fd >= 0 || errno != EEXIST)
+        fd.reset(
+            openat(directory.get(), temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+        if (fd || errno != EEXIST)
             break;
     }
-    if (fd < 0) {
+    if (!fd) {
         diagnose("cannot create atomic snapshot temporary file: " + std::string(std::strerror(errno)));
         return false;
     }
-    const auto text = "version=1\nkey=" + key_ + "\nbodyhex=" + lib::bytesToHex(body_) + '\n';
+    const auto text = "version=1\nkey=" + _key + "\nbodyhex=" + lib::bytesToHex(_body) + '\n';
     std::size_t offset = 0;
     while (offset < text.size()) {
-        const auto count = write(fd, text.data() + offset, text.size() - offset);
+        const auto count = write(fd.get(), text.data() + offset, text.size() - offset);
         if (count < 0 && errno == EINTR)
             continue;
         if (count <= 0)
@@ -241,16 +238,20 @@ bool DeviceSettingsState::save() const {
         offset += static_cast<std::size_t>(count);
     }
     int synced;
-    do { synced = fsync(fd); } while (synced < 0 && errno == EINTR);
-    const bool closed = close(fd) == 0;
+    do {
+        synced = fsync(fd.get());
+    } while (synced < 0 && errno == EINTR);
+    const bool closed = close(fd.release()) == 0;
     if (offset != text.size() || synced != 0 || !closed ||
-        renameat(directory.fd, temporary.c_str(), directory.fd, (key_ + ".conf").c_str()) != 0) {
-        unlinkat(directory.fd, temporary.c_str(), 0);
+        renameat(directory.get(), temporary.c_str(), directory.get(), (_key + ".conf").c_str()) != 0) {
+        unlinkat(directory.get(), temporary.c_str(), 0);
         diagnose("atomic save failed; previous disk snapshot unchanged, latest body retained in memory");
         return false;
     }
     // Rename is the commit. A directory-sync failure cannot roll it back.
-    do { synced = fsync(directory.fd); } while (synced < 0 && errno == EINTR);
+    do {
+        synced = fsync(directory.get());
+    } while (synced < 0 && errno == EINTR);
     if (synced != 0)
         diagnose("warning: snapshot committed but directory sync failed");
     return true;

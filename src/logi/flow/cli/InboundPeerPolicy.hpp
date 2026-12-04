@@ -11,7 +11,11 @@
 
 namespace logi::flow::cli {
 
-enum class InboundAdmission { Accepted, RejectedRemovalGuard, RejectedUnknownPeer };
+enum class InboundAdmission {
+    Accepted,
+    RejectedRemovalGuard,
+    RejectedUnknownPeer
+};
 
 // Daemon policy for an already-accepted TCP endpoint, not protocol authentication
 // or readiness. Borrows live daemon state; owns no sockets and changes no guards.

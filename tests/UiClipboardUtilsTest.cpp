@@ -46,14 +46,14 @@ void testClipboardFieldValidation() {
     require(!ui::parseBoundedInteger(QStringLiteral("-1"), 64, &parsed), "negative integer was accepted");
     require(!ui::parseBoundedInteger(QStringLiteral("4x"), 64, &parsed), "malformed integer was accepted");
 
-    require(ui::clipboardFilePullNeedsRetry({{QStringLiteral("type"), QStringLiteral("file")},
-                                             {QStringLiteral("ready"), QStringLiteral("0")}}),
+    require(ui::clipboardFilePullNeedsRetry(
+                {{QStringLiteral("type"), QStringLiteral("file")}, {QStringLiteral("ready"), QStringLiteral("0")}}),
             "incomplete file clipboard was not marked for a status-poll retry");
-    require(!ui::clipboardFilePullNeedsRetry({{QStringLiteral("type"), QStringLiteral("file")},
-                                              {QStringLiteral("ready"), QStringLiteral("1")}}),
+    require(!ui::clipboardFilePullNeedsRetry(
+                {{QStringLiteral("type"), QStringLiteral("file")}, {QStringLiteral("ready"), QStringLiteral("1")}}),
             "ready file clipboard was incorrectly marked for retry");
-    require(!ui::clipboardFilePullNeedsRetry({{QStringLiteral("type"), QStringLiteral("text")},
-                                              {QStringLiteral("ready"), QStringLiteral("0")}}),
+    require(!ui::clipboardFilePullNeedsRetry(
+                {{QStringLiteral("type"), QStringLiteral("text")}, {QStringLiteral("ready"), QStringLiteral("0")}}),
             "text clipboard was incorrectly treated as a file metadata retry");
 }
 
@@ -63,9 +63,8 @@ void testGnomeCopiedFilesClipboardData() {
     require(single == "copy\nfile:///tmp/received/image.png",
             "GNOME file clipboard differs from Nautilus' copy/URI layout");
 
-    const QList<QUrl> urls{
-        first, QUrl::fromLocalFile(QString::fromUtf8("/tmp/received/space # % café.png")),
-        QUrl::fromLocalFile(QStringLiteral("/tmp/received/line\nbreak.txt"))};
+    const QList<QUrl> urls{first, QUrl::fromLocalFile(QString::fromUtf8("/tmp/received/space # % café.png")),
+                           QUrl::fromLocalFile(QStringLiteral("/tmp/received/line\nbreak.txt"))};
     const auto data = ui::gnomeCopiedFilesClipboardData(urls);
     // Mirror Nautilus 42's g_strsplit(data, "\n", 0): empty trailing lines
     // are not discarded and would become a failing extra GFile source.
@@ -81,8 +80,7 @@ void testGnomeCopiedFilesClipboardData() {
     require(lines[2].contains("%20") && lines[2].contains("%23") && lines[2].contains("%25") &&
                 lines[2].contains("%C3%A9") && lines[3].contains("%0A"),
             "GNOME file clipboard did not escape special characters as URI bytes");
-    require(ui::gnomeCopiedFilesClipboardData({}) == "copy",
-            "empty GNOME clipboard invented an empty URI");
+    require(ui::gnomeCopiedFilesClipboardData({}) == "copy", "empty GNOME clipboard invented an empty URI");
 }
 
 void testTransferFailureAndCancellation() {
@@ -131,7 +129,8 @@ void testTransferFailureAndCancellation() {
     require(state.beginRemote("four"), "new remote transfer did not start after local change");
     const auto currentGeneration = state.generation();
     require(staleRequest.complete(state, false, {}) == ui::ClipboardControlRequest::Result::Stale &&
-                state.acceptsRemote(currentGeneration), "obsolete error reset a new remote transfer");
+                state.acceptsRemote(currentGeneration),
+            "obsolete error reset a new remote transfer");
 }
 
 void testUploadDeduplicationAndSize() {
@@ -139,8 +138,9 @@ void testUploadDeduplicationAndSize() {
     auto token = state.beginUpload("text-signature");
     require(token != 0 && state.beginUpload("text-signature") == 0, "in-flight upload was not deduplicated");
     ui::ClipboardControlRequest uploadRequest(false, state.generation(), token);
-    require(uploadRequest.complete(state, true, "error rejected") ==
-                ui::ClipboardControlRequest::Result::UploadRejected, "rejected upload was accepted");
+    require(
+        uploadRequest.complete(state, true, "error rejected") == ui::ClipboardControlRequest::Result::UploadRejected,
+        "rejected upload was accepted");
     token = state.beginUpload("text-signature");
     require(token != 0, "failed upload suppressed identical retry");
     require(state.finishUpload(token, true) && state.beginUpload("text-signature") == 0,
@@ -172,10 +172,15 @@ void testFileWriteFailures() {
     for (int failure = 0; failure < 4; ++failure) {
         int writes = 0;
         int commits = 0;
-        const bool result = ui::writeClipboardFile("abc", {
-            [failure] { return failure != 0; },
-            [&](const QByteArray& bytes) -> qint64 { ++writes; return failure == 1 ? bytes.size() - 1 : bytes.size(); },
-            [&] { ++commits; return failure != 2; }});
+        const bool result = ui::writeClipboardFile("abc", {[failure] { return failure != 0; },
+                                                           [&](const QByteArray& bytes) -> qint64 {
+                                                               ++writes;
+                                                               return failure == 1 ? bytes.size() - 1 : bytes.size();
+                                                           },
+                                                           [&] {
+                                                               ++commits;
+                                                               return failure != 2;
+                                                           }});
         require(result == (failure == 3), "file open/short-write/commit result was ignored");
         require(writes == (failure == 0 ? 0 : 1), "write ran after open failure");
         require(commits == (failure < 2 ? 0 : 1), "commit ran after short write/open failure");
@@ -240,11 +245,13 @@ void testMaterializationAndApplication() {
         require(QFileInfo(appliedUrls[2].toLocalFile()).size() == 0, "empty regular file was lost");
         require(ui::clipboardUrlsReferenceDirectory(appliedUrls, directory->path()), "clipboard source was not pinned");
         require(!ui::clipboardUrlsReferenceDirectory({QUrl::fromLocalFile(directory->path() + "-other/file")},
-                                                    directory->path()), "directory sibling incorrectly pinned");
+                                                     directory->path()),
+                "directory sibling incorrectly pinned");
         // Advertising a mixed selection must keep the old source alive while
         // the clipboard itself moves to another file set.
         QList<QUrl> mixed{QUrl::fromLocalFile(sandbox.path() + "/other"), appliedUrls[0]};
-        require(ui::clipboardUrlsReferenceDirectory(mixed, directory->path()), "mixed upload invalidated received source");
+        require(ui::clipboardUrlsReferenceDirectory(mixed, directory->path()),
+                "mixed upload invalidated received source");
         require(state.acknowledge("ok clipboard acknowledged"), "successful applied file set could not ack");
     }
     ui::ClipboardTransferState state;

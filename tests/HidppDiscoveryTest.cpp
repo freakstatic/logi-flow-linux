@@ -11,8 +11,14 @@
 
 namespace {
 namespace cli = logi::flow::cli;
-struct Route { std::uint8_t responseIndex; std::uint8_t feature; };
-struct Request { std::uint8_t device; std::uint8_t feature; };
+struct Route {
+    std::uint8_t responseIndex;
+    std::uint8_t feature;
+};
+struct Request {
+    std::uint8_t device;
+    std::uint8_t feature;
+};
 std::vector<cli::HidRawDeviceInfo> devices;
 std::map<std::uint8_t, Route> routes;
 std::vector<Request> requests;
@@ -57,7 +63,9 @@ std::vector<cli::HidppSwitchTarget> discover(cli::HidppDiscoveryCache& cache, st
 namespace logi::flow::cli {
 // No enumeration/open/ioctl/write on real host HID devices is linked into this
 // executable. Descriptors are anonymous pipes; exchanges are deterministic data.
-std::vector<HidRawDeviceInfo> enumerateHidrawDevices() { return devices; }
+std::vector<HidRawDeviceInfo> enumerateHidrawDevices() {
+    return devices;
+}
 UniqueFd openHidraw(const std::string& path, std::ostream*) {
     require(path == "/fixture/keyboard", "unexpected path opened");
     ++opens;
@@ -72,7 +80,7 @@ std::string HidppIoResult::diagnostic() const {
     return status == HidppIoStatus::Reply ? "reply" : "no-reply-unconfirmed";
 }
 HidppIoResult exchangeHidpp(int fd, std::uint8_t device, std::uint8_t feature, std::uint8_t function,
-                          const lib::Bytes& params, int timeoutMs) {
+                            const lib::Bytes& params, int timeoutMs) {
     require(fd >= 0 && function == 0, "discovery attempted a ChangeHost write");
     requests.push_back({device, feature});
     if (feature == 0) {
@@ -117,8 +125,8 @@ int main() {
                 "cold discovery changed exhaustive probing or failed to cache the unique device");
         host = 1;
         targets = discover(cache, &log);
-        require(targets.size() == 1 && requests.size() == 2 && simulatedTimeoutMs == 0 &&
-                    requests[0].device == 2 && requests[0].feature == 0 && requests[1].feature == 9,
+        require(targets.size() == 1 && requests.size() == 2 && simulatedTimeoutMs == 0 && requests[0].device == 2 &&
+                    requests[0].feature == 0 && requests[1].feature == 9,
                 "warm discovery still waits on unused device indexes or skips validation");
         require(targets[0].hostInfo.currentHost == 1 && cache.target->hostInfo.currentHost == 1,
                 "currentHost was reused instead of freshly queried");
@@ -198,12 +206,11 @@ int main() {
         reset();
         discover(cache);
         requests.clear();
-        require(cli::discoverHidppSwitchTargets(150, nullptr, {}, &cache).size() == 1 &&
-                    requests.size() == 8 && !cache.target,
+        require(cli::discoverHidppSwitchTargets(150, nullptr, {}, &cache).size() == 1 && requests.size() == 8 &&
+                    !cache.target,
                 "unscoped inventory used a single-endpoint cache");
         requests.clear();
-        require(cli::discoverHidppSwitchTargets(150, nullptr, "/fixture/keyboard").size() == 1 &&
-                    requests.size() == 5,
+        require(cli::discoverHidppSwitchTargets(150, nullptr, "/fixture/keyboard").size() == 1 && requests.size() == 5,
                 "uncached CLI discovery behavior changed");
 
         reset();

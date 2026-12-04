@@ -1,13 +1,13 @@
 #include "logi/flow/cli/OutboundHandshakeRunner.hpp"
 
+#include "logi/flow/cli/CliClipboardAdapter.hpp"
 #include "logi/flow/cli/CliCommon.hpp"
 #include "logi/flow/cli/CliServeConfig.hpp"
-#include "logi/flow/cli/ClipboardSession.hpp"
 #include "logi/flow/cli/ClipboardSessionScope.hpp"
-#include "logi/flow/cli/PairingCompletionPolicy.hpp"
-#include "logi/flow/cli/SessionEffects.hpp"
 #include "logi/flow/cli/DeviceSettingsState.hpp"
+#include "logi/flow/cli/PairingCompletionPolicy.hpp"
 #include "logi/flow/cli/SessionControlHandler.hpp"
+#include "logi/flow/cli/SessionEffects.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
 #include "logi/flow/session/FlowSession.hpp"
 
@@ -20,16 +20,17 @@
 namespace logi::flow::cli {
 
 std::uint32_t OutboundHandshakeRunner::localFlowSlot() const noexcept {
-    return lib::flowSlotFromLocalChannel(lib::FlowChannelId(context_.config.localChannel)).value();
+    return lib::flowSlotFromLocalChannel(lib::FlowChannelId(_context.config.localChannel)).value();
 }
 
 bool OutboundHandshakeRunner::udpReadable() const {
-    return (context_.udpFd >= 0 && fdReadable(context_.udpFd, static_cast<int>(context_.config.outboundUdpPollMs))) ||
-           (context_.udpPeerFd >= 0 && fdReadable(context_.udpPeerFd, static_cast<int>(context_.config.outboundUdpPollMs)));
+    return (_context.udpFd >= 0 && fdReadable(_context.udpFd, static_cast<int>(_context.config.outboundUdpPollMs))) ||
+           (_context.udpPeerFd >= 0 &&
+            fdReadable(_context.udpPeerFd, static_cast<int>(_context.config.outboundUdpPollMs)));
 }
 
 int OutboundHandshakeRunner::run(const std::string& targetIp) {
-    auto& ctx = context_;
+    auto& ctx = _context;
     auto& active = ctx.outboundSession;
     bool unpairRequested = false;
     HidSwitchPolicy switchPolicy;
@@ -72,13 +73,14 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
         .switchPolicy = switchPolicy,
         .out = ctx.out,
         .err = ctx.err,
-        .save = [&](const PersistedPeerState& peer) {
-            const bool savedPeer = ctx.saveKnownPeerState(peer);
-            if (mode == session::SessionMode::FreshPairing)
-                provisionalSaved = savedPeer && peer.valid && !peer.confirmed && peer.peerAddress == targetIp &&
-                    !peer.peerHostName.empty() && peer.settingsCounter == 0;
-            return savedPeer;
-        },
+        .save =
+            [&](const PersistedPeerState& peer) {
+                const bool savedPeer = ctx.saveKnownPeerState(peer);
+                if (mode == session::SessionMode::FreshPairing)
+                    provisionalSaved = savedPeer && peer.valid && !peer.confirmed && peer.peerAddress == targetIp &&
+                                       !peer.peerHostName.empty() && peer.settingsCounter == 0;
+                return savedPeer;
+            },
         .forget =
             [&](const PersistedPeerState& removed) {
                 unpairRequested = true;
@@ -90,7 +92,8 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
                 if (event == Kind::PeerUpdated || event == Kind::SettingsFinalized) {
                     ctx.connection.reconnectEnabled = !ctx.config.noReconnect;
                     ctx.connection.savedPeerPresenceEnabled = true;
-                    ctx.connection.savedPeerReconnectEnabled = event == Kind::PeerUpdated && !saved ? false : !ctx.config.noReconnect;
+                    ctx.connection.savedPeerReconnectEnabled =
+                        event == Kind::PeerUpdated && !saved ? false : !ctx.config.noReconnect;
                 } else if (event == Kind::PairingReplied) {
                     ctx.connection.reconnectEnabled = state.readiness.settingsFinalized() && !ctx.config.noReconnect;
                     ctx.connection.savedPeerPresenceEnabled = state.readiness.settingsFinalized();
@@ -101,10 +104,11 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
             },
         .learnKeyboard = ctx.observeKeyboardIdentity,
         .switchSignal = {},
-        .localSettingsUpdated = [&](const Bytes& body) {
-            if (ctx.deviceSettings)
-                static_cast<void>(ctx.deviceSettings->update(body));
-        },
+        .localSettingsUpdated =
+            [&](const Bytes& body) {
+                if (ctx.deviceSettings)
+                    static_cast<void>(ctx.deviceSettings->update(body));
+            },
     };
     session::FlowSession protocol(std::move(config), [&](const auto& action) { return effects(action); });
     effects.protocol = &protocol;
@@ -120,22 +124,21 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
     sync();
     ClipboardSessionScope clipboardScope(ctx.clipboardState);
 
-    SessionControlHandler sessionControl{
-        .controlFd = ctx.preSessionControl.controlFd,
-        .controlEnabled = ctx.preSessionControl.controlEnabled,
-        .controlInput = ctx.preSessionControl.controlInput,
-        .dispatcher = ctx.preSessionControl.dispatcher,
-        .protocol = protocol,
-        .transport = writer,
-        .outbound = true,
-        .unpairRequested = unpairRequested,
-        .switchPolicy = switchPolicy,
-        .peerState = ctx.peerState,
-        .localKeyboardChannel = ctx.localKeyboardChannel,
-        .keyboardLinkTail = ctx.keyboardLinkTail,
-        .localHostName = ctx.config.localHostName,
-        .clipboardState = ctx.clipboardState,
-        .out = ctx.out};
+    SessionControlHandler sessionControl{.controlFd = ctx.preSessionControl.controlFd,
+                                         .controlEnabled = ctx.preSessionControl.controlEnabled,
+                                         .controlInput = ctx.preSessionControl.controlInput,
+                                         .dispatcher = ctx.preSessionControl.dispatcher,
+                                         .protocol = protocol,
+                                         .transport = writer,
+                                         .outbound = true,
+                                         .unpairRequested = unpairRequested,
+                                         .switchPolicy = switchPolicy,
+                                         .peerState = ctx.peerState,
+                                         .localKeyboardChannel = ctx.localKeyboardChannel,
+                                         .keyboardLinkTail = ctx.keyboardLinkTail,
+                                         .localHostName = ctx.config.localHostName,
+                                         .clipboardState = ctx.clipboardState,
+                                         .out = ctx.out};
     const auto began = Clock::now();
     bool freshSettingsTimedOut = false;
     auto importHost = [&] {
@@ -167,13 +170,14 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
             break;
         if (freshPairingSettingsWaitExpired(mode, protocol.snapshot(), elapsedMs(began))) {
             freshSettingsTimedOut = true;
-            active.lastProvisionalContinuation = provisionalSaved && !ctx.config.noReconnect &&
-                ctx.peerState.valid && !ctx.peerState.confirmed && ctx.peerState.peerAddress == targetIp;
-            ctx.out << "fresh pairing received DeviceConnect but no Settings within "
-                    << kFreshPairingSettingsWaitMs << "ms; closing startup tunnel\n";
+            active.lastProvisionalContinuation = provisionalSaved && !ctx.config.noReconnect && ctx.peerState.valid &&
+                                                 !ctx.peerState.confirmed && ctx.peerState.peerAddress == targetIp;
+            ctx.out << "fresh pairing received DeviceConnect but no Settings within " << kFreshPairingSettingsWaitMs
+                    << "ms; closing startup tunnel\n";
             break;
         }
-        const int maximumWait = std::min(static_cast<int>(ctx.config.flowSocketReadMs), ctx.hidSwitcher.ownershipPollMs());
+        const int maximumWait =
+            std::min(static_cast<int>(ctx.config.flowSocketReadMs), ctx.hidSwitcher.ownershipPollMs());
         const int wait = sessionWaitMs(protocol, writer.pending(), maximumWait);
         if (!fdReadable(socket.get(), wait)) {
             static_cast<void>(protocol.advance(session::SessionTime::now(), session::TickMode::TransportIdle));
@@ -200,9 +204,8 @@ int OutboundHandshakeRunner::run(const std::string& targetIp) {
             break;
     }
     const auto frames = static_cast<int>(protocol.snapshot().frames);
-    active.lastHandoffCompleted =
-        !freshSettingsTimedOut &&
-        protocol.snapshot().readiness.outboundHandoffCompleted(ctx.peerState, unpairRequested);
+    active.lastHandoffCompleted = !freshSettingsTimedOut && protocol.snapshot().readiness.outboundHandoffCompleted(
+                                                                ctx.peerState, unpairRequested);
     active.lastPaired =
         session::SessionReadiness::paired(ctx.peerState) && !protocol.snapshot().removed && !unpairRequested;
     ctx.hidSwitcher.cancelPendingSwitches();

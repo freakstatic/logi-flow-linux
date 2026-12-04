@@ -17,8 +17,8 @@ struct RuntimeDeviceSettingsServices {
 
 class RuntimeDeviceSettings {
 public:
-    RuntimeDeviceSettings(DaemonSettings settings, RuntimeDeviceSettingsServices services,
-                          std::ostream& out, std::ostream& err);
+    RuntimeDeviceSettings(DaemonSettings settings, RuntimeDeviceSettingsServices services, std::ostream& out,
+                          std::ostream& err);
     RuntimeDeviceSettings(const RuntimeDeviceSettings&) = delete;
     RuntimeDeviceSettings& operator=(const RuntimeDeviceSettings&) = delete;
 
@@ -28,18 +28,18 @@ public:
     [[nodiscard]] lib::Bytes keyboardSerialIdentity() const;
 
     // Stable borrowed storage: the HID worker and active sessions see reloads.
-    [[nodiscard]] const DaemonSettings& settings() const { return settings_; }
-    [[nodiscard]] const std::uint32_t& keyboardChannel() const { return keyboardChannel_; }
-    [[nodiscard]] const lib::Bytes& keyboardLinkTail() const { return keyboardLinkTail_; }
+    [[nodiscard]] const DaemonSettings& settings() const { return _settings; }
+    [[nodiscard]] const std::uint32_t& keyboardChannel() const { return _keyboard_channel; }
+    [[nodiscard]] const lib::Bytes& keyboardLinkTail() const { return _keyboard_link_tail; }
 
 private:
     lib::Bytes apply(bool verbose);
-    DaemonSettings settings_;
-    RuntimeDeviceSettingsServices services_;
-    std::ostream& out_;
-    std::ostream& err_;
-    std::uint32_t keyboardChannel_ = lib::unsetSettingsKeyboardChannel();
-    lib::Bytes keyboardLinkTail_;
+    DaemonSettings _settings;
+    RuntimeDeviceSettingsServices _services;
+    std::ostream& _out;
+    std::ostream& _err;
+    std::uint32_t _keyboard_channel = lib::unsetSettingsKeyboardChannel();
+    lib::Bytes _keyboard_link_tail;
 };
 
 }  // namespace logi::flow::cli

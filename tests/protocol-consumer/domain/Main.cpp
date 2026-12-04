@@ -5,5 +5,6 @@ bool identityDomain();
 bool legacyContextHeaders();
 
 int main() {
-    return settingsDomain() && discoveryDomain() && deviceDomain() && identityDomain() && legacyContextHeaders() ? 0 : 1;
+    return settingsDomain() && discoveryDomain() && deviceDomain() && identityDomain() && legacyContextHeaders() ? 0
+                                                                                                                 : 1;
 }

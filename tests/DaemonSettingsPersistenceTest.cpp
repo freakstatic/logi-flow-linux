@@ -14,8 +14,10 @@
 
 // These tests never enumerate or open real devices.
 namespace logi::flow::cli {
-std::vector<HidRawDeviceInfo> enumerateHidrawDevices() { return {}; }
+std::vector<HidRawDeviceInfo> enumerateHidrawDevices() {
+    return {};
 }
+}  // namespace logi::flow::cli
 
 namespace {
 namespace cli = logi::flow::cli;
@@ -41,7 +43,7 @@ struct TempDirectory {
     }
     ~TempDirectory() {
         std::error_code ignored;
-        fs::remove_all(path, ignored); // Only this test's unique directory.
+        fs::remove_all(path, ignored);  // Only this test's unique directory.
     }
 };
 
@@ -82,16 +84,15 @@ void atomicSettings() {
         require(waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
                 "zero/partial write failure reported success");
         require(readFile(path) == original, "failed save damaged existing configuration");
-        require(!cli::loadDaemonSettings(path.string()).keyboardDevice,
-                "failed save persisted the new keyboard");
+        require(!cli::loadDaemonSettings(path.string()).keyboardDevice, "failed save persisted the new keyboard");
         require(std::distance(fs::directory_iterator(path.parent_path()), fs::directory_iterator{}) == 1,
                 "failed write left a temporary file");
     }
     require(cli::saveDaemonSettings(path.string(), settings), "save did not recover after failed writes");
     const auto loaded = cli::loadDaemonSettings(path.string());
-    require(loaded.flowDevice && loaded.keyboardDevice &&
-                loaded.flowDevice->path == mouse.path && loaded.flowDevice->uniq == mouse.uniq &&
-                loaded.flowDevice->vendorId == mouse.vendorId && loaded.flowDevice->productId == mouse.productId &&
+    require(loaded.flowDevice && loaded.keyboardDevice && loaded.flowDevice->path == mouse.path &&
+                loaded.flowDevice->uniq == mouse.uniq && loaded.flowDevice->vendorId == mouse.vendorId &&
+                loaded.flowDevice->productId == mouse.productId &&
                 loaded.flowDevice->protocolDeviceId == mouse.protocolDeviceId &&
                 loaded.flowDevice->lastKnownFlowChannel == 0 &&
                 loaded.keyboardDevice->path == settings.keyboardDevice->path &&
@@ -109,7 +110,8 @@ void atomicSettings() {
     require(std::distance(fs::directory_iterator(path.parent_path()), fs::directory_iterator{}) == 2,
             "rename failure left a temporary file");
     require(!cli::saveDaemonSettings((path / "invalid-parent").string(), settings) &&
-                !cli::saveDaemonSettings("", settings), "invalid destination reported success");
+                !cli::saveDaemonSettings("", settings),
+            "invalid destination reported success");
     require(cli::saveDaemonSettings(path.string(), {}) && readFile(path).empty(),
             "empty configuration could not replace existing settings");
 }
