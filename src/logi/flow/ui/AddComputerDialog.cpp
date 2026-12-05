@@ -245,8 +245,8 @@ std::optional<QString> runAddComputerDialog(QWidget* parent, DaemonControlClient
                             "or enter its IPv4 address below."));
                     } else {
                         statusPill->setStyleSheet(
-                            "background: rgba(0, 184, 252, 0.10); border: 1px solid rgba(0, 184, 252, 0.34); "
-                            "border-radius: 8px; padding: 10px 12px; color: #8ce0ff; font-size: 12px;");
+                            "background: rgba(87, 209, 186, 0.10); border: 1px solid rgba(87, 209, 186, 0.34); "
+                            "border-radius: 8px; padding: 10px 12px; color: #7ddbc9; font-size: 12px;");
                         statusPill->setText(
                             QCoreApplication::translate("MainWindow",
                                                         "●  Found %1 computer(s). Select one or enter an IPv4 address.")

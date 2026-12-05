@@ -265,13 +265,13 @@ void SettingsDialog::updateDaemonStatus(bool ownsDaemon, bool daemonConnected) {
         return;
     if (ownsDaemon) {
         _daemon_status_label->setText(tr("Running (managed)"));
-        applyStyleSheetIfChanged(_daemon_status_label, QStringLiteral("color: #78dcff; font-weight: 700;"));
+        applyStyleSheetIfChanged(_daemon_status_label, QStringLiteral("color: #7ddbc9; font-weight: 700;"));
         _daemon_toggle_btn->setText(tr("Stop"));
         _daemon_toggle_btn->setToolTip(tr("Stop the local service started by this UI"));
         _daemon_toggle_btn->setEnabled(true);
     } else if (daemonConnected) {
         _daemon_status_label->setText(tr("Running · managed externally"));
-        applyStyleSheetIfChanged(_daemon_status_label, QStringLiteral("color: #78dcff; font-weight: 700;"));
+        applyStyleSheetIfChanged(_daemon_status_label, QStringLiteral("color: #7ddbc9; font-weight: 700;"));
         _daemon_toggle_btn->setText(tr("External"));
         _daemon_toggle_btn->setToolTip(
             tr("This service was started outside the UI; its lifecycle is controlled externally"));

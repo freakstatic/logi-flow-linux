@@ -22,7 +22,7 @@ TrayIcon::TrayIcon(MainWindow* window, QObject* parent)
     _quit_action = _menu->addAction(tr("Quit"));
 
     _tray->setContextMenu(_menu.get());
-    _tray->setIcon(QIcon::fromTheme("input-mouse"));
+    _tray->setIcon(trayStatusIcon(_icon_state));
     _tray->setToolTip(tr("Logi Flow for Linux — disconnected"));
 
     connect(_menu.get(), &QMenu::aboutToShow, this, [this]() {
@@ -77,58 +77,67 @@ TrayIcon::TrayIcon(MainWindow* window, QObject* parent)
     connect(_quit_action, &QAction::triggered, qApp, &QApplication::quit);
 
     if (_window) {
-        connect(_window, &MainWindow::statusUpdated, this,
-                [this](const DaemonStatus& status, const PeerTopology& topology) {
-                    _flow_enabled = status.flowEnabled;
-                    _flow_toggle_action->setEnabled(status.daemonAvailable);
-                    _flow_toggle_action->setText(status.flowEnabled ? tr("Pause Flow") : tr("Enable Flow"));
-                    const bool canRetry = _window && _window->canRetryAutomaticEdges();
-                    _resume_edges_action->setVisible(canRetry);
-                    _resume_edges_action->setEnabled(canRetry);
-                    _unpair_action->setVisible(!status.multiPeer());
-                    _unpair_action->setEnabled(status.daemonAvailable && status.paired && status.peers.size() <= 1);
-                    _advertise_action->setText(status.multiPeer() ? tr("Add computer…") : tr("Advertise (30s)"));
-                    _advertise_action->setEnabled(status.daemonAvailable && !status.advertising &&
-                                                  (!status.multiPeer() || status.peers.size() < 2));
-                    if (status.multiPeer()) {
-                        QStringList peers;
-                        bool ready = false;
-                        for (const auto& peer : status.peers) {
-                            ready |= peer.connected && peer.paired && peer.ready;
-                            peers.append(tr("%1: %2").arg(
-                                peer.hostName.isEmpty() ? peer.address : peer.hostName,
-                                !status.daemonAvailable ? tr("unknown")
-                                : !peer.enabled         ? tr("disabled")
-                                : peer.connected        ? peer.ready && peer.paired ? tr("ready") : tr("connecting")
-                                       : peer.paired ? tr("offline (pairing saved)")
-                                                        : tr("not paired")));
-                        }
-                        setFlowConnected(status.daemonAvailable && ready);
-                        _tray->setToolTip(tr("Logi Flow") + '\n' + peers.join('\n'));
-                        return;
+        connect(
+            _window, &MainWindow::statusUpdated, this,
+            [this](const DaemonStatus& status, const PeerTopology& topology) {
+                _flow_enabled = status.flowEnabled;
+                _flow_toggle_action->setEnabled(status.daemonAvailable);
+                _flow_toggle_action->setText(status.flowEnabled ? tr("Pause Flow") : tr("Enable Flow"));
+                const bool canRetry = _window && _window->canRetryAutomaticEdges();
+                _resume_edges_action->setVisible(canRetry);
+                _resume_edges_action->setEnabled(canRetry);
+                _unpair_action->setVisible(!status.multiPeer());
+                _unpair_action->setEnabled(status.daemonAvailable && status.paired && status.peers.size() <= 1);
+                _advertise_action->setText(status.multiPeer() ? tr("Add computer…") : tr("Advertise (30s)"));
+                _advertise_action->setEnabled(status.daemonAvailable && !status.advertising &&
+                                              (!status.multiPeer() || status.peers.size() < 2));
+                if (status.multiPeer()) {
+                    QStringList peers;
+                    bool ready = false;
+                    for (const auto& peer : status.peers) {
+                        ready |= peer.connected && peer.paired && peer.ready;
+                        peers.append(tr("%1: %2").arg(peer.hostName.isEmpty() ? peer.address : peer.hostName,
+                                                      !status.daemonAvailable ? tr("unknown")
+                                                      : !peer.enabled         ? tr("disabled")
+                                                      : peer.connected
+                                                          ? peer.ready && peer.paired ? tr("ready") : tr("connecting")
+                                                      : peer.paired ? tr("offline (pairing saved)")
+                                                                    : tr("not paired")));
                     }
-                    const auto& peer = topology.primary ? *topology.primary : status.peer;
-                    const auto& peerAddress = peer.address;
-                    QString peerDisplay = peer.hostName;
-                    if (peerDisplay.isEmpty())
-                        peerDisplay = peerAddress;
-                    else if (!peerAddress.isEmpty() && peerDisplay != peerAddress)
-                        peerDisplay += QString(" @ %1").arg(peerAddress);
-                    if (peerDisplay.isEmpty())
-                        peerDisplay = tr("saved peer");
-                    setFlowConnected(status.daemonAvailable && status.connected && status.ready);
-                    if (!status.daemonAvailable) {
-                        _tray->setToolTip(tr("Logi Flow — local service unavailable; peer status unknown"));
-                    } else if (status.connected && status.ready) {
-                        _tray->setToolTip(tr("Logi Flow — connected to %1").arg(peerDisplay));
-                    } else if (status.connected) {
-                        _tray->setToolTip(tr("Logi Flow — connecting to %1").arg(peerDisplay));
-                    } else if (status.paired) {
-                        _tray->setToolTip(tr("Logi Flow — %1 offline (pairing saved)").arg(peerDisplay));
-                    } else {
-                        _tray->setToolTip(tr("Logi Flow — disconnected"));
-                    }
-                });
+                    const TrayIconState nextState =
+                        (!status.daemonAvailable || !status.flowEnabled)
+                            ? TrayIconState::Paused
+                            : (ready ? TrayIconState::Connected : TrayIconState::Disconnected);
+                    setIconState(nextState);
+                    _tray->setToolTip(tr("Logi Flow") + '\n' + peers.join('\n'));
+                    return;
+                }
+                const auto& peer = topology.primary ? *topology.primary : status.peer;
+                const auto& peerAddress = peer.address;
+                QString peerDisplay = peer.hostName;
+                if (peerDisplay.isEmpty())
+                    peerDisplay = peerAddress;
+                else if (!peerAddress.isEmpty() && peerDisplay != peerAddress)
+                    peerDisplay += QString(" @ %1").arg(peerAddress);
+                if (peerDisplay.isEmpty())
+                    peerDisplay = tr("saved peer");
+                const TrayIconState nextState =
+                    (!status.daemonAvailable || !status.flowEnabled)
+                        ? TrayIconState::Paused
+                        : ((status.connected && status.ready) ? TrayIconState::Connected : TrayIconState::Disconnected);
+                setIconState(nextState);
+                if (!status.daemonAvailable) {
+                    _tray->setToolTip(tr("Logi Flow — local service unavailable; peer status unknown"));
+                } else if (status.connected && status.ready) {
+                    _tray->setToolTip(tr("Logi Flow — connected to %1").arg(peerDisplay));
+                } else if (status.connected) {
+                    _tray->setToolTip(tr("Logi Flow — connecting to %1").arg(peerDisplay));
+                } else if (status.paired) {
+                    _tray->setToolTip(tr("Logi Flow — %1 offline (pairing saved)").arg(peerDisplay));
+                } else {
+                    _tray->setToolTip(tr("Logi Flow — disconnected"));
+                }
+            });
     }
 }
 
@@ -138,17 +147,11 @@ void TrayIcon::show() {
 
 TrayIcon::~TrayIcon() = default;
 
-void TrayIcon::setFlowConnected(bool connected) {
-    if (connected == _flow_connected) {
+void TrayIcon::setIconState(TrayIconState state) {
+    if (state == _icon_state)
         return;
-    }
-    _flow_connected = connected;
-
-    if (connected) {
-        _tray->setIcon(QIcon::fromTheme("network-transmit-receive", QIcon::fromTheme("input-mouse")));
-    } else {
-        _tray->setIcon(QIcon::fromTheme("input-mouse"));
-    }
+    _icon_state = state;
+    _tray->setIcon(trayStatusIcon(state));
 }
 
 void TrayIcon::onActivated(QSystemTrayIcon::ActivationReason reason) {

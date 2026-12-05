@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Logi Flow
+Comment=Logitech Flow host switching and clipboard sharing for Linux
+Exec=logi-flow-ui
+Icon=logi-flow-ui
+Terminal=false
+Categories=Utility;Settings;Network;
+StartupWMClass=logi-flow-ui

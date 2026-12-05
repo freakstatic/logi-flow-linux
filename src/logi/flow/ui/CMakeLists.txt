@@ -13,6 +13,8 @@ add_library(logi-flow-ui-core STATIC
     MainWindow.hpp
     FlowWidgets.cpp
     FlowWidgets.hpp
+    AppIcons.cpp
+    AppIcons.hpp
     AddComputerDialog.cpp
     AddComputerDialog.hpp
     SettingsDialog.cpp

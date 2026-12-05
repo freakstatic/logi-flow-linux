@@ -1,3 +1,4 @@
+#include "logi/flow/ui/AppIcons.hpp"
 #include "logi/flow/ui/MainWindow.hpp"
 #include "logi/flow/ui/PortalEdgeDetector.hpp"
 #include "logi/flow/ui/TrayIcon.hpp"
@@ -34,7 +35,9 @@ int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     QApplication::setApplicationName("Logi Flow GUI");
     QApplication::setApplicationVersion("0.2.0");
-    QApplication::setOrganizationName("LogiOptionsLinux");
+    QApplication::setOrganizationName("LogiFlowLinux");
+    QGuiApplication::setDesktopFileName(QStringLiteral("logi-flow-ui"));
+    app.setWindowIcon(logi::flow::ui::appIcon());
     QApplication::setQuitOnLastWindowClosed(!QSystemTrayIcon::isSystemTrayAvailable());
 
     QCommandLineParser parser;

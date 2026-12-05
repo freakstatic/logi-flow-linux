@@ -1,5 +1,7 @@
 #pragma once
 
+#include "logi/flow/ui/AppIcons.hpp"
+
 #include <QMenu>
 #include <QPointer>
 #include <QSystemTrayIcon>
@@ -19,7 +21,7 @@ public:
 
     void show();
 
-    void setFlowConnected(bool connected);
+    void setIconState(TrayIconState state);
 
 private slots:
     void onActivated(QSystemTrayIcon::ActivationReason reason);
@@ -35,7 +37,7 @@ private:
     QAction* _settings_action{nullptr};
     QAction* _unpair_action{nullptr};
     QAction* _quit_action{nullptr};
-    bool _flow_connected{false};
+    TrayIconState _icon_state{TrayIconState::Disconnected};
     bool _flow_enabled{true};
 };
 

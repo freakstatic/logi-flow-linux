@@ -329,7 +329,7 @@ void TopologyCanvas::paintEvent(QPaintEvent* event) {
         const QPointF mid((start.x() + end.x()) / 2.0, (start.y() + end.y()) / 2.0);
         const qreal span = horizontal ? (end.x() - start.x()) : (end.y() - start.y());
         if (connector.online) {
-            QPen linePen(QColor("#00a3e0"), 1.6, Qt::SolidLine, Qt::RoundCap);
+            QPen linePen(QColor("#2ea895"), 1.6, Qt::SolidLine, Qt::RoundCap);
             painter.setPen(linePen);
             if (span >= 24.0) {
                 if (horizontal) {
@@ -419,7 +419,7 @@ QPixmap renderCardDragSnapshot(QWidget* card) {
     painter.setClipPath(clipPath);
     painter.drawPixmap(0, 0, grabbed);
     painter.setClipping(false);
-    painter.setPen(QPen(QColor("#00b8fc"), 2.0));
+    painter.setPen(QPen(QColor("#45c4af"), 2.0));
     painter.setBrush(Qt::NoBrush);
     painter.drawRoundedRect(QRectF(1.0, 1.0, logicalSize.width() - 2.0, logicalSize.height() - 2.0), 11.0, 11.0);
     return snapshot;
@@ -478,8 +478,8 @@ QLabel* TopologyCanvas::showMultiPeerDragGhost(QWidget* overlayParent, Draggable
         _drop_zones[side]->setGeometry(zoneRect);
         applyStyleSheetIfChanged(
             _drop_zones[side],
-            active ? QStringLiteral("background: rgba(0, 184, 252, 0.16); color: #8ce0ff; "
-                                    "border: 2px solid #00b8fc; border-radius: 12px; font-weight: 700;")
+            active ? QStringLiteral("background: rgba(87, 209, 186, 0.16); color: #7ddbc9; "
+                                    "border: 2px solid #45c4af; border-radius: 12px; font-weight: 700;")
                    : QStringLiteral("background: rgba(27, 28, 32, 0.62); color: #a3a7b3; "
                                     "border: 2px dashed #4b4e59; border-radius: 12px; font-weight: 600;"));
         _drop_zones[side]->show();

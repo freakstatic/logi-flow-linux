@@ -23,7 +23,7 @@ public:
         const auto config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
         if (config.isEmpty() || _scope.isEmpty())
             return false;
-        const auto directory = config + QStringLiteral("/LogiOptionsLinux/") + _scope;
+        const auto directory = config + QStringLiteral("/LogiFlowLinux/") + _scope;
         if (QFileInfo(directory).isSymLink() || !QDir().mkpath(directory) ||
             !QFile::setPermissions(directory, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner))
             return false;

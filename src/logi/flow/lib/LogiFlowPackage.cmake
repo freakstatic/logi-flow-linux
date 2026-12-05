@@ -29,8 +29,8 @@ install(FILES
     ${PROJECT_SOURCE_DIR}/src/core/Result.hpp
     ${PROJECT_SOURCE_DIR}/src/core/SecureBytes.hpp
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/core)
-if(EXISTS ${PROJECT_SOURCE_DIR}/docs/protocol-library-package.md)
-    install(FILES ${PROJECT_SOURCE_DIR}/docs/protocol-library-package.md
+if(EXISTS ${PROJECT_SOURCE_DIR}/docs/library.md)
+    install(FILES ${PROJECT_SOURCE_DIR}/docs/library.md
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/LogiFlow)
 endif()
 install(FILES ${PROJECT_SOURCE_DIR}/examples/SessionPeer.cpp
