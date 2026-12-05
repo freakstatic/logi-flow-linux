@@ -74,6 +74,7 @@ private:
 
     static HostCardWidgets makeHostCard(const QString& accentObjectName, bool draggable);
     void refreshConnectorSpacing();
+    QRect sideSlotRect(int side, const QSize& size) const;
 
     QLabel* _placement_label{nullptr};
     QBoxLayout* _header_actions_layout{nullptr};

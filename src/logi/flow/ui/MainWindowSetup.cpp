@@ -46,16 +46,19 @@ std::optional<int> placementSideFromDropPoint(const QPoint& dropPos, const QWidg
 void MainWindow::setupUi() {
     setWindowTitle(tr("Logi Flow"));
     setWindowFlags(windowFlags() | Qt::FramelessWindowHint);
+    setAttribute(Qt::WA_TranslucentBackground);
     setMinimumSize(720, 300);
     resize(840, 750);
     new FramelessResizeFilter(this);
 
     auto* central = new QWidget(this);
     central->setObjectName("root");
+    central->setAttribute(Qt::WA_StyledBackground);
     central->setAttribute(Qt::WA_Hover, true);
     setCentralWidget(central);
     auto* mainLayout = new QVBoxLayout(central);
-    mainLayout->setContentsMargins(0, 0, 0, 0);
+    // Keep the title bar inside the outer outline, including at the top corners.
+    mainLayout->setContentsMargins(1, 1, 1, 1);
     mainLayout->setSpacing(0);
 
     setupSettingsDialog();

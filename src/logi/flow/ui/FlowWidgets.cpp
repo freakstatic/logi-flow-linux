@@ -166,9 +166,13 @@ QPixmap monitorGlyphPixmap(const QColor& color) {
 QString mainWindowStyleSheet() {
     return QStringLiteral(
         "#root, #scrollContent, #settingsWindow, #activityWindow { background: #18181a; color: #f4f5f7; }"
-        "#root { border: 1px solid #303238; }"
-        "#root[maximized=\"true\"] { border: none; }"
-        "#windowHeaderBar { background: #1d1e21; border: none; border-bottom: 1px solid #2b2c31; }"
+        "#root { border: 1px solid #101012; border-top-left-radius: 16px; border-top-right-radius: 16px; }"
+        "#root[flushFrame=\"true\"] { border: none; border-radius: 0; }"
+        "#windowHeaderBar { background: #1d1e21; border: none; border-bottom: 1px solid #34363d; }"
+        "#windowHeaderBar { border-top-left-radius: 14px; border-top-right-radius: 14px; "
+        "border-top: 1px solid #36373b; }"
+        "#windowHeaderBar[flushFrame=\"true\"] { border-top: none; "
+        "border-top-left-radius: 0; border-top-right-radius: 0; }"
         "#windowBarTitle { color: #a7acb8; font-size: 12px; font-weight: 600; }"
         "QLabel { color: #f4f5f7; }"
         "QScrollArea { background: transparent; border: none; }"

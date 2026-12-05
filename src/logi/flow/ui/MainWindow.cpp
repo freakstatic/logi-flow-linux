@@ -187,7 +187,14 @@ void MainWindow::changeEvent(QEvent* event) {
     QMainWindow::changeEvent(event);
     if (event->type() == QEvent::WindowStateChange) {
         const bool maximized = isMaximized();
-        setDynamicPropertyIfChanged(centralWidget(), "maximized", maximized);
+        const bool flushFrame = maximized || isFullScreen();
+        if (auto* root = centralWidget()) {
+            setDynamicPropertyIfChanged(root, "flushFrame", flushFrame);
+            const int inset = flushFrame ? 0 : 1;
+            root->layout()->setContentsMargins(inset, inset, inset, inset);
+        }
+        if (auto* header = findChild<QWidget*>("windowHeaderBar"))
+            setDynamicPropertyIfChanged(header, "flushFrame", flushFrame);
         if (_maximize_btn) {
             _maximize_btn->setIcon(windowMaximizeIcon(maximized));
             _maximize_btn->setToolTip(maximized ? tr("Restore") : tr("Maximize"));

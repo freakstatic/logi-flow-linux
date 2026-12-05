@@ -282,6 +282,15 @@ void TopologyCanvas::refreshConnectorSpacing() {
     _multi_peer_layout->setRowMinimumHeight(4, cardHeight);
 }
 
+QRect TopologyCanvas::sideSlotRect(int side, const QSize& size) const {
+    constexpr std::array<std::pair<int, int>, 4> cells{{{2, 0}, {2, 4}, {0, 2}, {4, 2}}};
+    const auto [row, column] = cells[side];
+    const QRect cell = _multi_peer_layout->cellRect(row, column);
+    if (cell.width() < size.width() || cell.height() < size.height())
+        return {};
+    return QRect(cell.topLeft() + QPoint((cell.width() - size.width()) / 2, (cell.height() - size.height()) / 2), size);
+}
+
 void TopologyCanvas::paintEvent(QPaintEvent* event) {
     QFrame::paintEvent(event);
     if (!_multi_peer_layout_active || !_local_card.frame || !_local_card.frame->isVisible())
@@ -290,6 +299,23 @@ void TopologyCanvas::paintEvent(QPaintEvent* event) {
     const QRect localRect(_local_card.frame->mapTo(this, QPoint(0, 0)), _local_card.frame->size());
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
+
+    if (!_drag_ghost_label || _drag_ghost_label->isHidden()) {
+        const std::array<QString, 4> names{tr("Left"), tr("Right"), tr("Top"), tr("Bottom")};
+        for (int side = 0; side < static_cast<int>(names.size()); ++side) {
+            if (std::ranges::any_of(_peer_connectors,
+                                    [side](const auto& peer) { return peer.visible && peer.side == side; }))
+                continue;
+            const auto slot = sideSlotRect(side, _local_card.frame->size());
+            if (!slot.isValid())
+                continue;
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(QColor("#3d404a"), 1.0, Qt::DashLine));
+            painter.drawRoundedRect(QRectF(slot).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+            painter.setPen(QColor("#8f96a6"));
+            painter.drawText(slot, Qt::AlignCenter, names[side]);
+        }
+    }
 
     for (int slot = 0; slot < 2; ++slot) {
         const auto& connector = _peer_connectors[slot];
@@ -435,7 +461,6 @@ QLabel* TopologyCanvas::showMultiPeerDragGhost(QWidget* overlayParent, Draggable
     const QRect local(overlayParent->mapFromGlobal(_local_card.frame->mapToGlobal(QPoint())),
                       _local_card.frame->size());
     const std::array<QString, 4> zoneNames{tr("← Left"), tr("→ Right"), tr("↑ Top"), tr("↓ Bottom")};
-    const std::array<std::pair<int, int>, 4> gridCells{{{2, 0}, {2, 4}, {0, 2}, {4, 2}}};
     const int zoneCount = horizontalOnly ? 2 : 4;
     std::array<QRect, 4> zoneRects;
     for (int side = 0; side < 4; ++side) {
@@ -448,16 +473,9 @@ QLabel* TopologyCanvas::showMultiPeerDragGhost(QWidget* overlayParent, Draggable
             _drop_zones[side]->hide();
             continue;
         }
-        QRect zoneRect;
-        if (_multi_peer_layout) {
-            const QRect cell = _multi_peer_layout->cellRect(gridCells[side].first, gridCells[side].second);
-            if (cell.isValid() && cell.width() >= card->width() && cell.height() >= card->height()) {
-                const QPoint topLeft = overlayParent->mapFromGlobal(mapToGlobal(cell.topLeft()));
-                zoneRect =
-                    QRect(topLeft + QPoint((cell.width() - card->width()) / 2, (cell.height() - card->height()) / 2),
-                          card->size());
-            }
-        }
+        QRect zoneRect = sideSlotRect(side, card->size());
+        if (zoneRect.isValid())
+            zoneRect.moveTopLeft(overlayParent->mapFromGlobal(mapToGlobal(zoneRect.topLeft())));
         if (!zoneRect.isValid()) {
             constexpr int horizontalGap{52};
             constexpr int verticalGap{40};
@@ -494,6 +512,7 @@ QLabel* TopologyCanvas::showMultiPeerDragGhost(QWidget* overlayParent, Draggable
     if (_drag_ghost_card != card || _drag_ghost_label->isHidden()) {
         _drag_ghost_card = card;
         _drag_ghost_label->setPixmap(renderCardDragSnapshot(card));
+        update();
     }
     const QPoint freePos = overlayParent->mapFromGlobal(dropPos) - grabOffset;
     QRect ghostRect(freePos, card->size());
@@ -526,6 +545,7 @@ void TopologyCanvas::hideMultiPeerDragGhost() {
     _drag_ghost_card = nullptr;
     if (_drag_ghost_label)
         _drag_ghost_label->hide();
+    update();
 }
 
 void TopologyCanvas::updateSinglePeerDragPreview(QWidget* overlayParent, const QPoint& globalPos) {
