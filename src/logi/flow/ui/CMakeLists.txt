@@ -69,6 +69,7 @@ logi_flow_configure_target(logi-flow-ui-core)
 
 add_executable(logi-flow-ui Main.cpp)
 target_link_libraries(logi-flow-ui PRIVATE logi-flow-ui-core)
+target_compile_definitions(logi-flow-ui PRIVATE LOGI_FLOW_VERSION="${PROJECT_VERSION}")
 target_compile_features(logi-flow-ui PRIVATE cxx_std_20)
 logi_flow_configure_target(logi-flow-ui)
 

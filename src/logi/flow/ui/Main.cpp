@@ -34,7 +34,7 @@ int main(int argc, char* argv[]) {
     }
     QApplication app(argc, argv);
     QApplication::setApplicationName("Logi Flow GUI");
-    QApplication::setApplicationVersion("0.2.0");
+    QApplication::setApplicationVersion(QStringLiteral(LOGI_FLOW_VERSION));
     QApplication::setOrganizationName("LogiFlowLinux");
     QGuiApplication::setDesktopFileName(QStringLiteral("logi-flow-ui"));
     app.setWindowIcon(logi::flow::ui::appIcon());

@@ -30,7 +30,7 @@ cmake --install cmake-library --prefix /your/prefix
 cmake_minimum_required(VERSION 3.16)
 project(MyFlowApp LANGUAGES CXX)
 
-find_package(LogiFlow 0.2.0 EXACT CONFIG REQUIRED)
+find_package(LogiFlow 1.0.0 EXACT CONFIG REQUIRED)
 add_executable(my-flow-app main.cpp)
 target_link_libraries(my-flow-app PRIVATE LogiFlow::Session)
 ```

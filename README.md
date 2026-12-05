@@ -17,7 +17,13 @@ local network.
 
 ## Get started
 
-1. Install the [build requirements](#requirements), then build and launch the desktop app:
+1. Download `logi-flow-desktop` (desktop app and CLI) or `logi-flow-cli` (CLI and daemon only)
+   from [GitHub Releases](https://github.com/freakstatic/logi-flow-linux/releases/latest).
+   The v1.0.0 packages target **Ubuntu 26.04, amd64**. Install one with
+   `sudo apt install ./logi-flow-desktop_1.0.0_amd64.deb` (substitute the CLI filename if needed).
+   Launch **Logi Flow** from your application menu, or skip to [CLI setup](#cli-setup) for CLI-only use.
+
+   To build and launch the desktop app from source instead, install the [build requirements](#requirements):
 
    ```bash
    cmake -S . -B cmake -G Ninja
@@ -77,6 +83,11 @@ ctest --test-dir cmake --output-on-failure
 Binaries and static libraries are written to `build/` (override with `-DLOGI_BIN_DIR=/path`).
 Verify formatting with `cmake --build cmake --target format-check`. See
 [docs/library.md](docs/library.md) for all CMake build options and library-only installation.
+
+To build both `.deb` packages on a Debian-based system, install the desktop build requirements and
+`dpkg-dev`, then run `bash scripts/build-debs.sh`. It builds in a temporary directory and writes the
+packages to `dist/` by default; pass an output directory to override it. The resulting packages use
+the architecture and runtime library versions of the build system.
 
 ## Network ports
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(LogiFlowLinux VERSION 0.2.0 LANGUAGES CXX)
+project(LogiFlowLinux VERSION 1.0.0 LANGUAGES CXX)
 
 set(_logiflow_top_level OFF)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -10,6 +10,7 @@ endif()
 option(LOGI_FLOW_BUILD_CLI "Build the Flow CLI/daemon" ${_logiflow_top_level})
 option(LOGI_FLOW_BUILD_UI "Build the Qt Flow UI" ${_logiflow_top_level})
 option(LOGI_FLOW_INSTALL "Generate the LogiFlow development package install rules" ${_logiflow_top_level})
+option(LOGI_FLOW_DEB "Enable Debian runtime packages" OFF)
 option(LOGI_FLOW_POSITION_INDEPENDENT_CODE "Build archives suitable for embedding in shared libraries" ON)
 option(BUILD_TESTING "Build tests" ${_logiflow_top_level})
 include(CTest)
@@ -92,6 +93,13 @@ endif()
 
 if(LOGI_FLOW_INSTALL)
     include(src/logi/flow/lib/LogiFlowPackage.cmake)
+endif()
+
+if(LOGI_FLOW_DEB)
+    if(NOT LOGI_FLOW_BUILD_CLI)
+        message(FATAL_ERROR "Debian runtime packaging requires LOGI_FLOW_BUILD_CLI")
+    endif()
+    include(packaging/LogiFlowDeb.cmake)
 endif()
 
 if(_logiflow_top_level)
