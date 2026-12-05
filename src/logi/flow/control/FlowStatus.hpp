@@ -10,21 +10,21 @@
 
 namespace logi::flow::control {
 
-inline constexpr char kMoveSequence[] = "peerFlow.seq";
-inline constexpr char kMoveDirection[] = "peerFlow.direction";
-inline constexpr char kMovePosition[] = "peerFlow.position";
-inline constexpr char kAckSequence[] = "peerFlow.ackSeq";
-inline constexpr char kAckTarget[] = "peerFlow.ackTarget";
+inline constexpr char kMoveSequence[]{"peerFlow.seq"};
+inline constexpr char kMoveDirection[]{"peerFlow.direction"};
+inline constexpr char kMovePosition[]{"peerFlow.position"};
+inline constexpr char kAckSequence[]{"peerFlow.ackSeq"};
+inline constexpr char kAckTarget[]{"peerFlow.ackTarget"};
 
 struct FlowMove {
-    std::uint64_t sequence = 0;
-    std::uint32_t direction = 0;
-    double position = 0;
+    std::uint64_t sequence{0};
+    std::uint32_t direction{0};
+    double position{0};
 };
 
 struct SwitchAcknowledgement {
-    std::uint64_t sequence = 0;
-    std::uint32_t target = 0;
+    std::uint64_t sequence{0};
+    std::uint32_t target{0};
 };
 
 struct FlowStatus {

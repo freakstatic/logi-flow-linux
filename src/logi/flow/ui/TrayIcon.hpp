@@ -26,13 +26,17 @@ private slots:
 
 private:
     QPointer<MainWindow> _window;
-    QSystemTrayIcon* _tray = nullptr;
+    QSystemTrayIcon* _tray{nullptr};
     std::unique_ptr<QMenu> _menu;
-    QAction* _show_action = nullptr;
-    QAction* _advertise_action = nullptr;
-    QAction* _unpair_action = nullptr;
-    QAction* _quit_action = nullptr;
-    bool _flow_connected = false;
+    QAction* _show_action{nullptr};
+    QAction* _flow_toggle_action{nullptr};
+    QAction* _resume_edges_action{nullptr};
+    QAction* _advertise_action{nullptr};
+    QAction* _settings_action{nullptr};
+    QAction* _unpair_action{nullptr};
+    QAction* _quit_action{nullptr};
+    bool _flow_connected{false};
+    bool _flow_enabled{true};
 };
 
 }

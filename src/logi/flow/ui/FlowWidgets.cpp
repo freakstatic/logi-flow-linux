@@ -6,6 +6,7 @@
 #include <QColor>
 #include <QCoreApplication>
 #include <QEvent>
+#include <QHoverEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -13,9 +14,12 @@
 #include <QPen>
 #include <QPixmap>
 #include <QSizePolicy>
+#include <QStyle>
+#include <QWindow>
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <utility>
 
 namespace logi::flow::ui {
@@ -25,26 +29,37 @@ void applyStyleSheetIfChanged(QWidget* widget, const QString& styleSheet) {
         widget->setStyleSheet(styleSheet);
 }
 
+void setDynamicPropertyIfChanged(QWidget* widget, const char* name, const QVariant& value) {
+    if (!widget || widget->property(name) == value)
+        return;
+    widget->setProperty(name, value);
+    if (auto* style = widget->style()) {
+        style->unpolish(widget);
+        style->polish(widget);
+    }
+    widget->update();
+}
+
 void applyDarkWindowPalette() {
     QPalette palette = QApplication::palette();
-    palette.setColor(QPalette::Window, QColor("#12171b"));
-    palette.setColor(QPalette::WindowText, QColor("#edf2f5"));
-    palette.setColor(QPalette::Base, QColor("#171d21"));
-    palette.setColor(QPalette::AlternateBase, QColor("#1b2226"));
-    palette.setColor(QPalette::Text, QColor("#edf2f5"));
-    palette.setColor(QPalette::Button, QColor("#242d32"));
-    palette.setColor(QPalette::ButtonText, QColor("#edf2f5"));
-    palette.setColor(QPalette::Light, QColor("#3d4c55"));
-    palette.setColor(QPalette::Midlight, QColor("#2b363d"));
-    palette.setColor(QPalette::Mid, QColor("#34434b"));
-    palette.setColor(QPalette::Dark, QColor("#0b1013"));
-    palette.setColor(QPalette::Shadow, QColor("#090d10"));
-    palette.setColor(QPalette::Highlight, QColor("#14d7cf"));
-    palette.setColor(QPalette::HighlightedText, QColor("#091313"));
-    palette.setColor(QPalette::ToolTipBase, QColor("#232825"));
-    palette.setColor(QPalette::ToolTipText, QColor("#f1f4ee"));
+    palette.setColor(QPalette::Window, QColor("#18181a"));
+    palette.setColor(QPalette::WindowText, QColor("#f4f5f7"));
+    palette.setColor(QPalette::Base, QColor("#1d1e21"));
+    palette.setColor(QPalette::AlternateBase, QColor("#212226"));
+    palette.setColor(QPalette::Text, QColor("#f4f5f7"));
+    palette.setColor(QPalette::Button, QColor("#27292e"));
+    palette.setColor(QPalette::ButtonText, QColor("#f4f5f7"));
+    palette.setColor(QPalette::Light, QColor("#42454e"));
+    palette.setColor(QPalette::Midlight, QColor("#2f3138"));
+    palette.setColor(QPalette::Mid, QColor("#383b44"));
+    palette.setColor(QPalette::Dark, QColor("#101012"));
+    palette.setColor(QPalette::Shadow, QColor("#0a0a0c"));
+    palette.setColor(QPalette::Highlight, QColor("#00b8fc"));
+    palette.setColor(QPalette::HighlightedText, QColor("#091318"));
+    palette.setColor(QPalette::ToolTipBase, QColor("#26282d"));
+    palette.setColor(QPalette::ToolTipText, QColor("#f4f5f7"));
     for (auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText})
-        palette.setColor(QPalette::Disabled, role, QColor("#a5aea7"));
+        palette.setColor(QPalette::Disabled, role, QColor("#a0a4b0"));
     QApplication::setPalette(palette);
 }
 
@@ -55,11 +70,10 @@ QIcon settingsIcon() {
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing);
     QPainterPath gear;
-    constexpr double pi = 3.14159265358979323846;
     for (int i = 0; i < 32; ++i) {
-        const double angle = i * 2 * pi / 32;
+        const double angle = i * 2 * std::numbers::pi / 32;
         const double radius = (i % 4 == 1 || i % 4 == 2) ? 10.5 : 8;
-        const QPointF point(12 + radius * std::cos(angle), 12 + radius * std::sin(angle));
+        const QPointF point(12 + (radius * std::cos(angle)), 12 + (radius * std::sin(angle)));
         if (i == 0)
             gear.moveTo(point);
         else
@@ -68,95 +82,222 @@ QIcon settingsIcon() {
     gear.closeSubpath();
     gear.addEllipse(QPointF(12, 12), 3.5, 3.5);
     gear.setFillRule(Qt::OddEvenFill);
-    painter.fillPath(gear, QColor("#d7e1e5"));
+    painter.fillPath(gear, QColor("#d5d9e2"));
     painter.end();
-    return QIcon(pixmap);
+    return {pixmap};
+}
+
+QIcon activityLogIcon() {
+    QPixmap pixmap(48, 48);
+    pixmap.setDevicePixelRatio(2);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const QColor stroke("#d5d9e2");
+    painter.setPen(QPen(stroke, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(QRectF(4.0, 3.0, 16.0, 18.0), 2.5, 2.5);
+    painter.drawLine(QPointF(7.5, 8.0), QPointF(16.5, 8.0));
+    painter.drawLine(QPointF(7.5, 12.0), QPointF(16.5, 12.0));
+    painter.drawLine(QPointF(7.5, 16.0), QPointF(13.5, 16.0));
+    painter.end();
+    return {pixmap};
+}
+
+QIcon windowMinimizeIcon() {
+    QPixmap pixmap(32, 32);
+    pixmap.setDevicePixelRatio(2);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(QColor("#c7cbd4"), 1.6, Qt::SolidLine, Qt::RoundCap));
+    painter.drawLine(QPointF(3.5, 8.5), QPointF(12.5, 8.5));
+    painter.end();
+    return {pixmap};
+}
+
+QIcon windowMaximizeIcon(bool maximized) {
+    QPixmap pixmap(32, 32);
+    pixmap.setDevicePixelRatio(2);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(QColor("#c7cbd4"), 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+    if (maximized) {
+        painter.drawRoundedRect(QRectF(5.5, 3.0, 7.5, 7.5), 1.4, 1.4);
+        painter.setBrush(QColor("#1d1e21"));
+        painter.drawRoundedRect(QRectF(3.0, 5.5, 7.5, 7.5), 1.4, 1.4);
+    } else {
+        painter.drawRoundedRect(QRectF(3.5, 3.5, 9.0, 9.0), 1.6, 1.6);
+    }
+    painter.end();
+    return {pixmap};
+}
+
+QIcon windowCloseIcon() {
+    QPixmap pixmap(32, 32);
+    pixmap.setDevicePixelRatio(2);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(QColor("#d5d9e2"), 1.6, Qt::SolidLine, Qt::RoundCap));
+    painter.drawLine(QPointF(4.0, 4.0), QPointF(12.0, 12.0));
+    painter.drawLine(QPointF(12.0, 4.0), QPointF(4.0, 12.0));
+    painter.end();
+    return {pixmap};
+}
+
+QPixmap monitorGlyphPixmap(const QColor& color) {
+    QPixmap pixmap(56, 44);
+    pixmap.setDevicePixelRatio(2);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(color, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(QRectF(3.0, 2.5, 22.0, 14.0), 2.5, 2.5);
+    painter.drawLine(QPointF(14.0, 16.5), QPointF(14.0, 19.5));
+    painter.drawLine(QPointF(9.5, 19.8), QPointF(18.5, 19.8));
+    painter.end();
+    return pixmap;
 }
 
 QString mainWindowStyleSheet() {
     return QStringLiteral(
-        "#root, #scrollContent, #settingsWindow { background: #12171b; color: #edf2f5; }"
-        "QLabel { color: #edf2f5; }"
+        "#root, #scrollContent, #settingsWindow, #activityWindow { background: #18181a; color: #f4f5f7; }"
+        "#root { border: 1px solid #303238; }"
+        "#root[maximized=\"true\"] { border: none; }"
+        "#windowHeaderBar { background: #1d1e21; border: none; border-bottom: 1px solid #2b2c31; }"
+        "#windowBarTitle { color: #a7acb8; font-size: 12px; font-weight: 600; }"
+        "QLabel { color: #f4f5f7; }"
         "QScrollArea { background: transparent; border: none; }"
-        "QScrollBar:vertical { background: #12171b; width: 10px; margin: 2px; }"
-        "QScrollBar::handle:vertical { background: #4d5c63; border-radius: 3px; min-height: 30px; }"
+        "QScrollBar:vertical { background: #18181a; width: 10px; margin: 2px; }"
+        "QScrollBar::handle:vertical { background: #484b55; border-radius: 3px; min-height: 30px; }"
         "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
         "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }"
-        "QCheckBox { color: #ecefe8; font-size: 14px; spacing: 10px; }"
-        "QCheckBox:disabled { color: #a5aea7; }"
-        "QComboBox { background: #202523; color: #f1f4ee; border: 1px solid #58635c; "
+        "QCheckBox { color: #f4f5f7; font-size: 14px; spacing: 10px; }"
+        "QCheckBox:disabled { color: #a0a4b0; }"
+        "QComboBox { background: #27292e; color: #f4f5f7; border: 1px solid #42454e; "
         "border-radius: 8px; padding: 8px 36px 8px 12px; font-size: 14px; min-height: 22px; }"
-        "QComboBox:hover { border-color: #8b9b91; }"
-        "QComboBox:focus { border: 1px solid #2ad7cd; }"
-        "QComboBox:disabled { background: #1b1f1d; color: #a5aea7; border-color: #424c45; }"
-        "QComboBox::drop-down { width: 28px; border-left: 1px solid #58635c; }"
+        "QComboBox:hover { border-color: #626673; }"
+        "QComboBox:focus { border: 1px solid #00b8fc; }"
+        "QComboBox:disabled { background: #1e1f23; color: #a0a4b0; border-color: #32343b; }"
+        "QComboBox::drop-down { width: 28px; border-left: 1px solid #42454e; }"
         "QComboBox::down-arrow { image: none; }"
-        "QComboBox QAbstractItemView { background: #202523; color: #f1f4ee; "
-        "selection-background-color: #14d7cf; selection-color: #091313; border: 1px solid #69736d; }"
-        "QToolTip { background: #232825; color: #f1f4ee; border: 1px solid #69736d; padding: 6px; }"
-        "#pageTitle { font-size: 28px; font-weight: 700; color: #fbfbf8; }"
-        "#pageSubtitle { font-size: 13px; color: #b1bec6; }"
-        "#statusPill { background: #222423; border: 1px solid #2e3130; border-radius: 16px; "
-        "padding: 8px 14px; color: #d5d8d1; font-weight: 600; }"
-        "#flowToggle { color: #ecefe8; font-weight: 700; }"
-        "QPushButton { min-height: 22px; border-radius: 8px; padding: 8px 14px; border: 1px solid #50616a; "
-        "background: #242d32; color: #edf2f5; font-weight: 600; }"
-        "QPushButton:hover { background: #303d43; border-color: #8b9da5; }"
-        "QPushButton:focus { border-color: #2ad7cd; }"
-        "QPushButton:disabled { color: #a5aea7; background: #1b2226; border-color: #3c484f; }"
-        "#settingsButton { padding: 8px; }"
-        "#ghostButton { border-radius: 8px; padding: 8px 14px; border: 1px solid #50616a; "
-        "background: #1d1f1f; color: #ecefe8; font-weight: 600; }"
-        "#ghostButton:hover { background: #232626; }"
-        "#ghostButton:focus { border-color: #2ad7cd; }"
-        "#ghostButton:disabled { background: #1b1f1d; color: #a5aea7; border-color: #424c45; }"
-        "#accentButton { border-radius: 14px; padding: 10px 18px; border: none; "
-        "background: #14d7cf; color: #081312; font-weight: 700; }"
-        "#accentButton:hover { background: #1ce4dc; }"
-        "#connectionButton { border-radius: 8px; border: 1px solid #2ad7cd; background: #163332; color: #9ff4ed; "
-        "font-size: 13px; font-weight: 700; padding: 6px 12px; min-width: 92px; }"
-        "#connectionButton:hover { background: #1b403f; }"
-        "#disconnectButton { border-radius: 8px; border: 1px solid #72575a; background: #292226; color: #f0c5c8; "
+        "QComboBox QAbstractItemView { background: #27292e; color: #f4f5f7; "
+        "selection-background-color: #00b8fc; selection-color: #091318; border: 1px solid #4a4e59; }"
+        "QToolTip { background: #26282d; color: #f4f5f7; border: 1px solid #4a4e59; padding: 6px; }"
+        "#pageTitle { font-size: 26px; font-weight: 700; color: #f7f8fa; }"
+        "#pageSubtitle { font-size: 13px; color: #a7acb8; }"
+        "#statusPill { background: #27292e; border: 1px solid #383b44; border-radius: 16px; "
+        "padding: 6px 12px; color: #d8dce4; font-weight: 600; }"
+        "#flowToggle { color: #f4f5f7; font-weight: 700; }"
+        "QPushButton { min-height: 22px; border-radius: 8px; padding: 8px 14px; border: 1px solid #42454e; "
+        "background: #27292e; color: #f4f5f7; font-weight: 600; }"
+        "QPushButton:hover { background: #31343b; border-color: #5e626e; }"
+        "QPushButton:focus { border-color: #00b8fc; }"
+        "QPushButton:disabled { color: #a0a4b0; background: #1e1f23; border-color: #32343b; }"
+        "#settingsButton, #logButton { min-height: 0px; padding: 6px; border-radius: 8px; "
+        "border: 1px solid #32343b; background: #212226; }"
+        "#settingsButton:hover, #logButton:hover { background: #2b2d33; border-color: #4c505b; }"
+        "#windowMinButton, #windowMaxButton, #windowCloseButton { min-height: 0px; padding: 0px; border-radius: 6px; "
+        "border: 1px solid transparent; background: transparent; }"
+        "#windowMinButton:hover, #windowMaxButton:hover { background: #2c2e35; border-color: #3e414b; }"
+        "#windowCloseButton:hover { background: #c43e48; border-color: #d9535d; }"
+        "#ghostButton { border-radius: 8px; padding: 8px 14px; border: 1px solid #42454e; "
+        "background: #1f2024; color: #eceef2; font-weight: 600; }"
+        "#ghostButton:hover { background: #292b30; }"
+        "#ghostButton:focus { border-color: #00b8fc; }"
+        "#ghostButton:disabled { background: #1c1d20; color: #a0a4b0; border-color: #303238; }"
+        "#accentButton { border-radius: 8px; padding: 8px 18px; border: 1px solid #00b8fc; "
+        "background: #00b8fc; color: #091318; font-weight: 700; }"
+        "#accentButton:hover { background: #29c4ff; border-color: #29c4ff; }"
+        "#accentButton:disabled { background: #23252b; border-color: #32343b; color: #6e727e; }"
+        "#connectionButton { border-radius: 8px; border: 1px solid #3c3f48; background: #27292e; color: #f4f5f7; "
+        "font-size: 13px; font-weight: 600; padding: 6px 14px; min-width: 92px; }"
+        "#connectionButton:hover { background: #32353d; border-color: #555966; }"
+        "#disconnectButton { border-radius: 8px; border: 1px solid #6b3b42; background: #2e1f22; color: #f2b8be; "
         "font-size: 12px; font-weight: 600; padding: 6px 10px; }"
-        "#disconnectButton:hover { border-color: #df9b9e; color: #ffe0e2; background: #42292f; }"
-        "#disconnectButton:disabled { color: #777d79; border-color: #2d3130; background: #171919; }"
-        "#summaryBand, #flowCanvas, #logPanel, #edgeControls { background: #1b2226; border: 1px solid #364249; "
+        "#disconnectButton:hover { border-color: #d97a82; color: #ffe0e2; background: #40262b; }"
+        "#disconnectButton:disabled { color: #7d818b; border-color: #32343b; background: #1c1d20; }"
+        "#summaryBand, #flowCanvas, #logPanel, #edgeControls { background: #212226; border: 1px solid #32343b; "
         "border-radius: 12px; }"
         "#settingsRow, #serviceRow { background: transparent; border: none; }"
-        "#sectionTitle { font-size: 17px; font-weight: 700; color: #f7f7f4; }"
-        "#connectionTitle { font-size: 22px; font-weight: 700; color: #f4f8f9; }"
-        "#channelPill { color: #bdebe4; background: #233936; border: 1px solid #44655d; "
+        "#sectionTitle { font-size: 20px; font-weight: 700; color: #f7f8fa; }"
+        "#connectionTitle { font-size: 22px; font-weight: 700; color: #f7f8fa; }"
+        "#channelPill { color: #8ce0ff; background: #162d38; border: 1px solid #246f8f; "
         "border-radius: 6px; padding: 5px 9px; font-size: 12px; }"
-        "#eyebrow { color: #b0c5cd; font-size: 10px; font-weight: 700; }"
-        "#edgeStatus { color: #e4eeef; font-size: 14px; }"
-        "#fieldLabel { color: #c3ced3; font-size: 14px; font-weight: 600; }"
-        "#metricValue { font-size: 17px; font-weight: 700; color: #fcfcfa; }"
-        "#metricMeta { font-size: 12px; color: #b1bec6; }"
-        "#peerCardMuted, #hostCardAccent { border-radius: 10px; }"
-        "#peerCardMuted { background: #171d21; color: #f6f6f4; border: 1px solid #53616b; }"
-        "#peerCardMuted[dragging=\"true\"] { background: #0f1414; border: 2px solid #2ad7cd; }"
-        "#hostCardAccent { background: #173731; color: #effaf6; border: 1px solid #4c9c8c; }"
-        "#peerCardMuted #hostCardTitle, #peerCardMuted #hostCardState { color: #f6f6f4; }"
-        "#hostCardAccent #hostCardTitle, #hostCardAccent #hostCardState { color: #effaf6; }"
-        "#hostCardRole { color: #afc0c9; font-size: 10px; font-weight: 700; }"
-        "#hostCardAccent #hostCardRole { color: #a4e7d9; }"
-        "#hostCardTitle { font-size: 16px; font-weight: 700; }"
-        "#hostCardDetail { font-size: 12px; font-weight: 500; color: rgba(255,255,255,0.72); min-height: 0px; }"
-        "#hostCardAccent #hostCardDetail { color: #bde4db; }"
-        "#hostCardState { border: 1px solid rgba(255,255,255,0.75); border-radius: 2px; padding: 4px 8px; "
-        "font-size: 11px; font-weight: 700; min-width: 92px; }"
-        "#hostCardAccent #hostCardState { border-color: #60968a; }"
-        "#connectionLine { background: #d6d8d4; border: none; }"
-        "#logView { background: #111313; border: 1px solid #232625; border-radius: 8px; color: #d6dbd3; "
+        "#eyebrow { color: #a7acb8; font-size: 10px; font-weight: 700; }"
+        "#edgeStatus { color: #ebedf2; font-size: 14px; }"
+        "#fieldLabel { color: #cbcfd8; font-size: 14px; font-weight: 600; }"
+        "#metricValue { font-size: 17px; font-weight: 700; color: #f7f8fa; }"
+        "#metricMeta { font-size: 12px; color: #a7acb8; }"
+        "#metricMeta[notice=\"true\"] { color: #f6d465; }"
+        "#peerCardMuted, #hostCardAccent { border-radius: 12px; }"
+        "#peerCardMuted { background: #222429; color: #f4f5f7; border: 1px solid #3a3d46; }"
+        "#peerCardMuted[online=\"false\"] { background: #1b1c20; border: 1px solid #2b2d34; }"
+        "#peerCardMuted[online=\"false\"] #hostCardTitle { color: #8e929e; }"
+        "#peerCardMuted[online=\"false\"] #hostCardRole { color: #6b6f7a; }"
+        "#peerCardMuted[online=\"false\"] #hostCardDetail { color: #747885; }"
+        "#peerCardMuted[cursorHere=\"true\"] { background: #26282e; border: 1px solid #6b7180; }"
+        "#peerCardMuted[dragging=\"true\"] { background: #1c1e24; border: 2px solid #00b8fc; }"
+        "#hostCardAccent { background: #27292f; color: #f7f8fa; border: 1px solid #484c57; }"
+        "#hostCardAccent[cursorHere=\"true\"] { background: #2b2e35; border: 1px solid #6b7180; }"
+        "#peerCardMuted #hostCardTitle { color: #f4f5f7; }"
+        "#hostCardAccent #hostCardTitle { color: #ffffff; }"
+        "#cardMenuButton { min-height: 0px; padding: 0px; border-radius: 6px; border: 1px solid transparent; "
+        "background: transparent; color: #a3a7b3; font-size: 16px; font-weight: 700; }"
+        "#cardMenuButton:hover { background: rgba(255, 255, 255, 0.08); border-color: #4a4e59; color: #f4f5f7; }"
+        "#cardMenuButton:focus { border-color: #00b8fc; }"
+        "#settingsDivider { background: #303238; border: none; max-height: 1px; min-height: 1px; }"
+        "#permissionBadgeOk { background: rgba(0, 184, 252, 0.14); border: 1px solid rgba(0, 184, 252, 0.38); "
+        "border-radius: 10px; padding: 3px 10px; color: #78dcff; font-size: 12px; font-weight: 600; }"
+        "#permissionBadgeMuted { background: #27292e; border: 1px solid #42454e; border-radius: 10px; "
+        "padding: 3px 10px; color: #c7cbd4; font-size: 12px; font-weight: 600; }"
+        "#hostCardRole { color: #9ea2ae; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; }"
+        "#hostCardAccent #hostCardRole { color: #cfd3de; }"
+        "#hostCardTitle { font-size: 15px; font-weight: 700; }"
+        "#hostCardDetail { font-size: 12px; font-weight: 500; color: #aab0bc; min-height: 0px; }"
+        "#hostCardAccent #hostCardDetail { color: #b8bdc9; }"
+        "#hostCardState { border: 1px solid rgba(161, 165, 176, 0.22); border-radius: 11px; "
+        "background: rgba(161, 165, 176, 0.12); color: #a3a7b3; padding: 3px 11px; "
+        "font-size: 11px; font-weight: 600; }"
+        "#connectionLine { background: #00b8fc; border: none; }"
+        "#logView { background: #141517; border: 1px solid #2a2c32; border-radius: 8px; color: #d8dce4; "
         "padding: 10px; font-family: 'SF Mono', 'Monospace'; font-size: 12px; }"
-        "QMenu { background: #20292e; color: #edf2f5; border: 1px solid #50616a; padding: 6px; }"
+        "QMenu { background: #27292e; color: #f4f5f7; border: 1px solid #42454e; padding: 6px; }"
         "QMenu::item { padding: 8px 20px; }"
-        "QMenu::item:selected { background: #234c46; color: #eafff9; }");
+        "QMenu::item:selected { background: #193b4d; color: #ffffff; }");
 }
 
-QString peerBadgeStyle(bool active) {
-    return active ? QStringLiteral("color: #9ff4ed; border-color: #5da69f;")
-                  : QStringLiteral("color: #b1bec6; border-color: #687780;");
+QString statusBadgeStyle(BadgeTone tone) {
+    switch (tone) {
+        case BadgeTone::Active:
+            return QStringLiteral(
+                "background: rgba(0, 184, 252, 0.14); color: #78dcff; "
+                "border: 1px solid rgba(0, 184, 252, 0.38); border-radius: 11px; "
+                "padding: 3px 11px; font-size: 11px; font-weight: 600;");
+        case BadgeTone::Warning:
+            return QStringLiteral(
+                "background: rgba(245, 194, 17, 0.14); color: #f6d465; "
+                "border: 1px solid rgba(245, 194, 17, 0.34); border-radius: 11px; "
+                "padding: 3px 11px; font-size: 11px; font-weight: 600;");
+        case BadgeTone::Muted:
+            return QStringLiteral(
+                "background: rgba(161, 165, 176, 0.12); color: #a3a7b3; "
+                "border: 1px solid rgba(161, 165, 176, 0.22); border-radius: 11px; "
+                "padding: 3px 11px; font-size: 11px; font-weight: 600;");
+    }
+    return {};
+}
+
+BadgeTone peerStateBadgeTone(bool daemonAvailable, bool enabled, bool connected, bool paired, bool ready) {
+    if (!daemonAvailable || !enabled)
+        return BadgeTone::Muted;
+    if (connected)
+        return paired && ready ? BadgeTone::Active : BadgeTone::Warning;
+    return BadgeTone::Muted;
 }
 
 QString edgeSideDisplayName(int side) {
@@ -177,19 +318,18 @@ QString edgeSideDisplayName(int side) {
 QString formatPeerStateBadge(bool daemonAvailable, bool enabled, bool connected, bool paired, bool ready,
                              bool hasIdentity) {
     if (!daemonAvailable)
-        return QCoreApplication::translate("MainWindow", "STATUS UNKNOWN");
+        return QCoreApplication::translate("MainWindow", "● Unknown");
     if (!enabled)
-        return QCoreApplication::translate("MainWindow", "DISABLED");
+        return QCoreApplication::translate("MainWindow", "● Disabled");
     if (connected) {
         if (!paired)
-            return QCoreApplication::translate("MainWindow", "PAIRING");
-        return ready ? QCoreApplication::translate("MainWindow", "CONNECTED")
-                     : QCoreApplication::translate("MainWindow", "CONNECTING");
+            return QCoreApplication::translate("MainWindow", "● Pairing");
+        return ready ? QCoreApplication::translate("MainWindow", "● Connected")
+                     : QCoreApplication::translate("MainWindow", "● Connecting");
     }
-    if (paired)
-        return QCoreApplication::translate("MainWindow", "OFFLINE · PAIRED");
-    return hasIdentity ? QCoreApplication::translate("MainWindow", "OFFLINE")
-                       : QCoreApplication::translate("MainWindow", "NOT PAIRED");
+    if (paired || hasIdentity)
+        return QCoreApplication::translate("MainWindow", "● Offline");
+    return QCoreApplication::translate("MainWindow", "● Not paired");
 }
 
 void DarkComboBox::paintEvent(QPaintEvent* event) {
@@ -198,7 +338,7 @@ void DarkComboBox::paintEvent(QPaintEvent* event) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(
-        QPen(isEnabled() ? QColor("#d8e0d9") : QColor("#a5aea7"), 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        QPen(isEnabled() ? QColor("#d5d9e2") : QColor("#9a9fa8"), 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     const qreal x = width() - 15.0;
     const qreal y = height() / 2.0;
     const QPointF points[]{{x - 4, y - 2}, {x, y + 2}, {x + 4, y - 2}};
@@ -224,6 +364,12 @@ void DraggableHostCard::setEndCallback(EndCallback callback) {
 
 void DraggableHostCard::mousePressEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton) {
+        if (QWidget* hit = childAt(event->position().toPoint())) {
+            if (hit->inherits("QAbstractButton")) {
+                QFrame::mousePressEvent(event);
+                return;
+            }
+        }
         _press_pos = event->position().toPoint();
         _pressed = true;
         _dragging = false;
@@ -279,9 +425,11 @@ ToggleSwitch::ToggleSwitch(const QString& text, QWidget* parent) : QCheckBox(tex
 }
 
 QSize ToggleSwitch::sizeHint() const {
-    constexpr int trackWidth = 46;
-    constexpr int trackHeight = 24;
-    constexpr int labelGap = 10;
+    constexpr int trackWidth{46};
+    constexpr int trackHeight{24};
+    constexpr int labelGap{10};
+    if (text().isEmpty())
+        return {trackWidth + 2, trackHeight + 4};
     const int labelWidth = fontMetrics().horizontalAdvance(text());
     return {trackWidth + labelGap + labelWidth + 6, std::max(trackHeight, fontMetrics().height()) + 4};
 }
@@ -297,19 +445,20 @@ bool ToggleSwitch::hitButton(const QPoint& position) const {
 void ToggleSwitch::paintEvent(QPaintEvent* event) {
     Q_UNUSED(event);
 
-    constexpr int trackWidth = 46;
-    constexpr int trackHeight = 24;
-    constexpr int thumbSize = 20;
-    constexpr int labelGap = 10;
-    constexpr int margin = 2;
+    constexpr int trackWidth{46};
+    constexpr int trackHeight{24};
+    constexpr int thumbSize{20};
+    constexpr int labelGap{10};
+    constexpr int margin{2};
 
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
-    const QRect trackRect(0, (height() - trackHeight) / 2, trackWidth, trackHeight);
-    const QColor trackColor = !isEnabled() ? QColor("#303634") : isChecked() ? QColor("#14d7cf") : QColor("#222725");
-    const QColor trackBorder = isChecked() && isEnabled() ? QColor("#14d7cf") : QColor("#69736d");
-    const QColor thumbColor = isChecked() && isEnabled() ? QColor("#091313") : QColor("#b8c0ba");
+    const int trackX = text().isEmpty() ? 1 : 0;
+    const QRect trackRect(trackX, (height() - trackHeight) / 2, trackWidth, trackHeight);
+    const QColor trackColor = !isEnabled() ? QColor("#2c2e35") : isChecked() ? QColor("#00a8eb") : QColor("#2a2c32");
+    const QColor trackBorder = isChecked() && isEnabled() ? QColor("#22bdf8") : QColor("#4b4e59");
+    const QColor thumbColor = isChecked() && isEnabled() ? QColor("#ffffff") : QColor("#a9adb8");
     const QRect thumbRect(isChecked() ? trackRect.right() - thumbSize - margin + 1 : trackRect.left() + margin,
                           trackRect.top() + margin, thumbSize, thumbSize);
 
@@ -321,15 +470,146 @@ void ToggleSwitch::paintEvent(QPaintEvent* event) {
     painter.setBrush(thumbColor);
     painter.drawEllipse(thumbRect);
 
-    const QRect textRect(trackRect.right() + 1 + labelGap, 0, width() - trackRect.width() - labelGap, height());
-    painter.setPen(isEnabled() ? QColor("#ecefe8") : QColor("#a5aea7"));
-    painter.setFont(font());
-    painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, text());
+    if (!text().isEmpty()) {
+        const QRect textRect(trackRect.right() + 1 + labelGap, 0, width() - trackRect.width() - labelGap, height());
+        painter.setPen(isEnabled() ? QColor("#f4f5f7") : QColor("#a0a4b0"));
+        painter.setFont(font());
+        painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, text());
+    }
     if (hasFocus()) {
         painter.setBrush(Qt::NoBrush);
-        painter.setPen(QPen(QColor("#2ad7cd"), 1, Qt::DashLine));
+        painter.setPen(QPen(QColor("#00b8fc"), 1, Qt::DashLine));
         painter.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 4, 4);
     }
+}
+
+WindowHeaderBar::WindowHeaderBar(QWidget* parent, bool allowMaximize) : QFrame(parent), _allow_maximize(allowMaximize) {
+    setObjectName("windowHeaderBar");
+    setFixedHeight(36);
+}
+
+void WindowHeaderBar::mousePressEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton) {
+        if (QWidget* hit = childAt(event->position().toPoint())) {
+            if (hit->inherits("QAbstractButton")) {
+                QFrame::mousePressEvent(event);
+                return;
+            }
+        }
+        if (auto* top = window()) {
+            if (auto* handle = top->windowHandle()) {
+                handle->startSystemMove();
+                event->accept();
+                return;
+            }
+        }
+    }
+    QFrame::mousePressEvent(event);
+}
+
+void WindowHeaderBar::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (!_allow_maximize) {
+        QFrame::mouseDoubleClickEvent(event);
+        return;
+    }
+    if (event->button() == Qt::LeftButton) {
+        if (QWidget* hit = childAt(event->position().toPoint())) {
+            if (hit->inherits("QAbstractButton")) {
+                QFrame::mouseDoubleClickEvent(event);
+                return;
+            }
+        }
+        if (auto* top = window()) {
+            if (top->isMaximized())
+                top->showNormal();
+            else
+                top->showMaximized();
+            event->accept();
+            return;
+        }
+    }
+    QFrame::mouseDoubleClickEvent(event);
+}
+
+FramelessResizeFilter::FramelessResizeFilter(QWidget* target) : QObject(target), _target(target) {
+    if (qApp)
+        qApp->installEventFilter(this);
+}
+
+Qt::Edges FramelessResizeFilter::edgesForPosition(const QPoint& pos) const {
+    if (!_target || !_target->rect().contains(pos))
+        return {};
+    constexpr int margin{6};
+    Qt::Edges edges;
+    if (pos.x() < margin)
+        edges |= Qt::LeftEdge;
+    else if (pos.x() >= _target->width() - margin)
+        edges |= Qt::RightEdge;
+    if (pos.y() < margin)
+        edges |= Qt::TopEdge;
+    else if (pos.y() >= _target->height() - margin)
+        edges |= Qt::BottomEdge;
+    return edges;
+}
+
+bool FramelessResizeFilter::eventFilter(QObject* watched, QEvent* event) {
+    if (!_target || !watched || !watched->isWidgetType())
+        return false;
+    auto* widget = dynamic_cast<QWidget*>(watched);
+    if (!widget || widget->window() != _target || _target->isMaximized() || _target->isFullScreen()) {
+        if (_resize_cursor_active) {
+            _target->unsetCursor();
+            _resize_cursor_active = false;
+        }
+        return false;
+    }
+    if (event->type() == QEvent::MouseMove || event->type() == QEvent::HoverMove) {
+        QPoint globalPos;
+        if (event->type() == QEvent::MouseMove) {
+            auto* mouse = dynamic_cast<QMouseEvent*>(event);
+            if (!mouse || mouse->buttons() != Qt::NoButton)
+                return false;
+            globalPos = mouse->globalPosition().toPoint();
+        } else {
+            auto* hover = dynamic_cast<QHoverEvent*>(event);
+            if (!hover)
+                return false;
+            globalPos = widget->mapToGlobal(hover->position().toPoint());
+        }
+        const auto edges = edgesForPosition(_target->mapFromGlobal(globalPos));
+        if (edges == Qt::Edges()) {
+            if (_resize_cursor_active) {
+                _target->unsetCursor();
+                _resize_cursor_active = false;
+            }
+            return false;
+        }
+        Qt::CursorShape shape = Qt::ArrowCursor;
+        if (edges == (Qt::LeftEdge | Qt::TopEdge) || edges == (Qt::RightEdge | Qt::BottomEdge))
+            shape = Qt::SizeFDiagCursor;
+        else if (edges == (Qt::RightEdge | Qt::TopEdge) || edges == (Qt::LeftEdge | Qt::BottomEdge))
+            shape = Qt::SizeBDiagCursor;
+        else if (edges.testFlag(Qt::LeftEdge) || edges.testFlag(Qt::RightEdge))
+            shape = Qt::SizeHorCursor;
+        else
+            shape = Qt::SizeVerCursor;
+        _target->setCursor(shape);
+        _resize_cursor_active = true;
+        return false;
+    }
+    if (event->type() == QEvent::MouseButtonPress) {
+        auto* mouse = dynamic_cast<QMouseEvent*>(event);
+        if (!mouse || mouse->button() != Qt::LeftButton)
+            return false;
+        const auto edges = edgesForPosition(_target->mapFromGlobal(mouse->globalPosition().toPoint()));
+        if (edges == Qt::Edges())
+            return false;
+        if (auto* handle = _target->windowHandle()) {
+            if (handle->startSystemResize(edges))
+                return true;
+        }
+    }
+    return false;
 }
 
 }

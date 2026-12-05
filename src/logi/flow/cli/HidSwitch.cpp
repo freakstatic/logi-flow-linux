@@ -1,6 +1,7 @@
 #include "logi/flow/cli/HidSwitch.hpp"
 
 #include "logi/flow/cli/CliCommon.hpp"
+#include "logi/flow/cli/CliOptionParser.hpp"
 #include "logi/flow/cli/CliUsage.hpp"
 #include "logi/flow/cli/HidppIo.hpp"
 #include "logi/flow/cli/LocalControlClient.hpp"
@@ -25,7 +26,7 @@
 
 namespace logi::flow::cli {
 
-constexpr std::uint16_t kHidppVendorLogitech = 0x046d;
+constexpr std::uint16_t kHidppVendorLogitech{0x046d};
 
 const std::string kNoHidChangeHostTargetsMessage =
     "no online HID++ ChangeHost-capable devices found; paired Logitech devices may currently be offline or switched to "
@@ -55,19 +56,14 @@ std::optional<std::uint16_t> parseHexU16(std::string_view value) {
     const auto* first = value.data();
     const auto* last = value.data() + value.size();
     const auto result = std::from_chars(first, last, parsed, 16);
-    if (result.ec != std::errc{} || result.ptr != last || parsed > 0xffffu)
+    if (result.ec != std::errc{} || result.ptr != last || parsed > 0xffffU)
         return std::nullopt;
     return static_cast<std::uint16_t>(parsed);
 }
 
 bool capabilityBitmapNonZero(std::string_view value) {
-    for (unsigned char ch : value) {
-        if (std::isspace(ch))
-            continue;
-        if (std::isxdigit(ch) && ch != '0')
-            return true;
-    }
-    return false;
+    return std::ranges::any_of(value,
+                               [](unsigned char ch) { return !std::isspace(ch) && std::isxdigit(ch) && ch != '0'; });
 }
 
 std::vector<HidRawDeviceInfo> enumerateHidrawDevices() {
@@ -208,8 +204,8 @@ void writeHidListText(const std::vector<HidRawDeviceInfo>& devices, const std::v
 }
 
 struct ParsedSwitchHost {
-    int hostIndex = 0;
-    bool inferredFromDaemon = false;
+    int hostIndex{0};
+    bool inferredFromDaemon{false};
 };
 
 std::optional<ParsedSwitchHost> parseSwitchHostIndex(const Args& args, std::ostream& err) {
@@ -239,8 +235,8 @@ std::optional<ParsedSwitchHost> parseSwitchHostIndex(const Args& args, std::ostr
                "--channel 1..3 / --host-index N\n";
         return std::nullopt;
     }
-    const int easySwitchChannel = std::min(3, *channel + 1);
-    return ParsedSwitchHost{.hostIndex = easySwitchChannel - 1, .inferredFromDaemon = true};
+    const std::uint32_t easySwitchChannel = std::min(3U, *channel + 1U);
+    return ParsedSwitchHost{.hostIndex = static_cast<int>(easySwitchChannel - 1U), .inferredFromDaemon = true};
 }
 
 int executeDirectHidSwitch(const Args& args, const std::string& pathValue, const std::string& deviceIdxValue,
@@ -276,7 +272,7 @@ int executeDirectHidSwitch(const Args& args, const std::string& pathValue, const
 
 struct SelectedHidTarget {
     std::optional<int> index;
-    int exitCode = 0;
+    int exitCode{0};
 };
 
 SelectedHidTarget selectHidSwitchTargetIndex(const Args& args, const std::vector<HidppSwitchTarget>& targets,
@@ -330,6 +326,18 @@ SelectedHidTarget selectHidSwitchTargetIndex(const Args& args, const std::vector
 }
 
 int commandHidList(const Args& args, std::ostream& out, std::ostream& err) {
+    if (hasArg(args, "--help") || hasArg(args, "-h")) {
+        static_cast<void>(usageForTopic("hid-list", out));
+        return 0;
+    }
+    Args optionArgs = args;
+    if (!optionArgs.empty() && optionArgs.front() == "hid-list")
+        optionArgs.erase(optionArgs.begin());
+    std::string optionError;
+    if (!parseCliOptions(optionArgs, {{"--timeout-ms", true}, {"--json", false}}, false, "hid-list", &optionError)) {
+        err << optionError << "\n";
+        return 2;
+    }
     const std::string timeoutValue = argValue(args, "--timeout-ms");
     int timeoutMs = 500;
     if (!timeoutValue.empty()) {
@@ -413,100 +421,16 @@ HidSwitchResult switchDiscoveredHidToHostIndex(std::uint32_t hostIndex, std::opt
     return result;
 }
 
-HidSwitchResult switchDiscoveredHidToChannel(std::uint32_t channel, std::optional<int> selectedIndex, int timeoutMs,
-                                             bool dryRun, std::ostream* err, const std::string& onlyPath) {
-    HidSwitchResult result;
-    if (channel == 0 || channel > 256) {
-        result.message = "invalid Flow/Easy-Switch channel " + std::to_string(channel);
-        return result;
-    }
-    return switchDiscoveredHidToHostIndex(channel - 1, selectedIndex, timeoutMs, dryRun, err, onlyPath);
-}
-
-HidSwitchResult switchAllDiscoveredHidToChannel(std::uint32_t channel, int timeoutMs, bool dryRun, std::ostream* err) {
-    HidSwitchResult result;
-    if (channel == 0 || channel > 256) {
-        result.message = "invalid Flow/Easy-Switch channel " + std::to_string(channel);
-        return result;
-    }
-    if (timeoutMs <= 0)
-        timeoutMs = 1000;
-    const int hostIndex = static_cast<int>(channel) - 1;
-    const auto targets = discoverHidppSwitchTargets(timeoutMs, err);
-    if (targets.empty()) {
-        result.message = kNoHidChangeHostTargetsMessage;
-        return result;
-    }
-
-    std::vector<std::size_t> selected;
-    for (std::size_t i = 0; i < targets.size(); ++i) {
-        if (!containsCi(targets[i].device.hidName, "Receiver"))
-            selected.push_back(i);
-    }
-    if (selected.empty()) {
-        for (std::size_t i = 0; i < targets.size(); ++i)
-            selected.push_back(i);
-    }
-
-    std::vector<std::size_t> nonMouse;
-    std::vector<std::size_t> mouse;
-    nonMouse.reserve(selected.size());
-    mouse.reserve(selected.size());
-    for (std::size_t index : selected) {
-        const bool isMouse =
-            containsCi(targets[index].device.hidName, "Mouse") || containsCi(targets[index].device.hidName, "Master");
-        if (isMouse)
-            mouse.push_back(index);
-        else
-            nonMouse.push_back(index);
-    }
-    selected.clear();
-    selected.insert(selected.end(), nonMouse.begin(), nonMouse.end());
-    selected.insert(selected.end(), mouse.begin(), mouse.end());
-
-    std::ostringstream msg;
-    msg << "hid group targets=" << selected.size() << " -> channel=" << channel << " hostIndex=" << hostIndex;
-    bool allOk = true;
-    for (std::size_t selectedIndex : selected) {
-        const auto& target = targets[selectedIndex];
-        msg << "; [" << selectedIndex << "] " << target.device.path << " " << target.device.hidName
-            << " responseDeviceIdx=" << static_cast<int>(target.responseDeviceIndex)
-            << " featureIdx=" << static_cast<int>(target.changeHostFeatureIndex) << " current="
-            << (target.hostInfo.currentHost.has_value() ? std::to_string(target.hostInfo.currentHost.value()) : "?");
-        if (dryRun) {
-            msg << " dry-run=1";
-            continue;
-        }
-        UniqueFd fd = openHidraw(target.device.path, err);
-        if (!fd) {
-            allOk = false;
-            msg << " open failed";
-            continue;
-        }
-        Bytes response;
-        std::string diagnostic;
-        const bool switched =
-            setHidppCurrentHost(fd.get(), target.responseDeviceIndex, target.changeHostFeatureIndex,
-                                static_cast<std::uint8_t>(hostIndex), timeoutMs, &response, &diagnostic);
-        allOk = allOk && switched;
-        msg << " " << (switched ? "ok" : "error") << " stage=change-host result=" << diagnostic
-            << " response=" << bytesToHex(response) << " destinationConfirmed=0";
-    }
-    result.ok = dryRun || allOk;
-    result.message = msg.str();
-    return result;
-}
-
-std::optional<int> inferFlowChannelFromHidDevice(const std::string& path, int timeoutMs, std::ostream* err,
-                                                 std::string* message, HidppDiscoveryCache* cache) {
+std::optional<std::uint32_t> inferFlowChannelFromHidDevice(const std::string& path, int timeoutMs, std::ostream* err,
+                                                           std::string* message, HidppDiscoveryCache* cache) {
     if (timeoutMs <= 0)
         timeoutMs = 1000;
     const auto targets = discoverHidppSwitchTargets(timeoutMs, err, path, cache);
     for (const auto& target : targets) {
         if (!target.hostInfo.currentHost.has_value())
             continue;
-        const int channel = target.hostInfo.currentHost.value();
-        if (channel < 0 || channel > 255)
+        const std::uint32_t channel = target.hostInfo.currentHost.value();
+        if (channel > 255)
             continue;
         if (message) {
             *message = "flowDevice=" + target.device.path + " name=" + target.device.hidName +
@@ -522,16 +446,19 @@ std::optional<int> inferFlowChannelFromHidDevice(const std::string& path, int ti
     return std::nullopt;
 }
 
-std::optional<int> inferHidSwitchChannelFromDaemon(const Args& args, std::ostream& err) {
+std::optional<std::uint32_t> inferHidSwitchChannelFromDaemon(const Args& args, std::ostream& err) {
     std::string host = argValue(args, "--control-host");
     if (host.empty())
         host = "127.0.0.1";
 
     int port = 59900;
-    if (const std::string portValue = argValue(args, "--control-port"); !portValue.empty()) {
+    std::string portValue = argValue(args, "--control-port");
+    if (portValue.empty())
+        portValue = argValue(args, "--port");
+    if (!portValue.empty()) {
         auto parsed = parseInt(portValue);
         if (!parsed || *parsed <= 0 || *parsed > 65535) {
-            err << "invalid --control-port\n";
+            err << "invalid --control-port/--port\n";
             return std::nullopt;
         }
         port = *parsed;
@@ -548,7 +475,7 @@ std::optional<int> inferHidSwitchChannelFromDaemon(const Args& args, std::ostrea
         return std::nullopt;
 
     for (const std::string& token : splitWhitespace(exchange.response)) {
-        constexpr std::string_view prefix = "peerChannel=";
+        constexpr std::string_view prefix{"peerChannel="};
         if (!startsWith(token, prefix))
             continue;
         const std::string value = token.substr(prefix.size());
@@ -556,13 +483,39 @@ std::optional<int> inferHidSwitchChannelFromDaemon(const Args& args, std::ostrea
             return std::nullopt;
         auto parsed = parseInt(value);
         if (parsed && *parsed >= 0 && *parsed <= 256)
-            return parsed;
+            return static_cast<std::uint32_t>(*parsed);
         return std::nullopt;
     }
     return std::nullopt;
 }
 
 int commandHidSwitch(const Args& args, std::ostream& out, std::ostream& err) {
+    if (hasArg(args, "--help") || hasArg(args, "-h")) {
+        static_cast<void>(usageForTopic("hid-switch", out));
+        return 0;
+    }
+    Args optionArgs = args;
+    if (!optionArgs.empty() && optionArgs.front() == "hid-switch")
+        optionArgs.erase(optionArgs.begin());
+    std::string optionError;
+    if (!parseCliOptions(optionArgs,
+                         {{"--channel", true},
+                          {"--host-index", true},
+                          {"--host", true},
+                          {"--index", true},
+                          {"--device", true},
+                          {"--path", true},
+                          {"--device-idx", true},
+                          {"--feature-idx", true},
+                          {"--timeout-ms", true},
+                          {"--dry-run", false},
+                          {"--control-host", true},
+                          {"--control-port", true},
+                          {"--port", true}},
+                         false, "hid-switch", &optionError)) {
+        err << optionError << "\n";
+        return 2;
+    }
     const auto host = parseSwitchHostIndex(args, err);
     if (!host)
         return 2;

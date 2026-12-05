@@ -12,17 +12,17 @@ struct EdgeAutomationState {
     };
 
     struct RecoveryCompletion {
-        bool ownershipRecovered = false;
-        bool returnCompleted = false;
+        bool ownershipRecovered{false};
+        bool returnCompleted{false};
     };
 
-    bool blocked = false;
-    bool away = false;
-    bool returning = false;
-    bool ownershipWait = false;
-    bool returnGuard = false;
-    bool waitingForSwitchAck = false;
-    bool flowEnableInFlight = false;
+    bool blocked{false};
+    bool away{false};
+    bool returning{false};
+    bool ownershipWait{false};
+    bool returnGuard{false};
+    bool waitingForSwitchAck{false};
+    bool flowEnableInFlight{false};
 
     [[nodiscard]] bool edgeDispatchBlocked(bool usePortal, bool multiPeer,
                                            std::optional<bool> localMouse) const noexcept {

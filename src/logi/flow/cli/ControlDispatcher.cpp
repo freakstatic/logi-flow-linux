@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <sstream>
+#include <utility>
 
 namespace logi::flow::cli {
 
@@ -59,7 +60,7 @@ Bytes formatControlStatusBody(const ControlStatusView& view) {
       << " enabled=" << (view.peerState.enabled ? "true" : "false")
       << " peerEnabled=" << (view.peerState.enabled ? "true" : "false")
       << " flowEnabled=" << (view.flowServiceEnabled ? 1 : 0) << " flowChannel=" << view.localChannel
-      << " flowSlot=" << flowSlotFromLocalChannel(static_cast<std::uint32_t>(view.localChannel));
+      << " flowSlot=" << flowSlotFromLocalChannel(view.localChannel);
     appendPeerSessionStatusFields(r, {}, view.sessionFrames, view.sessionKeyId, view.clipboardState, view.peerFlow);
     r << " flowOwnerKnown=" << (view.peerFlow.ownership.known() ? 1 : 0)
       << " flowOwnerHostHex=" << bytesToHex(view.peerFlow.ownership.host())
@@ -83,7 +84,7 @@ ControlDispatchResult handleClipboardControl(const Args& tokens, ClipboardSyncSt
                 fileIndexValue.empty() ? textOffsetValue : logi::flow::cli::tokenValue(tokens, "offset"));
             const auto length = logi::flow::cli::parseInt(lengthValue);
             if (!offset || *offset < 0 || !length || *length <= 0 ||
-                *length > static_cast<int>(logi::flow::kClipboardChunkBytes))
+                std::cmp_greater(*length, logi::flow::kClipboardChunkBytes))
                 return Bytes("error invalid clipboard chunk range\n");
 
             if (!fileIndexValue.empty()) {
@@ -93,8 +94,8 @@ ControlDispatchResult handleClipboardControl(const Args& tokens, ClipboardSyncSt
                     return Bytes("error clipboard file is not ready\n");
                 const auto& file = clipboardState.remoteFiles[static_cast<std::size_t>(*fileIndex)];
                 const auto fileSize = static_cast<std::uint64_t>(file.data.size());
-                if (static_cast<std::uint64_t>(*offset) > fileSize ||
-                    static_cast<std::uint64_t>(*length) > fileSize - static_cast<std::uint64_t>(*offset))
+                if (std::cmp_greater(*offset, fileSize) ||
+                    std::cmp_greater(*length, fileSize - static_cast<std::uint64_t>(*offset)))
                     return Bytes("error clipboard file chunk is out of range\n");
                 const Bytes chunk =
                     file.data.substr(static_cast<std::size_t>(*offset), static_cast<std::size_t>(*length));
@@ -109,8 +110,8 @@ ControlDispatchResult handleClipboardControl(const Args& tokens, ClipboardSyncSt
             if (!clipboardState.remotePending)
                 return Bytes("error clipboard text is not ready\n");
             const auto totalSize = static_cast<std::uint64_t>(clipboardState.remoteData.size());
-            if (static_cast<std::uint64_t>(*offset) > totalSize ||
-                static_cast<std::uint64_t>(*length) > totalSize - static_cast<std::uint64_t>(*offset))
+            if (std::cmp_greater(*offset, totalSize) ||
+                std::cmp_greater(*length, totalSize - static_cast<std::uint64_t>(*offset)))
                 return Bytes("error clipboard text chunk is out of range\n");
             const Bytes chunk =
                 clipboardState.remoteData.substr(static_cast<std::size_t>(*offset), static_cast<std::size_t>(*length));

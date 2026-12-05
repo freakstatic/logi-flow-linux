@@ -12,7 +12,7 @@ struct RuntimeDeviceSettingsServices {
     std::function<DaemonSettings()> load;
     std::function<bool(const DaemonSettings&)> save;
 
-    std::function<std::optional<int>(const DaemonSettings&)> probeKeyboardChannel;
+    std::function<std::optional<std::uint32_t>(const DaemonSettings&)> probeKeyboardChannel;
 };
 
 class RuntimeDeviceSettings {

@@ -1,6 +1,6 @@
 #include "logi/flow/lib/protocol/FlowProtocolInternal.hpp"
 
-#include <limits>
+#include <utility>
 
 namespace logi::flow::lib {
 
@@ -77,7 +77,7 @@ Bytes makeHeartbeatEchoFrame(const Bytes& heartbeatBody, const Bytes& sessionKey
 
 core::Result<Bytes> deviceInnerFrameWithIdentity(const ProtocolIdentity& context, const Bytes& devicePayload) {
     const auto& identity = context.device;
-    if (devicePayload.size() < identity.size() || devicePayload.substr(0, identity.size()) != identity)
+    if (!devicePayload.starts_with(identity))
         return core::Error(core::ErrorCode::Protocol, "DeviceData payload identity invalid");
 
     WireCursor cursor(std::string_view(devicePayload).substr(identity.size()));
@@ -100,9 +100,9 @@ core::Result<Bytes> deviceInnerFrameWithIdentity(const ProtocolIdentity& context
 }
 
 Bytes extractDeviceDataSettingsTail(const Bytes& devicePayload, const Bytes& bootstrapKeyId) {
-    constexpr std::size_t kInnerFrameLenOffset = 32;
-    constexpr std::size_t kInnerFrameLenSize = 4;
-    constexpr std::size_t kSettingsTailBytes = 84;
+    constexpr std::size_t kInnerFrameLenOffset{32};
+    constexpr std::size_t kInnerFrameLenSize{4};
+    constexpr std::size_t kSettingsTailBytes{84};
 
     if (bootstrapKeyId.size() != kInnerFrameLenOffset)
         return {};
@@ -113,7 +113,7 @@ Bytes extractDeviceDataSettingsTail(const Bytes& devicePayload, const Bytes& boo
         return {};
 
     const std::size_t lenPos = pos + kInnerFrameLenOffset;
-    if (lenPos > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+    if (!std::in_range<int>(lenPos))
         return {};
     const std::uint32_t innerFrameLen = readU32BeAt(devicePayload, static_cast<int>(lenPos));
 

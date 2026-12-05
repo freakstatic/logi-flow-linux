@@ -18,7 +18,7 @@ using Clock = std::chrono::steady_clock;
 
 struct SessionTime {
     Clock::time_point monotonic;
-    std::int64_t unixSeconds = 0;
+    std::int64_t unixSeconds{0};
     [[nodiscard]] static SessionTime now();
 };
 
@@ -49,9 +49,9 @@ enum class SwitchSubmission {
 };
 
 struct SessionConfig {
-    SessionMode mode = SessionMode::Inbound;
+    SessionMode mode{SessionMode::Inbound};
     std::string localHostName;
-    std::uint32_t localChannel = 0;
+    std::uint32_t localChannel{0};
     std::uint32_t localKeyboardChannel = lib::unsetSettingsKeyboardChannel();
     lib::ProtocolIdentity identity;
 
@@ -69,7 +69,7 @@ struct SessionConfig {
 
     Bytes localSettingsBody;
 
-    bool coordinatedPeers = false;
+    bool coordinatedPeers{false};
 
     std::chrono::milliseconds establishedIdleTimeout{};
 };
@@ -99,7 +99,7 @@ struct LocalSettingsUpdated {
     Bytes body;
 };
 struct SettingsRemovalApplied {
-    bool localGroup = false;
+    bool localGroup{false};
 
     std::vector<lib::SettingsRow> removedRows;
     Bytes localBody;
@@ -108,12 +108,12 @@ struct CheckSettingsTopology {
     lib::DecodedSettings settings;
 };
 struct Diagnostic {
-    bool error = false;
+    bool error{false};
     std::string message;
 };
 struct DeviceConnected {
     std::string hostName;
-    std::uint32_t channel = 0;
+    std::uint32_t channel{0};
 };
 struct KeyboardMapping {
     std::uint32_t channel = lib::unsetSettingsKeyboardChannel();
@@ -122,11 +122,11 @@ struct KeyboardIdentityLearned {
     Bytes identity;
 };
 struct PeerFlowMove {
-    std::uint32_t direction = 0;
-    float position = 0;
+    std::uint32_t direction{0};
+    float position{0};
 };
 struct SwitchAcknowledged {
-    std::uint32_t target = 0;
+    std::uint32_t target{0};
 };
 struct SwitchDevice {
     enum class Source {
@@ -134,14 +134,14 @@ struct SwitchDevice {
         PeerInitiate,
         Acknowledgement
     };
-    std::uint32_t channel = 0;
-    bool toPeer = false;
-    Source source = Source::Acknowledgement;
-    std::uint64_t requestTag = 0;
+    std::uint32_t channel{0};
+    bool toPeer{false};
+    Source source{Source::Acknowledgement};
+    std::uint64_t requestTag{0};
 };
 struct CancelDeviceSwitches {};
 struct PeerSwitchSignal {
-    bool initiate = false;
+    bool initiate{false};
 };
 struct ClipboardPacket {
     lib::FarsPacket packet;
@@ -165,31 +165,31 @@ using SessionAction = std::variant<SendFrame, PersistPeer, ForgetPeer, Diagnosti
 using SessionSink = std::function<bool(const SessionAction&)>;
 
 struct SessionSnapshot {
-    bool connected = false;
-    bool active = false;
-    bool phaseComplete = false;
-    bool removed = false;
-    bool peerChannelKnown = false;
-    bool localSwitchPending = false;
+    bool connected{false};
+    bool active{false};
+    bool phaseComplete{false};
+    bool removed{false};
+    bool peerChannelKnown{false};
+    bool localSwitchPending{false};
     std::string peerHostName;
-    std::uint32_t peerChannel = 0;
+    std::uint32_t peerChannel{0};
     std::uint32_t peerKeyboardChannel = lib::unsetSettingsKeyboardChannel();
-    std::uint32_t lastSettingsCounter = 0;
-    unsigned frames = 0;
-    unsigned settingsReplies = 0;
-    bool settingsReceived = false;
+    std::uint32_t lastSettingsCounter{0};
+    unsigned frames{0};
+    unsigned settingsReplies{0};
+    bool settingsReceived{false};
     PeerState peer;
     SessionReadiness readiness{SessionReadiness::Mode::Inbound};
 };
 
 struct SwitchRequest {
-    std::uint32_t direction = 0;
-    float position = 0.55F;
-    int count = 1;
-    bool adaptiveRetry = true;
-    bool suppressOptimisticSwitch = false;
+    std::uint32_t direction{0};
+    float position{0.55F};
+    int count{1};
+    bool adaptiveRetry{true};
+    bool suppressOptimisticSwitch{false};
     std::optional<Clock::time_point> notBefore;
-    std::uint64_t tag = 0;
+    std::uint64_t tag{0};
 };
 
 struct HostStateUpdate {
@@ -237,10 +237,9 @@ public:
     [[nodiscard]] core::Result<bool> setHorizontalPeerOnRight(bool right);
     void holdSettingsEdits(bool hold);
     [[nodiscard]] core::Result<bool> removePeer();
-    [[nodiscard]] core::Result<bool> sendClipboard(const Bytes& innerBody);
     void close();
     void setEnabled(bool enabled);
-    void observeMouse(std::optional<int> hostIndex);
+    void observeMouse(std::optional<std::uint32_t> hostIndex);
     void updateHostState(HostStateUpdate update);
     void updateHostState(const PeerState& peer, std::uint32_t localKeyboardChannel, Bytes keyboardTail,
                          Bytes keyboardIdentity, Bytes serialIdentity = {},

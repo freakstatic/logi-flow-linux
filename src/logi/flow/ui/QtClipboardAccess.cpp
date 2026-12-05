@@ -37,7 +37,7 @@ bool nativeWayland() {
 
 struct ApplicationState {
     QPointer<QMimeData> candidate;
-    bool blocked = false;
+    bool blocked{false};
 };
 
 bool applicationReady(const ApplicationState& state) {

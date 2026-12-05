@@ -18,7 +18,7 @@ class PeerDaemon {
 public:
     struct Dial {
         UniqueFd socket;
-        bool connecting = false;
+        bool connecting{false};
     };
     struct Services {
         std::function<bool(const PersistedPeersState&)> save;
@@ -56,13 +56,12 @@ public:
     int waitMs(session::SessionTime now, int maximum = 50) const;
     bool hasConnections() const;
     std::uint64_t totalFrames() const;
-    const PersistedPeersState& peers() const;
 
 private:
     struct Impl;
     std::unique_ptr<Impl> _impl;
 };
 
-int runPeerDaemon(ServeConfig config, std::ostream& out, std::ostream& err);
+int runPeerDaemon(ServeConfig cfg, std::ostream& out, std::ostream& err);
 
 }

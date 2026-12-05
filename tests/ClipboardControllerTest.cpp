@@ -120,7 +120,8 @@ struct Harness {
     }
 
     void status(const QString& id = {}, const QString& peer = "peer/session-a", bool connected = true) {
-        controller->observeStatus({.flowConnected = connected, .peerIdentity = peer, .pendingId = id});
+        controller->observeStatus(
+            {.flowConnected = connected, .peerIdentity = peer, .pendingId = id, .peerId = {}, .connection = {}});
     }
 
     void reply(std::size_t index, const QString& text, bool success = true) {

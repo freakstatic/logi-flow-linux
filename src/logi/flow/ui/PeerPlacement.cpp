@@ -171,7 +171,7 @@ std::optional<PeerCursorPlacement> peerCursorPlacement(const QVector<QRect>& geo
     }
     if (!targetScreen.isValid())
         return std::nullopt;
-    constexpr int margin = 2;
+    constexpr int margin{2};
     int x = 0;
     int y = 0;
     if (horizontalPlacement) {
@@ -186,31 +186,31 @@ std::optional<PeerCursorPlacement> peerCursorPlacement(const QVector<QRect>& geo
 
 PeerDragPlacement peerDragPlacement(const QRect& localRect, const QSize& peerSize, const QPoint& freePos,
                                     int fallbackSide) {
-    constexpr int gap = 22;
+    constexpr int gap{22};
     struct Anchor {
         int side;
         QPoint topLeft;
     };
     const std::array<Anchor, 4> anchors{{
         {EdgeDetector::Left,
-         QPoint(localRect.left() - gap - peerSize.width(), localRect.center().y() - peerSize.height() / 2)},
-        {EdgeDetector::Right, QPoint(localRect.right() + 1 + gap, localRect.center().y() - peerSize.height() / 2)},
+         QPoint(localRect.left() - gap - peerSize.width(), localRect.center().y() - (peerSize.height() / 2))},
+        {EdgeDetector::Right, QPoint(localRect.right() + 1 + gap, localRect.center().y() - (peerSize.height() / 2))},
         {EdgeDetector::Top,
-         QPoint(localRect.center().x() - peerSize.width() / 2, localRect.top() - gap - peerSize.height())},
-        {EdgeDetector::Bottom, QPoint(localRect.center().x() - peerSize.width() / 2, localRect.bottom() + 1 + gap)},
+         QPoint(localRect.center().x() - (peerSize.width() / 2), localRect.top() - gap - peerSize.height())},
+        {EdgeDetector::Bottom, QPoint(localRect.center().x() - (peerSize.width() / 2), localRect.bottom() + 1 + gap)},
     }};
     double bestDistance = std::numeric_limits<double>::max();
     Anchor bestAnchor = anchors[0];
     for (const Anchor& anchor : anchors) {
         const double dx = static_cast<double>(freePos.x()) - anchor.topLeft.x();
         const double dy = static_cast<double>(freePos.y()) - anchor.topLeft.y();
-        const double distance = dx * dx + dy * dy;
+        const double distance = (dx * dx) + (dy * dy);
         if (distance < bestDistance) {
             bestDistance = distance;
             bestAnchor = anchor;
         }
     }
-    constexpr int kSnapDistancePx = 120;
+    constexpr int kSnapDistancePx{120};
     const bool shouldSnap = bestDistance <= kSnapDistancePx * kSnapDistancePx;
     return {shouldSnap ? bestAnchor.topLeft : freePos, shouldSnap ? bestAnchor.side : fallbackSide, shouldSnap};
 }

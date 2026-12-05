@@ -13,7 +13,7 @@ namespace {
 
 namespace protocol = logi::flow::lib;
 constexpr auto kRequestTimeout = std::chrono::seconds(300);
-constexpr unsigned kMaxAttempts = 3;
+constexpr unsigned kMaxAttempts{3};
 
 void trace(const ClipboardServices& services, const std::string& message) {
     if (services.diagnostic)
@@ -186,7 +186,8 @@ bool handleClipboardPacket(const Bytes& keyId, const Bytes& key, const std::stri
     };
     switch (kind) {
         case protocol::ClipboardPacketKind::Update: {
-            std::string remoteHost, clipboard;
+            std::string remoteHost;
+            std::string clipboard;
             std::vector<std::string> formats;
             if (!protocol::parseClipboardUpdatePayload(payload, &remoteHost, &clipboard, &formats)) {
                 trace(services, "clipboard stage=update result=parse-rejected");
@@ -346,7 +347,10 @@ bool handleClipboardPacket(const Bytes& keyId, const Bytes& key, const std::stri
             break;
         }
         case protocol::ClipboardPacketKind::GetFormatData: {
-            std::string remoteHost, clipboard, request, format;
+            std::string remoteHost;
+            std::string clipboard;
+            std::string request;
+            std::string format;
             if (!protocol::parseGetFormatDataPayload(payload, &remoteHost, &clipboard, &request, &format) ||
                 request.empty() || clipboard.empty() || clipboard != state.localClipboardId ||
                 format != state.localFormat)

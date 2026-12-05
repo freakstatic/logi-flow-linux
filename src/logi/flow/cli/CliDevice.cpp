@@ -1,6 +1,8 @@
 #include "logi/flow/cli/CliDevice.hpp"
 
 #include "logi/flow/cli/CliCommon.hpp"
+#include "logi/flow/cli/CliOptionParser.hpp"
+#include "logi/flow/cli/CliUsage.hpp"
 #include "logi/flow/cli/DaemonSettings.hpp"
 #include "logi/flow/cli/DeviceIdentity.hpp"
 #include "logi/flow/cli/HidSwitch.hpp"
@@ -17,7 +19,7 @@ namespace logi::flow::cli {
 
 namespace {
 
-constexpr int kDefaultControlPort = 59900;
+constexpr int kDefaultControlPort{59900};
 
 enum class DeviceRole {
     Mouse,
@@ -82,7 +84,7 @@ std::optional<HidRawDeviceInfo> findDeviceByArgs(const Args& args, std::ostream&
     return std::nullopt;
 }
 
-ConfiguredFlowDevice toConfiguredDevice(const HidRawDeviceInfo& device, std::optional<int> flowChannel) {
+ConfiguredFlowDevice toConfiguredDevice(const HidRawDeviceInfo& device, std::optional<std::uint32_t> flowChannel) {
     ConfiguredFlowDevice configured;
     configured.path = device.path;
     configured.hidName = device.hidName;
@@ -346,7 +348,7 @@ DeviceCommandResult handleDeviceSettingsCommand(const Args& rawArgs,
         }
 
         std::string hidMessage;
-        std::optional<int> flowChannel;
+        std::optional<std::uint32_t> flowChannel;
         {
             flowChannel = inferFlowChannelFromHidDevice(device->path, role == DeviceRole::Mouse ? 1000 : 250,
                                                         &validationErrors, &hidMessage);
@@ -387,38 +389,90 @@ DeviceCommandResult handleDeviceSettingsCommand(const Args& rawArgs,
 
 int commandDevice(const Args& args, std::ostream& out, std::ostream& err) {
     if (hasArg(args, "--help") || hasArg(args, "-h")) {
-        out << "Usage:\n"
-            << "  logi-flow-cli device show\n"
-            << "  logi-flow-cli device add (--path /dev/hidrawN|--index N)\n"
-            << "  logi-flow-cli device remove [--path /dev/hidrawN|--index N|--all]\n";
+        static_cast<void>(usageForTopic("device", out));
         return 0;
     }
 
     const std::string mode = deviceMode(args);
+    Args optionArgs;
+    bool skippedMode = false;
+    for (const auto& token : args) {
+        if (!skippedMode && token == mode) {
+            skippedMode = true;
+            continue;
+        }
+        optionArgs.push_back(token);
+    }
+    if (mode == "show" || mode == "status") {
+        std::string optionError;
+        if (!parseCliOptions(optionArgs, {{"--raw", false}}, false, "device show", &optionError)) {
+            err << optionError << "\n";
+            return 2;
+        }
+    } else if (mode == "remove" || mode == "clear" || mode == "add" || mode == "set") {
+        std::string optionError;
+        if (!parseCliOptions(optionArgs,
+                             {{"--path", true},
+                              {"--device", true},
+                              {"--flow-device", true},
+                              {"--index", true},
+                              {"--kind", true},
+                              {"--all", false},
+                              {"--host", true},
+                              {"--port", true},
+                              {"--control-host", true},
+                              {"--control-port", true}},
+                             false, "device", &optionError)) {
+            err << optionError << "\n";
+            return 2;
+        }
+    }
 
     const std::string settingsFile = defaultDaemonSettingsFilePath();
     DaemonSettings settings = loadDaemonSettings(settingsFile);
 
     if (mode == "show" || mode == "status") {
-        out << "settingsFile=" << settingsFile << "\n";
-        if (settings.flowDevice.has_value()) {
-            const auto resolved = resolveConfiguredFlowDevice(settings);
-            out << "flowDevice.path=" << settings.flowDevice->path << "\n"
-                << "flowDevice.name=" << settings.flowDevice->hidName << "\n"
-                << "flowDevice.uniq=" << settings.flowDevice->uniq << "\n"
-                << "flowDevice.resolved=" << (resolved.has_value() ? resolved->path : "missing") << "\n";
-        } else {
-            out << "flowDevice=unset\n";
+        if (hasArg(args, "--raw")) {
+            out << "settingsFile=" << settingsFile << "\n";
+            if (settings.flowDevice.has_value()) {
+                const auto resolved = resolveConfiguredFlowDevice(settings);
+                out << "flowDevice.path=" << settings.flowDevice->path << "\n"
+                    << "flowDevice.name=" << settings.flowDevice->hidName << "\n"
+                    << "flowDevice.uniq=" << settings.flowDevice->uniq << "\n"
+                    << "flowDevice.resolved=" << (resolved.has_value() ? resolved->path : "missing") << "\n";
+            } else {
+                out << "flowDevice=unset\n";
+            }
+            if (settings.keyboardDevice.has_value()) {
+                const auto resolved = resolveConfiguredKeyboardDevice(settings);
+                out << "keyboardDevice.path=" << settings.keyboardDevice->path << "\n"
+                    << "keyboardDevice.name=" << settings.keyboardDevice->hidName << "\n"
+                    << "keyboardDevice.uniq=" << settings.keyboardDevice->uniq << "\n"
+                    << "keyboardDevice.resolved=" << (resolved.has_value() ? resolved->path : "missing") << "\n";
+            } else {
+                out << "keyboardDevice=unset\n";
+            }
+            return 0;
         }
-        if (settings.keyboardDevice.has_value()) {
-            const auto resolved = resolveConfiguredKeyboardDevice(settings);
-            out << "keyboardDevice.path=" << settings.keyboardDevice->path << "\n"
-                << "keyboardDevice.name=" << settings.keyboardDevice->hidName << "\n"
-                << "keyboardDevice.uniq=" << settings.keyboardDevice->uniq << "\n"
-                << "keyboardDevice.resolved=" << (resolved.has_value() ? resolved->path : "missing") << "\n";
-        } else {
-            out << "keyboardDevice=unset\n";
-        }
+        auto printDevice = [&](std::string_view label, const std::optional<ConfiguredFlowDevice>& configured,
+                               const std::optional<HidRawDeviceInfo>& resolved) {
+            out << label << ": ";
+            if (!configured.has_value()) {
+                out << "not configured\n";
+                return;
+            }
+            out << (configured->hidName.empty() ? configured->path : configured->hidName);
+            if (resolved.has_value())
+                out << "  (" << resolved->path << ", connected)";
+            else
+                out << "  (" << configured->path << ", disconnected)";
+            if (!configured->uniq.empty())
+                out << "  serial=" << configured->uniq;
+            out << "\n";
+        };
+        printDevice("Mouse", settings.flowDevice, resolveConfiguredFlowDevice(settings));
+        printDevice("Keyboard", settings.keyboardDevice, resolveConfiguredKeyboardDevice(settings));
+        out << "Settings: " << settingsFile << "\n";
         return 0;
     }
 

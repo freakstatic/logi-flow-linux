@@ -77,6 +77,8 @@ bool FlowSession::Impl::persist(PeerState peer) {
 }
 
 Result<Bytes> FlowSession::Impl::device(const Bytes& body, wire::DevicePacketProfile profile, const Bytes& tail) {
+    if (!codec)
+        return Error(ErrorCode::Protocol, "session codec unavailable");
     preparedSettingsBody.clear();
     auto frame =
         codec->deviceFrame(body, slot(), profile, config.bootstrapId, config.bootstrapKey, keyId, key.asBytes(), tail);
@@ -145,6 +147,8 @@ void FlowSession::Impl::packet(const wire::PlaintextFarsPacket& parsed) {
         return;
     const auto& klass = parsed.klass();
     if (klass == "DeviceDataPacket") {
+        if (!codec)
+            return;
         const auto inner = codec->devicePacket(parsed.payload(), config.bootstrapId, config.bootstrapKey);
         if (!inner) {
             log("DeviceData rejected: " + inner.error().message(), true);
@@ -168,9 +172,10 @@ void FlowSession::Impl::packet(const wire::PlaintextFarsPacket& parsed) {
             log("GlobalData rejected: " + result.error().message(), true);
             return;
         }
-        if (!result.value())
+        const auto& assembled = result.value();
+        if (!assembled)
             return;
-        const auto& inner = result.value()->inner;
+        const auto& inner = assembled->inner;
         if (inner.klass == "SetOwnerPacket")
             ownerPacket(inner.payload);
         else if (wire::isClipboardPacket(inner.klass))
@@ -506,18 +511,6 @@ Result<bool> FlowSession::setHorizontalPeerOnRight(bool right) {
     });
 }
 
-Result<bool> FlowSession::sendClipboard(const Bytes& body) {
-    return _impl->call([&] {
-        auto frames = wire::makeGlobalDataFrames(_impl->config.localHostName, body, _impl->keyId, _impl->key.asBytes());
-        if (frames.empty())
-            return false;
-        Bytes bundle;
-        for (const auto& frame : frames)
-            bundle += frame;
-        return _impl->send(bundle, SendFrame::Kind::Clipboard);
-    });
-}
-
 void FlowSession::close() {
     if (_impl->busy)
         return;
@@ -546,7 +539,7 @@ void FlowSession::setEnabled(bool enabled) {
         _impl->cancelSwitch();
 }
 
-void FlowSession::observeMouse(std::optional<int> hostIndex) {
+void FlowSession::observeMouse(std::optional<std::uint32_t> hostIndex) {
     if (!_impl->busy)
         _impl->owner.observeMouse(hostIndex, _impl->slot());
 }

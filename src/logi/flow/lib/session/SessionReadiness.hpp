@@ -74,11 +74,11 @@ public:
 
 private:
     Mode _mode;
-    bool _settings_finalized = false;
-    bool _owner_handshake = false;
-    bool _confirmed_handoff_required = false;
-    bool _ready = false;
-    bool _removed = false;
+    bool _settings_finalized{false};
+    bool _owner_handshake{false};
+    bool _confirmed_handoff_required{false};
+    bool _ready{false};
+    bool _removed{false};
 };
 
 }

@@ -10,14 +10,14 @@
 namespace logi::flow::lib {
 namespace {
 
-constexpr std::size_t kMaxString = 4096;
-constexpr std::size_t kMaxMessage = std::size_t{64} * 1024;
-constexpr std::size_t kMaxTraceback = 64;
-constexpr std::size_t kMaxBuffer = kMaxClipboardTextSize + (std::size_t{1024} * 1024);
+constexpr std::size_t kMaxString{4096};
+constexpr std::size_t kMaxMessage{std::size_t{64} * 1024};
+constexpr std::size_t kMaxTraceback{64};
+constexpr std::size_t kMaxBuffer{kMaxClipboardTextSize + (std::size_t{1024} * 1024)};
 
 struct Writer {
     Bytes bytes;
-    bool failed = false;
+    bool failed{false};
 
     void check(bool valid) {
         if (!valid)
@@ -341,24 +341,6 @@ bool parseFormatDataPayload(const Bytes& payload, FormatDataPayload* parsed) {
     return true;
 }
 
-bool parseFormatDataPayload(const Bytes& payload, std::string* host, std::string* clipboard, std::string* request,
-                            std::string* format, Bytes* data) {
-    FormatDataPayload parsed;
-    if (!parseFormatDataPayload(payload, &parsed))
-        return false;
-    if (host)
-        *host = std::move(parsed.hostName);
-    if (clipboard)
-        *clipboard = std::move(parsed.clipboardId);
-    if (request)
-        *request = std::move(parsed.requestId);
-    if (format)
-        *format = std::move(parsed.formatName);
-    if (data)
-        *data = std::move(parsed.data);
-    return true;
-}
-
 core::Result<FileDescriptorsPayload> parseFileDescriptorsPayloadResult(const Bytes& payload) {
     return parseChecked<FileDescriptorsPayload>(payload, [](WireCursor& reader, auto& parsed) {
         readCommon(reader, parsed);
@@ -374,8 +356,8 @@ core::Result<FileDescriptorsPayload> parseFileDescriptorsPayloadResult(const Byt
             parsed.descriptors.push_back(std::move(desc));
         }
         const auto os = reader.byte("clipboard field truncated");
-        reader.check(os <= 3, "clipboard sender OS invalid");
-        parsed.senderOS = static_cast<ClipboardSenderOS>(os);
+        if (reader.check(os <= 3, "clipboard sender OS invalid"))
+            parsed.senderOS = static_cast<ClipboardSenderOS>(os);
     });
 }
 
@@ -575,23 +557,10 @@ Bytes makeGetFileDescriptorsFrame(const std::string& host, const std::string& cl
 }
 
 Bytes makeGetFileDataFrame(const std::string& host, const std::string& clipboard, const std::string& request,
-                           const std::string& path, const FileDescriptor& descriptor, const Bytes& keyId,
-                           const Bytes& key, std::string* error) {
-    return clipboardFrame(host, makeGetFileDataBody(host, clipboard, request, path, descriptor), keyId, key, error);
-}
-
-Bytes makeGetFileDataFrame(const std::string& host, const std::string& clipboard, const std::string& request,
                            const std::string& path, const FileDescriptor& descriptor, std::uint64_t offset,
                            std::uint32_t requestedCount, const Bytes& keyId, const Bytes& key, std::string* error) {
     return clipboardFrame(host, makeGetFileDataBody(host, clipboard, request, path, descriptor, offset, requestedCount),
                           keyId, key, error);
-}
-
-Bytes makeFileDataFrame(const std::string& host, const std::string& clipboard, const std::string& request,
-                        const std::string& path, const FileDescriptor& descriptor, const Bytes& data,
-                        const Bytes& keyId, const Bytes& key, std::string* error, std::uint64_t offset) {
-    return clipboardFrame(host, makeFileDataBody(host, clipboard, request, path, descriptor, data, offset), keyId, key,
-                          error);
 }
 
 Bytes makeFileDataFrame(const std::string& host, const std::string& clipboard, const std::string& request,

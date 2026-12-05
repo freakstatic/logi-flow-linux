@@ -18,13 +18,13 @@ namespace logi::flow::cli {
 
 class ControlInput {
 public:
-    static constexpr std::size_t kMaxRequestBytes = std::size_t{2} * 1024 * 1024;
+    static constexpr std::size_t kMaxRequestBytes{std::size_t{2} * 1024 * 1024};
     using Clock = std::chrono::steady_clock;
 
     bool addClient(UniqueFd fd, Clock::time_point now = Clock::now()) {
         if (!fd || _clients.size() >= kMaxClients)
             return false;
-        _clients.push_back({std::move(fd), {}, {}, 0, now, now, false});
+        _clients.push_back({std::move(fd), {}, {}, 0, now, now, false, {}});
         return true;
     }
 
@@ -104,14 +104,14 @@ public:
             if (!client.complete)
                 continue;
             client.request.clear();
-            if (client.pending) {
-                if (now >= client.pending->expiresAt) {
+            if (auto& pending = client.pending) {
+                if (now >= pending->expiresAt) {
                     client.reply = "error control operation timed out\n";
-                    client.pending.reset();
+                    pending.reset();
                     client.started = now;
-                } else if (auto response = client.pending->poll(now)) {
+                } else if (auto response = pending->poll(now)) {
                     client.reply = std::move(*response);
-                    client.pending.reset();
+                    pending.reset();
 
                     client.started = now;
                 } else {
@@ -134,7 +134,7 @@ public:
     }
 
 private:
-    static constexpr std::size_t kMaxClients = 16;
+    static constexpr std::size_t kMaxClients{16};
     struct Client {
         UniqueFd fd;
         std::string request;
@@ -143,7 +143,7 @@ private:
         Clock::time_point started;
         Clock::time_point lastProgress;
         bool complete;
-        std::optional<PendingControlReply> pending{};
+        std::optional<PendingControlReply> pending;
     };
     std::vector<Client> _clients;
 };

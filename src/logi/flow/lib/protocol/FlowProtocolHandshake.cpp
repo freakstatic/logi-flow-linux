@@ -1,9 +1,11 @@
 #include "logi/flow/lib/protocol/FlowProtocolInternal.hpp"
 
+#include <utility>
+
 namespace logi::flow::lib {
 namespace {
 
-constexpr std::string_view kServerHelloBodyTemplateHex =
+constexpr std::string_view kServerHelloBodyTemplateHex{
     "464152532353657276657248656c6c6f5061636b65740001da051d64696e6d3148383532373158424385ee0e885d1527"
     "9231ddbdb3ad83c4c83c6536d7f387216e09bbf03ab72155ee4145434448455f45434453415f4145532d3235362d4743"
     "4d5f534841322d35313246415253334448454b657945786368616e67653a3a444845506172616d73000112041a64cb09"
@@ -12,8 +14,8 @@ constexpr std::string_view kServerHelloBodyTemplateHex =
     "6b2fdd2a82d552c5325a027a585043cbf5e70101014111534841322d3531320394d5de8fe511ffc6a3424993ac749d65"
     "1eb1eaccc97f8b75e36286ce2ed4d403010146415253275832353531394173796d6d65747269634b6579000187340fd8"
     "c9079fe5c7f68ac3b82e225f35a7149e6ba83cc31cdb9e06a266cfd96e0101008410971be4731a174f2bb2ee8c62222c"
-    "d10dcb0e4f362f09c795bdd4ec93e36b";
-constexpr std::string_view kClientHelloBodyTemplateHex =
+    "d10dcb0e4f362f09c795bdd4ec93e36b"};
+constexpr std::string_view kClientHelloBodyTemplateHex{
     "4641525323436c69656e7448656c6c6f5061636b657400015e051f4445534b544f502d364a4b43474e30414543444845"
     "5f45434453415f4145532d3235362d47434d5f534841322d35313246415253334448454b657945786368616e67653a3a"
     "444845506172616d7300011204565e743b81a41760b9ec2f78a4e7e626772b8c4bbe713c0c538034baee7a657e01ffff"
@@ -21,23 +23,23 @@ constexpr std::string_view kClientHelloBodyTemplateHex =
     "00014516c63e22fabd366f6cffa955e8f854d7014bec2ae67e022831f08effc48e7ad50101014111534841322d353132"
     "03443b7b4e6cb7430e4f177001a030d69607e23065f8b504cc33f51eb2cb156dac010146415253275832353531394173"
     "796d6d65747269634b657900018701c8c877f0a744645fa5a05f7374a35af1b99444c37f28a91ff79461ac60ec1e0101"
-    "005e1df8ec87e107a546250ab5b7d202d76d03f98ffbe903f9854a6f75f5bdca75";
-constexpr std::string_view kPromoteConnectionBodyTemplateHex =
-    "464152532f50726f6d6f7465436f6e6e656374696f6e5061636b65740001211f4445534b544f502d42485345415039";
+    "005e1df8ec87e107a546250ab5b7d202d76d03f98ffbe903f9854a6f75f5bdca75"};
+constexpr std::string_view kPromoteConnectionBodyTemplateHex{
+    "464152532f50726f6d6f7465436f6e6e656374696f6e5061636b65740001211f4445534b544f502d42485345415039"};
 
 struct X25519ObjectInfo {
-    int start = 0;
-    int payloadOffset = 0;
-    int end = 0;
-    int idOffset = 0;
-    int keyOffset = 0;
+    int start{0};
+    int payloadOffset{0};
+    int end{0};
+    int idOffset{0};
+    int keyOffset{0};
     Bytes object;
     Bytes id;
     Bytes publicKey;
 };
 
 Bytes x25519ObjectMarker() {
-    return Bytes("FARS'X25519AsymmetricKey");
+    return {"FARS'X25519AsymmetricKey"};
 }
 
 std::optional<X25519ObjectInfo> parseFirstX25519Object(const Bytes& body, int fromOffset = 0) {
@@ -73,14 +75,14 @@ std::optional<X25519ObjectInfo> parseFirstX25519Object(const Bytes& body, int fr
     int nameLengthSize = 0;
     const auto nameLength = readEncodedSizeT(body, cursor, &nameLengthSize);
     if (nameLengthSize <= 0 || cursor + nameLengthSize > end ||
-        nameLength > static_cast<std::uint64_t>(end - cursor - nameLengthSize))
+        std::cmp_greater(nameLength, end - cursor - nameLengthSize))
         return std::nullopt;
     cursor += nameLengthSize + static_cast<int>(nameLength);
 
     int descriptionLengthSize = 0;
     const auto descriptionLength = readEncodedSizeT(body, cursor, &descriptionLengthSize);
     if (descriptionLengthSize <= 0 || cursor + descriptionLengthSize > end ||
-        descriptionLength > static_cast<std::uint64_t>(end - cursor - descriptionLengthSize))
+        std::cmp_greater(descriptionLength, end - cursor - descriptionLengthSize))
         return std::nullopt;
     cursor += descriptionLengthSize + static_cast<int>(descriptionLength);
 

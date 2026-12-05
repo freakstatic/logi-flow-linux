@@ -11,10 +11,10 @@ namespace logi::flow::session {
 
 struct SettingsPeerContext {
     std::string localHostName;
-    std::uint32_t localChannel = 0;
-    std::uint32_t localKeyboardChannel = 0;
+    std::uint32_t localChannel{0};
+    std::uint32_t localKeyboardChannel{0};
     std::string peerHostName;
-    std::uint32_t peerChannel = 0;
+    std::uint32_t peerChannel{0};
 };
 
 struct SettingsReplyParameters {
@@ -26,9 +26,9 @@ struct SettingsReplyParameters {
 };
 
 struct InboundSettingsPlan {
-    bool removeFromFlow = false;
-    bool peerRowsConfirmed = false;
-    bool sendReply = false;
+    bool removeFromFlow{false};
+    bool peerRowsConfirmed{false};
+    bool sendReply{false};
     SettingsReplyParameters reply;
 };
 
@@ -40,9 +40,9 @@ enum class OutboundSettingsMode {
 
 struct SettingsReconciliationContext {
     std::optional<std::uint32_t> senderChannel;
-    std::uint32_t localCounter = 0;
-    bool localRowReplied = false;
-    bool peerFlowEnabled = true;
+    std::uint32_t localCounter{0};
+    bool localRowReplied{false};
+    bool peerFlowEnabled{true};
 };
 
 struct OutboundSettingsPlan {
@@ -57,9 +57,9 @@ struct OutboundSettingsPlan {
         ReconcileLocalRow,
     };
 
-    Action action = Action::Defer;
-    bool peerRowsConfirmed = false;
-    bool sendReply = false;
+    Action action{Action::Defer};
+    bool peerRowsConfirmed{false};
+    bool sendReply{false};
     SettingsReplyParameters reply;
 };
 

@@ -6,11 +6,11 @@
 
 namespace logi::flow::lib {
 
-inline constexpr std::size_t kMaxGlobalDataBytes =
-    static_cast<std::size_t>(::logi::flow::kMaxClipboardTransferBytes) + (std::size_t{64} * 1024);
-inline constexpr std::uint64_t kMaxGlobalDataFragments = 65536;
-inline constexpr std::size_t kMaxGlobalDataHostBytes = 1024;
-inline constexpr std::size_t kMaxGlobalDataClassBytes = 1024;
+inline constexpr std::size_t kMaxGlobalDataBytes{static_cast<std::size_t>(::logi::flow::kMaxClipboardTransferBytes) +
+                                                 (std::size_t{64} * 1024)};
+inline constexpr std::uint64_t kMaxGlobalDataFragments{65536};
+inline constexpr std::size_t kMaxGlobalDataHostBytes{1024};
+inline constexpr std::size_t kMaxGlobalDataClassBytes{1024};
 
 class GlobalDataReassembler {
 public:
@@ -23,9 +23,9 @@ public:
 
 private:
     Clock::duration _timeout;
-    Clock::time_point _started{};
-    std::uint64_t _next_fragment = 1;
-    std::uint64_t _fragment_count = 0;
+    Clock::time_point _started;
+    std::uint64_t _next_fragment{1};
+    std::uint64_t _fragment_count{0};
     std::string _owner;
     Bytes _assembled;
 };

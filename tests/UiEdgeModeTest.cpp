@@ -3,6 +3,7 @@
 #include "logi/flow/ui/MainWindow.hpp"
 #include "logi/flow/ui/PortalClipboard.hpp"
 #include "logi/flow/ui/PortalEdgeDetector.hpp"
+#include "logi/flow/ui/TopologyCanvas.hpp"
 #include "logi/flow/ui/TrayIcon.hpp"
 
 #include <QApplication>
@@ -19,6 +20,7 @@
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QSocketNotifier>
+#include <QStatusBar>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTextDocument>
@@ -154,8 +156,8 @@ struct MainWindowEdgeTestAccess {
         window.handleControlResponse("status", base);
         if (window._peer_card_frame->property("peerId") != "A" ||
             window._secondary_peer_card_frame->property("peerId") != "B" ||
-            window._peer_card_state_label->text() != "CONNECTED" ||
-            window._secondary_peer_card_state_label->text() != "CONNECTING" ||
+            window._peer_card_state_label->text() != "● Connected" ||
+            window._secondary_peer_card_state_label->text() != "● Connecting" ||
             !window._connected_label->text().contains("1 of 2") ||
             window._secondary_peer_card_frame->contextMenuPolicy() != Qt::CustomContextMenu ||
             window._secondary_peer_card_frame->focusPolicy() != Qt::StrongFocus)
@@ -260,6 +262,45 @@ struct MainWindowEdgeTestAccess {
             throw std::runtime_error("shared two-peer horizontal layout did not enforce Left/Right");
         window._edge_test_only = true;
     }
+    static void uxActivityLogAndCardControls() {
+        MainWindow window(nullptr, true);
+        if (!window._activity_window || !window._activity_button || !window._activity_window->isHidden() ||
+            !window._activity_window->isAncestorOf(window._log_view) ||
+            window.centralWidget()->isAncestorOf(window._log_view))
+            throw std::runtime_error("activity log should live in a separate hidden window");
+        window._log_view->append("Diagnostic line 1");
+        if (!window._activity_button->toolTip().contains("1 new"))
+            throw std::runtime_error("hidden activity log did not update button tooltip count");
+        window.openActivityLog();
+        if (window._activity_window->isHidden() || window._unread_log_events != 0)
+            throw std::runtime_error("opening activity log window did not display it and clear unread count");
+        window._activity_window->hide();
+        if (!window._topology_canvas->primaryPeerCard().menuButton ||
+            !window._topology_canvas->secondaryPeerCard().menuButton ||
+            !window._topology_canvas->primaryPeerCard().icon || !window._topology_canvas->localCard().icon)
+            throw std::runtime_error("peer cards are missing visible action menu buttons or monitor glyphs");
+        if (window.findChild<QStatusBar*>() != nullptr)
+            throw std::runtime_error("redundant bottom QStatusBar should not be created");
+        window.handleControlResponse(
+            "status",
+            "ok protocolVersion=2 capabilities=multi-peer daemonInstance=ux-test flowEnabled=1 flowMouseLocal=1 "
+            "peerCount=1 peer0.id=A peer0.host=Alpha peer0.address=192.0.2.1 peer0.channel=1 "
+            "peer0.enabled=true peer0.connected=1 peer0.paired=1 peer0.ready=1 peer0.connection=10");
+        if (window._local_card_state_label->text() != "● Active" ||
+            !window._local_card_frame->property("cursorHere").toBool() ||
+            !window._peer_card_frame->property("online").toBool() || window._advertise_btn->isHidden() ||
+            window._advertise_btn->text() != "+ Add computer")
+            throw std::runtime_error("single-peer multi-peer view missing active local pill or header add action");
+        window.handleControlResponse(
+            "status",
+            "ok protocolVersion=2 capabilities=multi-peer daemonInstance=ux-test flowEnabled=1 flowMouseLocal=1 "
+            "peerCount=2 peer0.id=A peer0.host=Alpha peer0.address=192.0.2.1 peer0.channel=1 "
+            "peer0.enabled=true peer0.connected=1 peer0.paired=1 peer0.ready=1 peer0.connection=10 "
+            "peer1.id=B peer1.host=Beta peer1.address=192.0.2.2 peer1.channel=2 "
+            "peer1.enabled=true peer1.connected=0 peer1.paired=1 peer1.ready=0 peer1.connection=0");
+        if (!window._advertise_btn->isHidden() || window._secondary_peer_card_frame->property("online").toBool())
+            throw std::runtime_error("full two-peer view kept add action visible or failed to dim offline peer");
+    }
     static void startupPermissionPolicy() {
         ClipboardStartupPolicy startup;
         if (startup.takeRequest(false, false) || startup.attempted() || startup.takeRequest(true, true) ||
@@ -288,14 +329,14 @@ struct MainWindowEdgeTestAccess {
     }
     static void interfacePresentation() {
         MainWindow window(nullptr, true);
-        if (QApplication::palette().color(QPalette::Active, QPalette::Window) != QColor("#12171b") ||
-            contrast(QApplication::palette().color(QPalette::WindowText), QColor("#12171b")) < 4.5 ||
-            contrast(QApplication::palette().color(QPalette::Disabled, QPalette::WindowText), QColor("#12171b")) < 4.5)
+        if (QApplication::palette().color(QPalette::Active, QPalette::Window) != QColor("#18181a") ||
+            contrast(QApplication::palette().color(QPalette::WindowText), QColor("#18181a")) < 4.5 ||
+            contrast(QApplication::palette().color(QPalette::Disabled, QPalette::WindowText), QColor("#18181a")) < 4.5)
             throw std::runtime_error("native window decoration palette does not match the dark interface");
-        if (window.windowFlags().testFlag(Qt::FramelessWindowHint) ||
-            !window.windowFlags().testFlag(Qt::WindowCloseButtonHint) ||
-            !window.windowFlags().testFlag(Qt::WindowMinMaxButtonsHint))
-            throw std::runtime_error("frame styling removed native window controls");
+        if (!window.windowFlags().testFlag(Qt::FramelessWindowHint) ||
+            !window.findChild<QPushButton*>("windowMinButton") || !window.findChild<QPushButton*>("windowMaxButton") ||
+            !window.findChild<QPushButton*>("windowCloseButton"))
+            throw std::runtime_error("custom integrated window headerbar controls are missing");
         DaemonStatus status;
         status.connected = status.paired = true;
         status.ready = false;
@@ -327,14 +368,14 @@ struct MainWindowEdgeTestAccess {
                          {}}};
         window._status_model.accept(status);
         window.updateStatusDisplay();
-        if (window._local_card_detail_label->text() != "Channel 1" ||
-            !window._peer_card_detail_label->text().contains("Channel 2") ||
-            !window._secondary_peer_card_detail_label->text().contains("Channel 3") ||
+        if (window._topology_canvas->localCard().role->text() != "CHANNEL 1" ||
+            window._topology_canvas->primaryPeerCard().role->text() != "CHANNEL 2" ||
+            window._topology_canvas->secondaryPeerCard().role->text() != "CHANNEL 3" ||
             window._flow_channel_label->text() != "Local Channel 1" ||
             !window._flow_channel_label->toolTip().contains("0"))
             throw std::runtime_error("Channel labels changed one-based numbering or hid the protocol value");
         if (window._secondary_peer_card_frame->isHidden() ||
-            window._secondary_peer_card_state_label->text() != "OFFLINE · PAIRED" ||
+            window._secondary_peer_card_state_label->text() != "● Offline" ||
             window._peer_card_detail_label->isHidden() || !window._peer_card_detail_label->text().contains("192.0.2.1"))
             throw std::runtime_error(
                 "three-computer presentation hides peer metadata or overstates second-peer connectivity");
@@ -352,11 +393,13 @@ struct MainWindowEdgeTestAccess {
         auto* scroll = window.findChild<QScrollArea*>("contentScroll");
         if (!scroll)
             throw std::runtime_error("short-window scroll container missing");
-        window.resize(820, 620);
+        window.resize(820, 300);
         window.show();
         QApplication::processEvents();
         if (scroll->widget()->width() > scroll->viewport()->width() || scroll->verticalScrollBar()->maximum() <= 0)
             throw std::runtime_error("compact window clips content instead of scrolling vertically");
+        if (window.centralWidget()->findChild<QFrame*>("summaryBand") != nullptr)
+            throw std::runtime_error("summary band should live in the Activity window, not the main dashboard");
         auto* settingsPanel = window.findChild<QFrame*>("edgeControls");
         for (auto* button : window.centralWidget()->findChildren<QPushButton*>())
             if (button->text() == "Refresh")
@@ -375,7 +418,8 @@ struct MainWindowEdgeTestAccess {
         settings->close();
         window._settings_button->click();
         QApplication::processEvents();
-        if (window._settings_window != settings || window.findChildren<QDialog*>().size() != 1)
+        if (window._settings_window != settings || window.findChildren<QDialog*>("settingsWindow").size() != 1 ||
+            window.findChildren<QDialog*>().size() != 2)
             throw std::runtime_error("reopening settings created duplicate controls/windows");
         auto* settingsScroll = window.findChild<QScrollArea*>("settingsScroll");
         settings->resize(settings->minimumWidth(), 360);
@@ -387,7 +431,7 @@ struct MainWindowEdgeTestAccess {
             throw std::runtime_error("closing settings also closed the dashboard");
         for (auto* label : window.findChildren<QLabel*>("metricMeta")) {
             label->ensurePolished();
-            if (contrast(label->palette().color(QPalette::WindowText), QColor("#1b2226")) < 4.5)
+            if (contrast(label->palette().color(QPalette::WindowText), QColor("#212226")) < 4.5)
                 throw std::runtime_error("secondary interface text lacks readable contrast");
         }
         window.hide();
@@ -419,7 +463,7 @@ struct MainWindowEdgeTestAccess {
         provisional.replace("paired=1", "paired=0").replace("ready=1", "ready=0");
         window.handleControlResponse("status", provisional);
         if (window._connected_label->text() != "Pairing · waiting for peer confirmation" ||
-            window._peer_card_state_label->text() != "PAIRING" ||
+            window._peer_card_state_label->text() != "● Pairing" ||
             !window._enabled_label->text().contains("may take over a minute") ||
             window._advertising_label->text() != "Pairing in progress")
             throw std::runtime_error("provisional pairing still looks like stopped discovery or a ready connection");
@@ -428,10 +472,10 @@ struct MainWindowEdgeTestAccess {
             .replace("ready=1", "ready=0")
             .replace("clipboardPending=1", "clipboardPending=0");
         window.handleControlResponse("status", offline);
-        if (window._peer_card_state_label->text() != "OFFLINE · PAIRED" ||
+        if (window._peer_card_state_label->text() != "● Offline" ||
             window._connected_label->text() != "Peer offline · pairing saved" ||
-            window._local_card_state_label->text() != "THIS COMPUTER" || window._peer_cards_container->isHidden() ||
-            window._status_label->text() != "Local service running" || !window._connection_line_left->isHidden() ||
+            window._local_card_state_label->text() != "● Active" || window._peer_cards_container->isHidden() ||
+            !window._status_label->isHidden() || !window._connection_line_left->isHidden() ||
             !window._connection_line_right->isHidden() || !trayIcon->toolTip().contains("offline (pairing saved)"))
             throw std::runtime_error("saved pairing still presents as an online/connected peer");
         const auto preview = qEnvironmentVariable("FLOW_UI_SCREENSHOT_DIR");
@@ -444,8 +488,8 @@ struct MainWindowEdgeTestAccess {
         }
         for (bool invalidResponse : {false, true}) {
             window.handleControlResponse("status", connected);
-            if (window._peer_card_state_label->text() != "CONNECTED" || !trayIcon->toolTip().contains("connected to") ||
-                window._connection_line_left->isHidden())
+            if (window._peer_card_state_label->text() != "● Connected" ||
+                !trayIcon->toolTip().contains("connected to") || window._connection_line_left->isHidden())
                 throw std::runtime_error("reconnected peer did not recover live presentation");
             const auto before = notifications;
             window._pending_enabled_state = true;
@@ -457,10 +501,10 @@ struct MainWindowEdgeTestAccess {
             if (notifications != before + 1 || lastNotification.daemonAvailable || lastNotification.connected ||
                 lastNotification.ready || lastNotification.clipboard.pending || lastNotification.localMouse ||
                 !lastNotification.paired || window._pending_enabled_state || window._edge_auto.flowEnableInFlight ||
-                window._peer_card_state_label->text() != "STATUS UNKNOWN" ||
+                window._peer_card_state_label->text() != "● Unknown" ||
                 window._peer_card_title_label->text() != "offline-test" ||
                 !window._peer_card_detail_label->text().contains("192.0.2.1") ||
-                window._clipboard_label->text() != "Clipboard unavailable" ||
+                window._clipboard_label->text() != "Clipboard unavailable" || window._status_label->isHidden() ||
                 !window._connection_line_left->isHidden() || window._flow_toggle_btn->isEnabled() ||
                 window._unpair_btn->isEnabled() || !trayIcon->toolTip().contains("peer status unknown"))
                 throw std::runtime_error("lost/invalid daemon status left stale live facts or lost pairing metadata");
@@ -472,15 +516,15 @@ struct MainWindowEdgeTestAccess {
             "status", connected +
                           "peerCount=2 peer0.host=offline-test peer0.address=192.0.2.1 peer0.connected=1 "
                           "peer1.host=second peer1.address=192.0.2.2 peer1.connected=0");
-        if (window._secondary_peer_card_state_label->text() != "OFFLINE · PAIRED")
+        if (window._secondary_peer_card_state_label->text() != "● Offline")
             throw std::runtime_error("indexed secondary pairing was treated as connectivity");
         window.handleControlResponse(
             "status",
             connected + "peerCount=2 peer0.host=offline-test peer0.connected=1 peer1.host=second peer1.connected=1");
-        if (window._secondary_peer_card_state_label->text() != "CONNECTED")
+        if (window._secondary_peer_card_state_label->text() != "● Connected")
             throw std::runtime_error("explicit indexed secondary connectivity was ignored");
         window.handleDaemonStatusLoss(false);
-        if (window._secondary_peer_card_state_label->text() != "STATUS UNKNOWN")
+        if (window._secondary_peer_card_state_label->text() != "● Unknown")
             throw std::runtime_error("indexed secondary state remained live after service loss");
         if (!window.findChildren<QTcpSocket*>().isEmpty() || window._portal_detector->isActive())
             throw std::runtime_error("offline presentation tests accessed live services");
@@ -498,7 +542,7 @@ struct MainWindowEdgeTestAccess {
         MainWindow initiallyUnavailable(nullptr, true);
         initiallyUnavailable.handleControlResponse("status", "error no initial status");
         if (initiallyUnavailable._status_model.hasStatus() || initiallyUnavailable._flow_toggle_btn->isEnabled() ||
-            initiallyUnavailable._peer_card_state_label->text() != "STATUS UNKNOWN" ||
+            initiallyUnavailable._peer_card_state_label->text() != "● Unknown" ||
             !initiallyUnavailable._peer_cards_container->isHidden())
             throw std::runtime_error("initial status failure invented peer connectivity or enabled stale controls");
     }
@@ -726,7 +770,6 @@ struct MainWindowEdgeTestAccess {
         window._status_model.accept(status);
         window.updateStatusDisplay();
         window._status_label->setText("Preview");
-        window._subtitle_label->setText("Your computers, connected.");
         window._daemon_status_label->setText("Running · managed externally");
         window._daemon_toggle_btn->setText("External");
         window._edge_label->setText("Desktop approval ready · automatic edge armed");
@@ -879,10 +922,24 @@ struct MainWindowEdgeTestAccess {
         if (window._edge_auto.blocked || !PortalEdgeDetectorTestAccess::armed(*window._portal_detector) ||
             !PortalEdgeDetectorTestAccess::guardPending(*window._portal_detector))
             throw std::runtime_error("main Flow off/on failed to retry with a safety guard");
+        const auto enabledGeneration = PortalEdgeDetectorTestAccess::generation(*window._portal_detector);
         window._pending_enabled_state = false;
         window.updateAutomaticEdges();
-        if (window._portal_detector->isActive())
-            throw std::runtime_error("pending Flow-off left portal edges active");
+        spin(100);
+        if (!window._portal_detector->isActive() || !window._portal_detector->isSuspended() ||
+            PortalEdgeDetectorTestAccess::armed(*window._portal_detector) ||
+            PortalEdgeDetectorTestAccess::generation(*window._portal_detector) != enabledGeneration)
+            throw std::runtime_error("pending Flow-off did not suspend capture while retaining desktop approval");
+        window.handleControlResponse("status", off + "flowMouseLocal=1");
+        window._edge_auto.flowEnableInFlight = true;
+        window._pending_enabled_state = true;
+        window.handleControlResponse("service-enable", "ok");
+        window.handleControlResponse("status", ready + "flowMouseLocal=1");
+        spin(1200);
+        if (window._edge_auto.blocked || !PortalEdgeDetectorTestAccess::armed(*window._portal_detector) ||
+            !PortalEdgeDetectorTestAccess::guardPending(*window._portal_detector) ||
+            PortalEdgeDetectorTestAccess::generation(*window._portal_detector) != enabledGeneration)
+            throw std::runtime_error("Flow off/on re-prompted for pointer permission instead of reusing approval");
         window._edge_auto.flowEnableInFlight = true;
         window.handleControlResponse("service-enable", "error synthetic failure");
         window.handleControlResponse("status", ready + "flowMouseLocal=1");
@@ -968,6 +1025,7 @@ int main(int argc, char** argv) {
         logi::flow::ui::MainWindowEdgeTestAccess::statusAvailability();
         logi::flow::ui::MainWindowEdgeTestAccess::multiPeerRoutingAndAcknowledgements();
         logi::flow::ui::MainWindowEdgeTestAccess::sharedHorizontalOverridesOfflineLocalSide();
+        logi::flow::ui::MainWindowEdgeTestAccess::uxActivityLogAndCardControls();
         logi::flow::ui::MainWindowEdgeTestAccess::dragCardsAcrossStatusRefresh();
         logi::flow::ui::MainWindowEdgeTestAccess::clipboardUsesHandoffNotSelectedStatus();
         logi::flow::ui::MainWindow window(nullptr, true);

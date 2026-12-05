@@ -1,5 +1,7 @@
 #include "logi/flow/ui/PortalClipboard.hpp"
 
+#include "logi/flow/ui/PortalPermissionStore.hpp"
+
 #include <QDebug>
 #include <QPointer>
 #include <QTimer>
@@ -22,8 +24,8 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <csignal>
 #include <pthread.h>
-#include <signal.h>
 #include <utility>
 
 namespace logi::flow::ui {
@@ -34,8 +36,8 @@ const QString remote = QStringLiteral("org.freedesktop.portal.RemoteDesktop");
 const QString clipboard = QStringLiteral("org.freedesktop.portal.Clipboard");
 const QString requestInterface = QStringLiteral("org.freedesktop.portal.Request");
 const QString sessionInterface = QStringLiteral("org.freedesktop.portal.Session");
-constexpr int transferLimit = 2 * 1024 * 1024;
-constexpr size_t maxConcurrentTransfers = 16;
+constexpr int transferLimit{2 * 1024 * 1024};
+constexpr size_t maxConcurrentTransfers{16};
 
 QDBusUnixFileDescriptor replyDescriptor(const QDBusMessage& reply) {
     if (reply.type() == QDBusMessage::ErrorMessage || reply.arguments().isEmpty())
@@ -49,7 +51,9 @@ void trace(const char* stage) {
 }
 
 ssize_t pipeWrite(int fd, const char* bytes, size_t size) {
-    sigset_t block, old, pending;
+    sigset_t block{};
+    sigset_t old{};
+    sigset_t pending{};
     sigemptyset(&block);
     sigaddset(&block, SIGPIPE);
     if (pthread_sigmask(SIG_BLOCK, &block, &old) != 0)
@@ -99,9 +103,10 @@ private:
                 return;
             }
             char buffer[16384];
-            const auto size = _writing ? pipeWrite(_fd, _bytes.constData() + _offset,
-                                                   std::min<int>(sizeof(buffer), _bytes.size() - _offset))
-                                       : ::read(_fd, buffer, sizeof(buffer));
+            const auto size =
+                _writing ? pipeWrite(_fd, _bytes.constData() + _offset,
+                                     static_cast<size_t>(std::min<qsizetype>(sizeof(buffer), _bytes.size() - _offset)))
+                         : ::read(_fd, buffer, sizeof(buffer));
             if (size < 0) {
                 if (errno == EINTR)
                     continue;
@@ -115,7 +120,7 @@ private:
                 return;
             }
             if (_writing)
-                _offset += size;
+                _offset += static_cast<int>(size);
             else {
                 if (size > transferLimit - _bytes.size()) {
                     finish(false);
@@ -138,8 +143,8 @@ private:
     int _fd;
     bool _writing;
     QByteArray _bytes;
-    int _offset = 0;
-    QSocketNotifier* _notifier = nullptr;
+    int _offset{0};
+    QSocketNotifier* _notifier{nullptr};
     Completion _complete;
 };
 }
@@ -235,7 +240,7 @@ public:
     void stop(const QString& text, bool notify = true) {
         ++generation;
         ++selectionGeneration;
-        wanted = active = false;
+        wanted = active = remembered = false;
         setting = accepted = owner = false;
         snapshot.reset();
         initialOwner.reset();
@@ -244,6 +249,7 @@ public:
         source.clear();
         deadline.stop();
         response = {};
+        permissions.release();
         if (serviceWatcher) {
             serviceWatcher->disconnect(this);
             serviceWatcher->deleteLater();
@@ -409,7 +415,8 @@ public slots:
                      trace("local-selection-ready");
                      if (active)
                          emit q->localChanged();
-                     message(tr("Background clipboard approved"));
+                     message(remembered ? tr("Background clipboard approved (remembered)")
+                                        : tr("Background clipboard approved"));
                  });
              });
     }
@@ -440,8 +447,15 @@ private:
     QVariant sessionHandle() const { return QVariant::fromValue(QDBusObjectPath(session)); }
 
     void selectClipboardOnly() {
-        request("SelectDevices", {sessionHandle(), QVariantMap{{"types", uint(0)}, {"persist_mode", uint(0)}}},
-                [this](const QVariantMap&) { requestClipboard(); });
+        QVariantMap options{{"types", 0U}, {"persist_mode", 2U}};
+        QString restore;
+        if (!permissions.take(&restore)) {
+            stop(tr("Could not safely access saved clipboard permission"));
+            return;
+        }
+        if (!restore.isEmpty())
+            options.insert("restore_token", restore);
+        request("SelectDevices", {sessionHandle(), options}, [this](const QVariantMap&) { requestClipboard(); });
     }
     void requestClipboard() {
         call(clipboard, "RequestClipboard", {sessionHandle(), QVariantMap{}}, [this](const QDBusMessage& reply) {
@@ -459,10 +473,22 @@ private:
                 stop(tr("Clipboard-only approval was not granted"));
                 return;
             }
+            const auto restoreValue = result.value("restore_token");
+            if (restoreValue.isValid() && (restoreValue.userType() != QMetaType::QString ||
+                                           !PortalPermissionStore::valid(restoreValue.toString()))) {
+                stop(tr("Invalid saved clipboard permission response"));
+                return;
+            }
+            if (!permissions.replace(restoreValue.toString())) {
+                stop(tr("Could not safely save clipboard permission"));
+                return;
+            }
             deadline.stop();
             active = true;
+            remembered = restoreValue.isValid();
             trace("approval-granted");
-            message(tr("Background clipboard approved"));
+            message(remembered ? tr("Background clipboard approved (remembered)")
+                               : tr("Background clipboard approved"));
             if (initialOwner) {
                 const auto options = std::exchange(initialOwner, std::nullopt);
                 onOwner(QDBusObjectPath(session), *options);
@@ -486,27 +512,28 @@ private:
             return;
         }
         auto* transfer = new FdTransfer(fd, writing, std::move(bytes), this, std::move(complete));
-        transfers.push_back(transfer);
+        transfers.emplace_back(transfer);
     }
 
 public:
     PortalClipboard* q;
     std::unique_ptr<QDBusConnection> bus;
-    QDBusServiceWatcher* serviceWatcher = nullptr;
+    QDBusServiceWatcher* serviceWatcher{nullptr};
     QString connectionName, session, requestPath;
     QString description = tr("Background clipboard needs separate desktop approval");
     QTimer deadline;
-    bool wanted = false, active = false, setting = false, accepted = false, owner = false;
-    quint64 generation = 0, selectionGeneration = 0;
+    bool wanted{false}, active{false}, remembered{false}, setting{false}, accepted{false}, owner{false};
+    quint64 generation{0}, selectionGeneration{0};
     std::optional<ClipboardSnapshot> snapshot;
     std::optional<QVariantMap> initialOwner;
     std::optional<QVariantMap> queuedOwner;
-    bool readPending = false;
-    size_t pendingWrites = 0;
+    bool readPending{false};
+    size_t pendingWrites{0};
     QMap<QString, QByteArray> source;
     std::function<void(QVariantMap)> response;
     std::function<void(bool)> confirmation;
     std::vector<QPointer<FdTransfer>> transfers;
+    PortalPermissionStore permissions{QStringLiteral("portal-clipboard")};
 };
 
 PortalClipboard::PortalClipboard(QObject* parent)

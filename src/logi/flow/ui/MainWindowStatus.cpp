@@ -15,7 +15,7 @@ namespace logi::flow::ui {
 
 namespace {
 
-constexpr const char* kPeerPlacementSettingKey = "flow/peerPlacement";
+constexpr const char* kPeerPlacementSettingKey{"flow/peerPlacement"};
 
 const QString& localHostDisplayName() {
     static const QString cached = [] {
@@ -97,11 +97,16 @@ bool MainWindow::applyPeerPlacementFor(const QString& peerId, std::optional<int>
     if (_handoff && _peer_placements.side(peerId) != side) {
         _peer_placement_notice = tr("Wait for the mouse to return before changing switching edges.");
         _placement_label->setText(_peer_placement_notice);
+        setDynamicPropertyIfChanged(_placement_label, "notice", true);
+        _placement_label->show();
         return false;
     }
     if (persist && !_edge_test_only && peer->horizontalSide) {
         if (!side || (*side != 0 && *side != 1)) {
-            _placement_label->setText(tr("This shared horizontal layout supports Left and Right."));
+            _peer_placement_notice = tr("This shared horizontal layout supports Left and Right.");
+            _placement_label->setText(_peer_placement_notice);
+            setDynamicPropertyIfChanged(_placement_label, "notice", true);
+            _placement_label->show();
             return false;
         }
         sendControlCommand(QString("peer-place peer-id=%1 connection=%2 side=%3\n")
@@ -117,6 +122,8 @@ bool MainWindow::applyPeerPlacementFor(const QString& peerId, std::optional<int>
         _peer_placement_notice =
             tr("That switching edge is already assigned. Choose another edge; no assignment was changed.");
         _placement_label->setText(_peer_placement_notice);
+        setDynamicPropertyIfChanged(_placement_label, "notice", true);
+        _placement_label->show();
         _log_view->append(_peer_placement_notice);
         return false;
     }
@@ -140,10 +147,10 @@ bool MainWindow::applyPeerPlacementFor(const QString& peerId, std::optional<int>
 void MainWindow::updateMultiPeerPlacementHint() {
     if (_drag_ghost_label && !_drag_ghost_label->isHidden())
         return;
-    _placement_label->setText(_peer_placement_notice.isEmpty()
-                                  ? tr("Drag each computer to its own switching edge, or use its context menu. "
-                                       "Unassigned/offline edges never switch to a different computer.")
-                                  : _peer_placement_notice);
+    const bool hasNotice = !_peer_placement_notice.isEmpty();
+    setDynamicPropertyIfChanged(_placement_label, "notice", hasNotice);
+    _placement_label->setText(hasNotice ? _peer_placement_notice : QString());
+    _placement_label->setVisible(hasNotice);
 }
 
 void MainWindow::updateMultiPeerCards() {
@@ -152,6 +159,7 @@ void MainWindow::updateMultiPeerCards() {
         return;
     _topology_canvas->activateMultiPeerLayout();
     const QVector<QFrame*> frames{_peer_card_frame, _secondary_peer_card_frame};
+    const QVector<QLabel*> roles{_topology_canvas->primaryPeerCard().role, _topology_canvas->secondaryPeerCard().role};
     const QVector<QLabel*> titles{_peer_card_title_label, _secondary_peer_card_title_label};
     const QVector<QLabel*> details{_peer_card_detail_label, _secondary_peer_card_detail_label};
     const QVector<QLabel*> states{_peer_card_state_label, _secondary_peer_card_state_label};
@@ -162,12 +170,18 @@ void MainWindow::updateMultiPeerCards() {
             it = _peer_card_slots.erase(it);
         else
             ++it;
-    for (auto* frame : frames) {
-        if (!status.findPeer(frame->property("peerId").toString())) {
-            frame->hide();
-            frame->setProperty("peerId", QVariant());
+    for (int slot = 0; slot < frames.size(); ++slot) {
+        if (!status.findPeer(frames[slot]->property("peerId").toString())) {
+            frames[slot]->hide();
+            frames[slot]->setProperty("peerId", QVariant());
+            _topology_canvas->clearPeerCardVisualState(slot);
         }
     }
+    const bool localCursorHere = status.daemonAvailable && status.flowEnabled && status.localMouse.value_or(false);
+    const QString remoteCursorPeerId =
+        status.daemonAvailable && status.flowEnabled && status.localMouse.has_value() && !*status.localMouse
+            ? (_handoff ? _handoff->peerId : status.handoffPeerId)
+            : QString();
     for (const auto& peer : status.peers) {
         if (!_peer_card_slots.contains(peer.id))
             _peer_card_slots.insert(peer.id, _peer_card_slots.values().contains(0) ? 1 : 0);
@@ -177,44 +191,69 @@ void MainWindow::updateMultiPeerCards() {
             ++ready;
         frames[i]->setProperty("peerId", peer.id);
         frames[i]->setAccessibleName(tr("%1 — peer placement and controls").arg(peer.hostName));
+        if (roles[i])
+            roles[i]->setText(tr("CHANNEL %1").arg(easySwitchChannelText(peer.channel)));
         titles[i]->setText(peer.hostName.isEmpty() ? peer.address.isEmpty() ? peer.id : peer.address : peer.hostName);
         const auto side = _peer_placements.side(peer.id);
-        details[i]->setText(tr("%1\nChannel %2 · Edge: %3")
-                                .arg(peer.address, easySwitchChannelText(peer.channel),
-                                     side ? serializePeerPlacement(side) : tr("unassigned")));
+        details[i]->setText(
+            side ? peer.address
+                 : (peer.address.isEmpty() ? tr("Unassigned") : tr("%1 · unassigned").arg(peer.address)));
+        const bool peerOnline = status.daemonAvailable && peer.connected && peer.ready;
+        const bool peerCursorHere = peerOnline && !remoteCursorPeerId.isEmpty() && peer.id == remoteCursorPeerId;
         states[i]->setText(
             formatPeerStateBadge(status.daemonAvailable, peer.enabled, peer.connected, peer.paired, peer.ready, true));
         states[i]->setToolTip(
             tr("Only this computer's live session facts are shown. "
                "Use the context menu (keyboard Menu/Shift+F10) to choose its edge or controls."));
-        applyStyleSheetIfChanged(states[i], peerBadgeStyle(status.daemonAvailable && peer.connected && peer.ready));
-        int row = 6, col = i * 4;
+        applyStyleSheetIfChanged(
+            states[i], statusBadgeStyle(peerStateBadgeTone(status.daemonAvailable, peer.enabled, peer.connected,
+                                                           peer.paired, peer.ready)));
+        _topology_canvas->setPeerCardVisualState(i, side, peerOnline, peerCursorHere);
+        int row = 6;
+        int col = i * 4;
         if (side) {
             row = *side == EdgeDetector::Top ? 0 : *side == EdgeDetector::Bottom ? 4 : 2;
             col = *side == EdgeDetector::Left ? 0 : *side == EdgeDetector::Right ? 4 : 2;
         }
         auto* frame = frames[i];
         const auto index = _multi_peer_layout->indexOf(frame);
-        int oldRow = -1, oldCol = -1, rowSpan = 0, colSpan = 0;
+        int oldRow = -1;
+        int oldCol = -1;
+        int rowSpan = 0;
+        int colSpan = 0;
         if (index >= 0)
             _multi_peer_layout->getItemPosition(index, &oldRow, &oldCol, &rowSpan, &colSpan);
 
-        if (oldRow != row || oldCol != col)
+        if (oldRow != row || oldCol != col) {
             _multi_peer_layout->addWidget(frame, row, col, Qt::AlignCenter);
+            _topology_canvas->update();
+        }
         if (frame->isHidden())
             frame->show();
     }
     _connected_label->setText(status.daemonAvailable
                                   ? tr("%1 of %2 computers ready").arg(ready).arg(status.peers.size())
                                   : tr("Peer status unknown · local service unavailable"));
-    _local_card_state_label->setText(!status.daemonAvailable ? tr("THIS COMPUTER")
-                                     : !status.flowEnabled   ? tr("FLOW PAUSED")
-                                     : ready                 ? tr("CONNECTED")
-                                                             : tr("THIS COMPUTER"));
+    QString localStateText;
+    BadgeTone localTone = BadgeTone::Muted;
+    if (!status.daemonAvailable) {
+        localStateText = tr("● Offline");
+    } else if (!status.flowEnabled) {
+        localStateText = tr("● Paused");
+        localTone = BadgeTone::Warning;
+    } else if (localCursorHere) {
+        localStateText = tr("● Active");
+        localTone = BadgeTone::Active;
+    } else {
+        localStateText = tr("● Running");
+        localTone = BadgeTone::Active;
+    }
+    _local_card_state_label->setText(localStateText);
+    applyStyleSheetIfChanged(_local_card_state_label, statusBadgeStyle(localTone));
+    _topology_canvas->setLocalCardVisualState(localCursorHere);
     _enabled_label->setText(!status.daemonAvailable ? tr("Flow state unknown · waiting for the local service")
-                            : status.flowEnabled
-                                ? tr("Flow is on · screen edges follow desktop approval and mouse readiness")
-                                : tr("Flow is off · automatic screen-edge switching is paused"));
+                            : status.flowEnabled    ? tr("Flow is on · move off an assigned screen edge to switch")
+                                                    : tr("Flow is paused · automatic screen-edge switching is off"));
     if (!_use_clipboard_portal) {
         const auto* target = status.findPeer(_clipboard_peer_id);
         _clipboard_label->setText(!status.daemonAvailable ? tr("Clipboard unavailable")
@@ -226,10 +265,9 @@ void MainWindow::updateMultiPeerCards() {
                                                           : tr("Session frames —"));
     _connection_line_left->hide();
     _connection_line_right->hide();
-    _connection_widget->show();
     _advertise_btn->setVisible(status.peers.size() < 2);
     _advertise_btn->setEnabled(!_edge_test_only && status.daemonAvailable && !status.advertising);
-    _advertise_btn->setText(status.advertising ? tr("Searching…") : tr("Add computer"));
+    _advertise_btn->setText(status.advertising ? tr("Searching…") : tr("+ Add computer"));
     _advertise_btn->setToolTip(tr("Add another Flow computer without replacing existing pairing"));
     _unpair_btn->hide();
     updateMultiPeerPlacementHint();
@@ -293,18 +331,26 @@ void MainWindow::renderEmptyStatus() {
     _peer_card_title_label->setText(tr("No paired peer"));
     _peer_card_detail_label->setText(tr("Start advertising to discover another computer."));
     _peer_card_detail_label->setVisible(true);
-    _peer_card_state_label->setText(tr("STATUS UNKNOWN"));
+    _peer_card_state_label->setText(tr("● Unknown"));
+    applyStyleSheetIfChanged(_peer_card_state_label, statusBadgeStyle(BadgeTone::Muted));
     _peer_card_frame->hide();
     _peer_cards_container->hide();
     _connection_widget->hide();
+    setDynamicPropertyIfChanged(_placement_label, "notice", false);
     _placement_label->setText(tr("No peer found yet. Start Flow on another computer, then choose Connect."));
     _flow_toggle_btn->setEnabled(false);
     if (_secondary_peer_card_frame != nullptr)
         _secondary_peer_card_frame->hide();
+    if (auto* role = _topology_canvas->localCard().role)
+        role->setText(tr("THIS COMPUTER"));
     _local_card_title_label->setText(localHostDisplayName());
     _local_card_detail_label->setText(tr("This computer"));
     _local_card_detail_label->setVisible(true);
-    _local_card_state_label->setText(tr("THIS COMPUTER"));
+    _local_card_state_label->setText(tr("● Offline"));
+    applyStyleSheetIfChanged(_local_card_state_label, statusBadgeStyle(BadgeTone::Muted));
+    _topology_canvas->setLocalCardVisualState(false);
+    _topology_canvas->clearPeerCardVisualState(0);
+    _topology_canvas->clearPeerCardVisualState(1);
     _connection_line_left->setVisible(false);
     _connection_line_right->setVisible(false);
     _advertise_btn->setVisible(false);
@@ -370,8 +416,10 @@ void MainWindow::renderStatusSummary(const DaemonStatus& status) {
     else
         _clipboard_label->setText(status.connected && status.ready ? tr("Clipboard ready") : tr("Clipboard idle"));
 
+    if (auto* role = _topology_canvas->localCard().role)
+        role->setText(tr("CHANNEL %1").arg(easySwitchChannelText(status.localChannel, "—")));
     _local_card_title_label->setText(localHostDisplayName());
-    _local_card_detail_label->setText(tr("Channel %1").arg(easySwitchChannelText(status.localChannel, "—")));
+    _local_card_detail_label->setText(tr("This computer"));
     _local_card_detail_label->setVisible(true);
 }
 
@@ -382,32 +430,44 @@ void MainWindow::renderSinglePeerCards(const DaemonStatus& status, const PeerTop
     if (peerCardTitle.isEmpty() || peerCardTitle == "—")
         peerCardTitle = !peer.address.isEmpty() ? peer.address : tr("No paired peer");
 
+    const bool localCursorHere = status.daemonAvailable && status.flowEnabled && status.localMouse.value_or(false);
     QString localStateText;
-    if (!status.daemonAvailable)
-        localStateText = tr("THIS COMPUTER");
-    else if (!status.flowEnabled)
-        localStateText = tr("FLOW PAUSED");
-    else if (status.connected && status.ready)
-        localStateText = tr("CONNECTED");
-    else if (status.paired)
-        localStateText = tr("THIS COMPUTER");
-    else
-        localStateText = tr("IDLE");
+    BadgeTone localTone = BadgeTone::Muted;
+    if (!status.daemonAvailable) {
+        localStateText = tr("● Offline");
+    } else if (!status.flowEnabled) {
+        localStateText = tr("● Paused");
+        localTone = BadgeTone::Warning;
+    } else if (localCursorHere) {
+        localStateText = tr("● Active");
+        localTone = BadgeTone::Active;
+    } else {
+        localStateText = tr("● Running");
+        localTone = BadgeTone::Active;
+    }
     _local_card_state_label->setText(localStateText);
+    applyStyleSheetIfChanged(_local_card_state_label, statusBadgeStyle(localTone));
+    _topology_canvas->setLocalCardVisualState(localCursorHere);
 
+    if (auto* role = _topology_canvas->primaryPeerCard().role)
+        role->setText(hasPrimaryPeer ? tr("CHANNEL %1").arg(easySwitchChannelText(peer.channel)) : tr("FLOW PEER"));
     _peer_card_title_label->setText(peerCardTitle);
     if (!hasPrimaryPeer)
         _peer_card_detail_label->setText(tr("Enable Flow on another computer, then choose Connect."));
     else if (!peer.address.isEmpty() && peerCardTitle != peer.address)
-        _peer_card_detail_label->setText(tr("%1\nChannel %2").arg(peer.address, easySwitchChannelText(peer.channel)));
+        _peer_card_detail_label->setText(peer.address);
     else
-        _peer_card_detail_label->setText(tr("Channel %1").arg(easySwitchChannelText(peer.channel)));
+        _peer_card_detail_label->clear();
     _peer_card_detail_label->setVisible(true);
 
     const bool primaryConnected = topology.primary && topology.primary->connected;
+    const bool primaryOnline = status.daemonAvailable && primaryConnected;
     _peer_card_state_label->setText(formatPeerStateBadge(status.daemonAvailable, peer.enabled, primaryConnected,
                                                          status.paired, status.ready, hasPrimaryPeer));
-    applyStyleSheetIfChanged(_peer_card_state_label, peerBadgeStyle(status.daemonAvailable && primaryConnected));
+    applyStyleSheetIfChanged(_peer_card_state_label,
+                             statusBadgeStyle(peerStateBadgeTone(status.daemonAvailable, peer.enabled, primaryConnected,
+                                                                 status.paired, status.ready)));
+    _topology_canvas->setPeerCardVisualState(0, std::nullopt, primaryOnline, false);
     const QString offlineExplanation =
         tr("Offline means no active Flow connection. Saved pairing does not indicate availability or power state.");
     if (!status.daemonAvailable)
@@ -425,21 +485,23 @@ void MainWindow::renderSinglePeerCards(const DaemonStatus& status, const PeerTop
     const auto& secondaryPeer = topology.secondary;
     if (_secondary_peer_card_frame != nullptr) {
         if (secondaryPeer.has_value()) {
+            if (auto* role = _topology_canvas->secondaryPeerCard().role)
+                role->setText(tr("CHANNEL %1").arg(easySwitchChannelText(secondaryPeer->channel)));
             const QString secondaryTitle =
                 !secondaryPeer->hostName.isEmpty() ? secondaryPeer->hostName : secondaryPeer->address;
             _secondary_peer_card_title_label->setText(secondaryTitle);
-            if (!secondaryPeer->address.isEmpty() && secondaryTitle != secondaryPeer->address) {
-                _secondary_peer_card_detail_label->setText(
-                    tr("%1\nChannel %2").arg(secondaryPeer->address, easySwitchChannelText(secondaryPeer->channel)));
-            } else {
-                _secondary_peer_card_detail_label->setText(
-                    tr("Channel %1").arg(easySwitchChannelText(secondaryPeer->channel)));
-            }
+            if (!secondaryPeer->address.isEmpty() && secondaryTitle != secondaryPeer->address)
+                _secondary_peer_card_detail_label->setText(secondaryPeer->address);
+            else
+                _secondary_peer_card_detail_label->clear();
             _secondary_peer_card_detail_label->setVisible(true);
             _secondary_peer_card_state_label->setText(formatPeerStateBadge(
                 status.daemonAvailable, secondaryPeer->enabled, secondaryPeer->connected, true, true, true));
             applyStyleSheetIfChanged(_secondary_peer_card_state_label,
-                                     peerBadgeStyle(status.daemonAvailable && secondaryPeer->connected));
+                                     statusBadgeStyle(peerStateBadgeTone(status.daemonAvailable, secondaryPeer->enabled,
+                                                                         secondaryPeer->connected, true, true)));
+            _topology_canvas->setPeerCardVisualState(1, std::nullopt,
+                                                     status.daemonAvailable && secondaryPeer->connected, false);
             _secondary_peer_card_state_label->setToolTip(!status.daemonAvailable ? _peer_card_state_label->toolTip()
                                                          : secondaryPeer->connected
                                                              ? tr("This peer has an active Flow connection.")
@@ -447,6 +509,7 @@ void MainWindow::renderSinglePeerCards(const DaemonStatus& status, const PeerTop
             _secondary_peer_card_frame->show();
         } else {
             _secondary_peer_card_frame->hide();
+            _topology_canvas->clearPeerCardVisualState(1);
         }
     }
 
@@ -466,17 +529,16 @@ void MainWindow::renderSinglePeerCards(const DaemonStatus& status, const PeerTop
         _placement_label->setText(status.advertising && status.pairing
                                       ? tr("Searching for another computer…")
                                       : tr("No peer found. Choose Connect to search."));
-    } else if (const auto direction = resolvedPeerPlacementSide(); direction.has_value()) {
-        _placement_label->setText(
-            tr("Peer on the %1 · drag its card to change the switching edge").arg(edgeSideDisplayName(*direction)));
-    } else {
-        _placement_label->setText(tr("Drag the peer card to choose a switching edge."));
-    }
-    if (status.protocolVersion >= 2 || status.peers.size() > 1) {
+        _placement_label->show();
+    } else if (status.protocolVersion >= 2 || status.peers.size() > 1) {
         _placement_label->setText(
             tr("This service does not advertise multi-peer targeting. "
                "Automatic switching and clipboard routing are unavailable."));
+        _placement_label->show();
         _unpair_btn->setEnabled(false);
+    } else {
+        _placement_label->clear();
+        _placement_label->hide();
     }
 }
 
@@ -495,8 +557,8 @@ void MainWindow::updateStatusDisplay() {
     if (!status.multiPeer()) {
         _peer_card_frame->setVisible(hasPrimaryPeer);
         _peer_cards_container->setVisible(hasPrimaryPeer || hasSecondaryPeer);
+        _connection_widget->show();
     }
-    _connection_widget->show();
     renderStatusSummary(status);
     if (status.multiPeer()) {
         updateMultiPeerCards();

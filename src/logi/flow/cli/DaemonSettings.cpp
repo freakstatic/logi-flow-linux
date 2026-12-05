@@ -42,7 +42,7 @@ std::optional<ConfiguredFlowDevice> loadConfiguredDevice(const std::map<std::str
     }
     if (const auto it = values.find(prefix + "LastKnownFlowChannel"); it != values.end()) {
         if (const auto value = parseInt(it->second); value && *value >= 0 && *value <= 255)
-            device.lastKnownFlowChannel = value;
+            device.lastKnownFlowChannel = static_cast<std::uint32_t>(*value);
     }
     if (const auto it = values.find(prefix + "ProtocolDeviceId"); it != values.end()) {
         if (const auto id = parseUint32(it->second); id && *id != 0xffffffffU)

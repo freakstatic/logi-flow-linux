@@ -33,8 +33,7 @@ void UdpSender::sendDiscoveryTo(const std::string& address, std::uint16_t port, 
         error = codec.error().message();
         return;
     }
-    const auto frame = codec.value().discoveryFrame(DiscoveryKind::Initiate, {},
-                                                    flowSlotFromLocalChannel(static_cast<std::uint32_t>(localChannel)),
+    const auto frame = codec.value().discoveryFrame(DiscoveryKind::Initiate, {}, flowSlotFromLocalChannel(localChannel),
                                                     bootstrapKeyId, bootstrapKey, presenceFlag, randomLength);
     if (!frame) {
         error = frame.error().message();
@@ -50,9 +49,9 @@ void UdpSender::sendBeaconTo(const std::string& address, std::uint16_t port, std
         error = codec.error().message();
         return;
     }
-    const auto frame = codec.value().discoveryFrame(DiscoveryKind::Beacon, localHostName,
-                                                    flowSlotFromLocalChannel(static_cast<std::uint32_t>(localChannel)),
-                                                    bootstrapKeyId, bootstrapKey, presenceFlag, randomLength, tail);
+    const auto frame =
+        codec.value().discoveryFrame(DiscoveryKind::Beacon, localHostName, flowSlotFromLocalChannel(localChannel),
+                                     bootstrapKeyId, bootstrapKey, presenceFlag, randomLength, tail);
     if (!frame) {
         error = frame.error().message();
         return;
@@ -67,9 +66,9 @@ void UdpSender::sendPingTo(const std::string& address, std::uint16_t port, std::
         error = codec.error().message();
         return;
     }
-    const auto frame = codec.value().discoveryFrame(DiscoveryKind::Ping, localHostName,
-                                                    flowSlotFromLocalChannel(static_cast<std::uint32_t>(localChannel)),
-                                                    bootstrapKeyId, bootstrapKey, presenceFlag, randomLength);
+    const auto frame =
+        codec.value().discoveryFrame(DiscoveryKind::Ping, localHostName, flowSlotFromLocalChannel(localChannel),
+                                     bootstrapKeyId, bootstrapKey, presenceFlag, randomLength);
     if (!frame) {
         error = frame.error().message();
         return;

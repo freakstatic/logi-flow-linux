@@ -13,10 +13,9 @@ PendingControlReply ScanRunner::begin(int scanMs, bool active, bool debug, Clock
     scans.push_back(scan);
     if (active) {
         const auto codec = lib::ProtocolContext::create(protocolIdentity);
-        const auto frame =
-            codec ? codec.value().discoveryFrame(lib::DiscoveryKind::Initiate, {},
-                                                 static_cast<std::uint32_t>(localChannel), bootstrapKeyId, bootstrapKey)
-                  : core::Result<Bytes>(codec.error());
+        const auto frame = codec ? codec.value().discoveryFrame(lib::DiscoveryKind::Initiate, {}, localChannel,
+                                                                bootstrapKeyId, bootstrapKey)
+                                 : core::Result<Bytes>(codec.error());
         if (!frame) {
             error = frame.error().message();
         } else if (!frame.value().empty()) {

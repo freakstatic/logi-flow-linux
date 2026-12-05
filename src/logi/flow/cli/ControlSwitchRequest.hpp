@@ -5,10 +5,10 @@
 namespace logi::flow::cli {
 
 struct ControlSwitchRequest {
-    std::uint32_t direction = 0;
-    double position = 0.55;
-    int count = 1;
-    bool adaptiveRetry = true;
+    std::uint32_t direction{0};
+    double position{0.55};
+    int count{1};
+    bool adaptiveRetry{true};
     HidSwitchPolicy hid;
 };
 

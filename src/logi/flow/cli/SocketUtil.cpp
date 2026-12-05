@@ -16,11 +16,12 @@
 #include <poll.h>
 #include <stdexcept>
 #include <system_error>
+#include <utility>
 
 namespace logi::flow::cli {
 
 namespace {
-constexpr int sendFlags = MSG_DONTWAIT | MSG_NOSIGNAL;
+constexpr int sendFlags{MSG_DONTWAIT | MSG_NOSIGNAL};
 }
 
 AsyncSessionWriter::AsyncSessionWriter(int fd) : AsyncSessionWriter(fd, Limits{}) {
@@ -168,11 +169,8 @@ sockaddr_in makeSockaddr(const std::string& address, std::uint16_t port) {
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
-    if (isAnyAddress(address)) {
+    if (isAnyAddress(address) || inet_pton(AF_INET, address.c_str(), &addr.sin_addr) != 1)
         addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    } else if (inet_pton(AF_INET, address.c_str(), &addr.sin_addr) != 1) {
-        addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    }
     return addr;
 }
 
@@ -245,11 +243,11 @@ bool writeUdpDatagram(const Bytes& frame, const std::string& address, std::uint1
     do {
         n = sendto(fd.get(), frame.data(), frame.size(), 0, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
     } while (n < 0 && errno == EINTR);
-    return n == static_cast<ssize_t>(frame.size());
+    return std::cmp_equal(n, frame.size());
 }
 
 bool recvUdpDatagram(int fd, UdpDatagram* d) {
-    std::array<char, 65536> buf;
+    std::array<char, 65536> buf{};
     sockaddr_in from{};
     socklen_t len = sizeof(from);
     ssize_t n = 0;

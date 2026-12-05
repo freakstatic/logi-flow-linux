@@ -33,18 +33,22 @@ public:
     void populateInputDevices(const QVector<EdgeDetector::MouseCandidate>& candidates, QString& selectedPath);
     void populateFlowKeyboards(const QVector<DaemonManager::HidDevice>& devices, const QString& configuredKeyboardPath);
     void updateDaemonStatus(bool ownsDaemon, bool daemonConnected);
+    void updatePermissionStatus(const QString& pointerText, bool pointerActive, const QString& clipboardText,
+                                bool clipboardActive);
 
 private:
-    QComboBox* _edge_backend_combo = nullptr;
-    QPushButton* _portal_arm_button = nullptr;
-    QCheckBox* _continuous_edge_test = nullptr;
-    QComboBox* _input_device_combo = nullptr;
-    QComboBox* _flow_keyboard_combo = nullptr;
-    QPushButton* _refresh_devices_btn = nullptr;
-    QCheckBox* _clipboard_startup_check = nullptr;
-    QPushButton* _clipboard_portal_button = nullptr;
-    QLabel* _daemon_status_label = nullptr;
-    QPushButton* _daemon_toggle_btn = nullptr;
+    QComboBox* _edge_backend_combo{nullptr};
+    QPushButton* _portal_arm_button{nullptr};
+    QCheckBox* _continuous_edge_test{nullptr};
+    QComboBox* _input_device_combo{nullptr};
+    QComboBox* _flow_keyboard_combo{nullptr};
+    QPushButton* _refresh_devices_btn{nullptr};
+    QCheckBox* _clipboard_startup_check{nullptr};
+    QPushButton* _clipboard_portal_button{nullptr};
+    QLabel* _pointer_permission_badge{nullptr};
+    QLabel* _clipboard_permission_badge{nullptr};
+    QLabel* _daemon_status_label{nullptr};
+    QPushButton* _daemon_toggle_btn{nullptr};
 };
 
 }

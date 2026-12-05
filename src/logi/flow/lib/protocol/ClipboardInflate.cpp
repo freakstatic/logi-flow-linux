@@ -8,7 +8,7 @@ namespace logi::flow::lib {
 
 namespace {
 
-constexpr std::size_t kMaxInflatedSize = kMaxClipboardTextSize;
+constexpr std::size_t kMaxInflatedSize{kMaxClipboardTextSize};
 
 std::optional<Bytes> inflateWithWindow(const Bytes& input, std::size_t maxOutputBytes) {
     if (input.empty() || input.size() > std::numeric_limits<uInt>::max())

@@ -14,7 +14,7 @@ public:
     bool attempted() const { return _attempted; }
 
 private:
-    bool _attempted = false;
+    bool _attempted{false};
 };
 
 }

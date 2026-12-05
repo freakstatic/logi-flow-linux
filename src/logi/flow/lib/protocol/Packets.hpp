@@ -18,13 +18,12 @@ struct GlobalDataPayload {
 };
 struct SetOwnerPayload {
     std::string previousHostName;
-    std::uint8_t previousOs = 0;
+    std::uint8_t previousOs{0};
     std::string currentHostName;
-    std::uint8_t currentOs = 0;
+    std::uint8_t currentOs{0};
 };
 
 [[nodiscard]] Bytes makeFarsPacket(std::string_view packetClass, std::uint16_t version, const Bytes& payload);
-[[nodiscard]] bool parseFarsPacket(const Bytes& body, FarsPacket* packet);
 [[nodiscard]] bool parseFarsPacket(const Bytes& body, std::string* klass, Bytes* payload);
 [[nodiscard]] core::Result<FarsPacket> parseFarsPacketResult(const Bytes& body);
 

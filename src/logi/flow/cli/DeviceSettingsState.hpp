@@ -35,7 +35,7 @@ private:
     std::optional<lib::ProtocolContext> _protocol;
     std::ostream& _err;
     lib::Bytes _body;
-    bool _loaded = false;
+    bool _loaded{false};
 };
 
 }

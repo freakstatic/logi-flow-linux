@@ -8,15 +8,16 @@
 #include <QStringList>
 
 #include <chrono>
+#include <cstdint>
 #include <optional>
 #include <vector>
 
 namespace logi::flow::ui {
 
-using StatusChannel = std::optional<quint32>;
+using StatusChannel = std::optional<std::uint32_t>;
 
 struct ClipboardStatus {
-    bool pending = false;
+    bool pending{false};
     QString id;
     QString format;
 };
@@ -25,17 +26,17 @@ struct PeerStatus {
     QString hostName;
     QString address;
     StatusChannel channel;
-    bool enabled = true;
-    bool connected = false;
+    bool enabled{true};
+    bool connected{false};
     QString id;
-    bool paired = false;
-    bool ready = false;
+    bool paired{false};
+    bool ready{false};
     QString connection;
     QString sessionKeyId;
-    quint64 sessionFrames = 0;
+    quint64 sessionFrames{0};
     ClipboardStatus clipboard;
     control::FlowStatus flow;
-    quint64 ackRequestId = 0;
+    quint64 ackRequestId{0};
     std::optional<int> horizontalSide;
 
     [[nodiscard]] bool hasIdentity() const;
@@ -46,32 +47,32 @@ struct PeerStatus {
 };
 
 struct DaemonStatus {
-    bool daemonAvailable = true;
-    bool connected = false;
-    bool ready = false;
-    bool paired = false;
-    bool advertising = false;
-    bool pairing = false;
+    bool daemonAvailable{true};
+    bool connected{false};
+    bool ready{false};
+    bool paired{false};
+    bool advertising{false};
+    bool pairing{false};
     std::chrono::milliseconds advertiseRemaining{0};
-    bool flowEnabled = true;
-    bool peerEnabled = true;
+    bool flowEnabled{true};
+    bool peerEnabled{true};
     StatusChannel localChannel;
-    quint64 sessionFrames = 0;
+    quint64 sessionFrames{0};
     QString sessionKeyId;
     PeerStatus peer;
     std::vector<PeerStatus> peers;
     ClipboardStatus clipboard;
     control::FlowStatus flow;
     std::optional<bool> localMouse;
-    int protocolVersion = 1;
+    int protocolVersion{1};
     QStringList capabilities;
     QString daemonInstance;
     QString selectedPeerId;
     QString handoffPeerId;
     QString handoffConnection;
-    quint64 handoffRequestId = 0;
-    bool handoffPending = false;
-    bool removalPending = false;
+    quint64 handoffRequestId{0};
+    bool handoffPending{false};
+    bool removalPending{false};
     [[nodiscard]] bool multiPeer() const { return protocolVersion >= 2 && capabilities.contains("multi-peer"); }
     [[nodiscard]] const PeerStatus* findPeer(const QString& id) const;
 };
@@ -79,7 +80,7 @@ struct DaemonStatus {
 struct PeerTopology {
     std::optional<PeerStatus> primary;
     std::optional<PeerStatus> secondary;
-    bool showBridge = false;
+    bool showBridge{false};
 };
 
 enum class HorizontalPeerSide {
@@ -92,8 +93,8 @@ enum class HorizontalPeerSide {
 
 [[nodiscard]] std::optional<QString> targetedPeerCommand(const DaemonStatus& status, const QString& action,
                                                          const QString& peerId);
-[[nodiscard]] QString channelText(StatusChannel channel, const QString& unknown = QStringLiteral("unknown"));
-[[nodiscard]] QString easySwitchChannelText(StatusChannel channel, const QString& unknown = QStringLiteral("unknown"));
+[[nodiscard]] QString channelText(StatusChannel value, const QString& unknown = QStringLiteral("unknown"));
+[[nodiscard]] QString easySwitchChannelText(StatusChannel value, const QString& unknown = QStringLiteral("unknown"));
 
 struct StatusEvents {
     std::optional<control::FlowMove> move;
@@ -103,7 +104,7 @@ struct StatusEvents {
         QString connection;
         std::optional<control::FlowMove> move;
         std::optional<control::SwitchAcknowledgement> acknowledgement;
-        quint64 ackRequestId = 0;
+        quint64 ackRequestId{0};
     };
     std::vector<PeerEvent> peers;
 };
@@ -124,12 +125,12 @@ public:
 private:
     DaemonStatus _status;
     PeerTopology _topology;
-    bool _has_status = false;
-    bool _suppress_next_events = false;
-    quint64 _last_move_sequence = 0;
-    quint64 _last_ack_sequence = 0;
+    bool _has_status{false};
+    bool _suppress_next_events{false};
+    quint64 _last_move_sequence{0};
+    quint64 _last_ack_sequence{0};
     struct EventCursor {
-        quint64 move = 0, ack = 0;
+        quint64 move{0}, ack{0};
     };
     QMap<QString, EventCursor> _peer_cursors;
 };

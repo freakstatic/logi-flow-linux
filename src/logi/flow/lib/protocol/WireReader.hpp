@@ -14,21 +14,21 @@
 
 namespace logi::flow::lib {
 
-inline constexpr std::size_t kMarconiKeyIdSize = 32;
-inline constexpr std::size_t kFrameHeaderSize = kMarconiKeyIdSize + 4;
-inline constexpr std::size_t kCiphertextHeaderSize = 8;
-inline constexpr std::size_t kPlaintextHeaderSize = 2;
-inline constexpr int kPlaintextMaxRandomLength = 100;
-inline constexpr std::uint8_t kPlaintextFlagSessionHeader = 1;
-inline constexpr std::size_t kSessionGuidSize = 16;
-inline constexpr std::size_t kSessionHeaderSize = kSessionGuidSize + 8;
+inline constexpr std::size_t kMarconiKeyIdSize{32};
+inline constexpr std::size_t kFrameHeaderSize{kMarconiKeyIdSize + 4};
+inline constexpr std::size_t kCiphertextHeaderSize{8};
+inline constexpr std::size_t kPlaintextHeaderSize{2};
+inline constexpr int kPlaintextMaxRandomLength{100};
+inline constexpr std::uint8_t kPlaintextFlagSessionHeader{1};
+inline constexpr std::size_t kSessionGuidSize{16};
+inline constexpr std::size_t kSessionHeaderSize{kSessionGuidSize + 8};
 
 [[nodiscard]] constexpr std::size_t encodedSizeTWidth(std::uint64_t value) noexcept {
-    return static_cast<std::size_t>((63 - std::countl_zero(value | std::uint64_t{1})) / 7 + 1);
+    return (static_cast<std::size_t>(63 - std::countl_zero(value | std::uint64_t{1})) / 7U) + 1U;
 }
 
 [[nodiscard]] constexpr std::size_t decodedSizeTWidth(std::uint8_t firstByte) noexcept {
-    return static_cast<std::size_t>(std::countr_zero(static_cast<unsigned>(firstByte) | 0x100u) + 1);
+    return static_cast<std::size_t>(std::countr_zero(static_cast<unsigned>(firstByte) | 0x100U)) + 1U;
 }
 
 class WireWriter {
@@ -44,20 +44,20 @@ public:
     void byte(std::uint8_t value) { _buffer.push_back(static_cast<char>(value)); }
 
     void be16(std::uint16_t value) {
-        byte(static_cast<std::uint8_t>((value >> 8) & 0xffu));
-        byte(static_cast<std::uint8_t>(value & 0xffu));
+        byte(static_cast<std::uint8_t>((value >> 8) & 0xffU));
+        byte(static_cast<std::uint8_t>(value & 0xffU));
     }
 
     void be32(std::uint32_t value) {
-        byte(static_cast<std::uint8_t>((value >> 24) & 0xffu));
-        byte(static_cast<std::uint8_t>((value >> 16) & 0xffu));
-        byte(static_cast<std::uint8_t>((value >> 8) & 0xffu));
-        byte(static_cast<std::uint8_t>(value & 0xffu));
+        byte(static_cast<std::uint8_t>((value >> 24) & 0xffU));
+        byte(static_cast<std::uint8_t>((value >> 16) & 0xffU));
+        byte(static_cast<std::uint8_t>((value >> 8) & 0xffU));
+        byte(static_cast<std::uint8_t>(value & 0xffU));
     }
 
     void be64(std::uint64_t value) {
         for (int shift = 56; shift >= 0; shift -= 8)
-            byte(static_cast<std::uint8_t>((value >> shift) & 0xffu));
+            byte(static_cast<std::uint8_t>((value >> shift) & 0xffU));
     }
 
     void raw(std::string_view bytes) {
@@ -80,7 +80,7 @@ public:
         if (width < 9) {
             std::uint64_t encoded = ((value << 1) | std::uint64_t{1}) << (width - 1);
             for (std::size_t i = 0; i < width; ++i) {
-                byte(static_cast<std::uint8_t>(encoded & 0xffu));
+                byte(static_cast<std::uint8_t>(encoded & 0xffU));
                 encoded >>= 8;
             }
         } else {
@@ -185,7 +185,7 @@ public:
     bool requireEnd(std::string_view message = "trailing payload bytes") { return check(remaining() == 0, message); }
 
     template <typename T>
-    [[nodiscard]] core::Result<T> finish(T&& value) const {
+    [[nodiscard]] core::Result<std::remove_cvref_t<T>> finish(T&& value) const {
         if (_error)
             return *_error;
         return std::forward<T>(value);
@@ -193,7 +193,7 @@ public:
 
 private:
     std::span<const std::byte> _bytes;
-    std::size_t _pos = 0;
+    std::size_t _pos{0};
     std::optional<core::Error> _error;
 };
 

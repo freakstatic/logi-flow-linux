@@ -18,8 +18,8 @@ void DaemonControlClient::send(const QString& command, quint16 port, int timeout
         QString command;
         QByteArray response;
         Completion completion;
-        bool completed = false;
-        bool overflow = false;
+        bool completed{false};
+        bool overflow{false};
     };
     auto request = std::make_shared<Request>(Request{command, {}, std::move(completion), false, false});
     auto* socket = new QTcpSocket(this);

@@ -23,11 +23,11 @@ struct ScanRunner {
     AdvertisingState& adState;
     const logi::flow::cli::Clock::time_point& daemonStart;
 
-    const int& localChannel;
+    const std::uint32_t& localChannel;
 
     const std::string& broadcastAddress;
     const std::string& peerAddress;
-    lib::ProtocolIdentity protocolIdentity = {lib::defaultDeviceIdentity(), {}};
+    lib::ProtocolIdentity protocolIdentity{lib::defaultDeviceIdentity(), {}};
 
     PendingControlReply begin(int scanMs, bool active, bool debug, Clock::time_point now = Clock::now());
     void observe(const UdpDatagram& datagram, std::uint16_t port, const lib::DiscoveryObservation& observation,
@@ -39,7 +39,7 @@ struct ScanRunner {
         std::vector<Peer> peers;
     };
 
-    std::vector<std::weak_ptr<Scan>> scans{};
+    std::vector<std::weak_ptr<Scan>> scans;
 };
 
 }

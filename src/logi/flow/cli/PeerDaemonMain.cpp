@@ -27,8 +27,8 @@ void handleStopSignal(int) noexcept {
 struct ScopedSignalHandlers {
     struct sigaction prevInt{};
     struct sigaction prevTerm{};
-    bool hasInt = false;
-    bool hasTerm = false;
+    bool hasInt{false};
+    bool hasTerm{false};
 
     ScopedSignalHandlers() {
         gStopRequested = 0;
@@ -84,7 +84,7 @@ void drainDiscoverySockets(int discoveryFd, int directedFd, const std::set<std::
                            UdpSender& udp, std::map<std::string, Clock::time_point>& answeredBeacons,
                            session::SessionTime now) {
     constexpr auto kBeaconReplyTtl = std::chrono::seconds(30);
-    constexpr std::size_t kMaxTrackedBeacons = 256;
+    constexpr std::size_t kMaxTrackedBeacons{256};
     std::erase_if(answeredBeacons, [&](const auto& item) { return now.monotonic - item.second >= kBeaconReplyTtl; });
     for (const auto [fd, port] :
          {std::pair{discoveryFd, kFlowDiscoveryPort}, std::pair{directedFd, kFlowPeerDiscoveryPort}}) {
@@ -150,8 +150,9 @@ int runPeerDaemon(ServeConfig cfg, std::ostream& out, std::ostream& err) {
                   cfg.localHostName, cfg.broadcastAddress, protocolIdentity};
     const auto started = Clock::now();
     AdvertisingState scanAdvertising;
-    ScanRunner scans{bootstrapId,      bootstrapKey,         udpError,        localIps,        scanAdvertising, started,
-                     cfg.localChannel, cfg.broadcastAddress, cfg.peerAddress, protocolIdentity};
+    ScanRunner scans{
+        bootstrapId,          bootstrapKey,    udpError,         localIps, scanAdvertising, started, cfg.localChannel,
+        cfg.broadcastAddress, cfg.peerAddress, protocolIdentity, {}};
 
     DeviceSettingsState settings(cfg.stateFile, selectSettingsDevice(cfg), protocolIdentity, err);
     settings.load();
@@ -160,7 +161,7 @@ int runPeerDaemon(ServeConfig cfg, std::ostream& out, std::ostream& err) {
         {
             .load = [] { return loadDaemonSettings(defaultDaemonSettingsFilePath()); },
             .save = [](const auto& value) { return saveDaemonSettings(defaultDaemonSettingsFilePath(), value); },
-            .probeKeyboardChannel = [](const auto& value) -> std::optional<int> {
+            .probeKeyboardChannel = [](const auto& value) -> std::optional<std::uint32_t> {
                 const auto keyboard = resolveConfiguredKeyboardDevice(value);
                 return keyboard ? inferFlowChannelFromHidDevice(keyboard->path, 250, nullptr) : std::nullopt;
             },
@@ -168,7 +169,7 @@ int runPeerDaemon(ServeConfig cfg, std::ostream& out, std::ostream& err) {
         out, err);
     devices.initialize();
     PersistedPeerState physicalPeer;
-    physicalPeer.localChannel = static_cast<std::uint32_t>(cfg.localChannel);
+    physicalPeer.localChannel = cfg.localChannel;
     physicalPeer.localHostName = cfg.localHostName;
     HIDHostSwitcher hid(physicalPeer, devices.settings(), out, 150, 10000);
     session::FlowOwnership physicalOwnership;
@@ -188,7 +189,7 @@ int runPeerDaemon(ServeConfig cfg, std::ostream& out, std::ostream& err) {
             completed.result.reply = Bytes("error device operation failed\n");
             completed.errors = "device operation failed\n";
         }
-        deviceWork->reset();
+        (*deviceWork).reset();
         return completed;
     };
     PeerDaemon::Services services{
@@ -239,8 +240,9 @@ int runPeerDaemon(ServeConfig cfg, std::ostream& out, std::ostream& err) {
             }
 
             deviceWork->emplace(std::async(std::launch::async, [tokens, hidIoMutex] {
-                std::lock_guard<std::mutex> ioLock(*hidIoMutex);
-                std::ostringstream output, errors;
+                std::scoped_lock ioLock(*hidIoMutex);
+                std::ostringstream output;
+                std::ostringstream errors;
                 auto result =
                     handleDeviceSettingsCommand(tokens, [] { return Bytes("ok device saved\n"); }, output, errors);
                 return DeviceResult{std::move(result), output.str(), errors.str()};
@@ -293,7 +295,7 @@ int runPeerDaemon(ServeConfig cfg, std::ostream& out, std::ostream& err) {
         }
         drainDiscoverySockets(discovery.get(), directed.get(), localIps, bootstrapId, bootstrapKey, scans, *daemon, udp,
                               answeredBeacons, now);
-        hid.pollOwnership(physicalOwnership, static_cast<std::uint32_t>(cfg.localChannel), err);
+        hid.pollOwnership(physicalOwnership, cfg.localChannel, err);
         daemon->observeMouse(physicalOwnership.localMouse());
         daemon->updateKeyboard(devices.keyboardChannel(), devices.keyboardIdentity(), devices.keyboardSerialIdentity(),
                                devices.keyboardLinkTail());
@@ -317,8 +319,9 @@ int runPeerDaemon(ServeConfig cfg, std::ostream& out, std::ostream& err) {
         try {
             static_cast<void>((*deviceWork)->get());
         } catch (...) {
+            err << "device operation failed during shutdown\n";
         }
-        deviceWork->reset();
+        (*deviceWork).reset();
     }
     return gStopRequested ? 0 : (daemon->totalFrames() > 0 ? 0 : 1);
 }

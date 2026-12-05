@@ -8,6 +8,7 @@
 #include <QPushButton>
 #include <QString>
 
+#include <array>
 #include <optional>
 
 namespace logi::flow::ui {
@@ -19,10 +20,13 @@ class TopologyCanvas final : public QFrame {
 
 public:
     struct HostCardWidgets {
-        QFrame* frame = nullptr;
-        QLabel* title = nullptr;
-        QLabel* detail = nullptr;
-        QLabel* state = nullptr;
+        QFrame* frame{nullptr};
+        QLabel* role{nullptr};
+        QLabel* icon{nullptr};
+        QLabel* title{nullptr};
+        QLabel* detail{nullptr};
+        QLabel* state{nullptr};
+        QPushButton* menuButton{nullptr};
     };
 
     explicit TopologyCanvas(QWidget* parent = nullptr);
@@ -41,43 +45,60 @@ public:
     QFrame* connectionLineRight() const noexcept { return _connection_line_right; }
     QPushButton* advertiseButton() const noexcept { return _advertise_btn; }
     QPushButton* unpairButton() const noexcept { return _unpair_btn; }
-    QLabel* dragGhostLabel() const noexcept { return _drag_ghost_label; }
 
-    [[nodiscard]] bool isMultiPeerLayoutActive() const noexcept { return _multi_peer_layout_active; }
+    void setHeaderActionsLayout(QBoxLayout* layout) noexcept { _header_actions_layout = layout; }
     void activateMultiPeerLayout();
     void restoreLegacyLayout();
     void setLegacyDirection(int resolvedSide);
+    void setLocalCardVisualState(bool cursorHere) const;
+    void setPeerCardVisualState(int slot, std::optional<int> side, bool online, bool cursorHere);
+    void clearPeerCardVisualState(int slot);
 
-    QLabel* showMultiPeerDragGhost(QWidget* overlayParent, DraggableHostCard* card, const QString& hostName,
-                                   const QPoint& dropPos, const QPoint& grabOffset, std::optional<int> dropSide);
+    QLabel* showMultiPeerDragGhost(QWidget* overlayParent, DraggableHostCard* card, const QPoint& dropPos,
+                                   const QPoint& grabOffset, std::optional<int> dropSide, bool horizontalOnly = false);
     void hideMultiPeerDragGhost();
 
     void updateSinglePeerDragPreview(QWidget* overlayParent, const QPoint& globalPos);
     bool endSinglePeerDragPreview();
     void clearDragCallbacks();
 
-private:
-    static HostCardWidgets makeHostCard(const QString& accentObjectName, bool draggable);
+protected:
+    void paintEvent(QPaintEvent* event) override;
 
-    QLabel* _placement_label = nullptr;
+private:
+    struct PeerConnectorState {
+        std::optional<int> side;
+        bool online{false};
+        bool visible{false};
+    };
+
+    static HostCardWidgets makeHostCard(const QString& accentObjectName, bool draggable);
+    void refreshConnectorSpacing();
+
+    QLabel* _placement_label{nullptr};
+    QBoxLayout* _header_actions_layout{nullptr};
     HostCardWidgets _primary_peer_card;
     HostCardWidgets _secondary_peer_card;
     HostCardWidgets _local_card;
-    QFrame* _peer_cards_container = nullptr;
-    QBoxLayout* _peer_cards_layout = nullptr;
-    QFrame* _peer_card_placeholder = nullptr;
-    QFrame* _connection_widget = nullptr;
-    QBoxLayout* _topology_cluster_layout = nullptr;
-    QGridLayout* _multi_peer_layout = nullptr;
-    QBoxLayout* _connection_bridge_layout = nullptr;
-    QFrame* _connection_line_left = nullptr;
-    QFrame* _connection_line_right = nullptr;
-    QPushButton* _advertise_btn = nullptr;
-    QPushButton* _unpair_btn = nullptr;
-    QLabel* _drag_ghost_label = nullptr;
+    QFrame* _peer_cards_container{nullptr};
+    QBoxLayout* _peer_cards_layout{nullptr};
+    QFrame* _peer_card_placeholder{nullptr};
+    QFrame* _connection_widget{nullptr};
+    QBoxLayout* _host_row_layout{nullptr};
+    QBoxLayout* _topology_cluster_layout{nullptr};
+    QGridLayout* _multi_peer_layout{nullptr};
+    QBoxLayout* _connection_bridge_layout{nullptr};
+    QFrame* _connection_line_left{nullptr};
+    QFrame* _connection_line_right{nullptr};
+    QPushButton* _advertise_btn{nullptr};
+    QPushButton* _unpair_btn{nullptr};
+    QLabel* _drag_ghost_label{nullptr};
+    DraggableHostCard* _drag_ghost_card{nullptr};
+    std::array<QLabel*, 4> _drop_zones{nullptr, nullptr, nullptr, nullptr};
+    std::array<PeerConnectorState, 2> _peer_connectors{};
 
-    bool _multi_peer_layout_active = false;
-    bool _drag_preview_active = false;
+    bool _multi_peer_layout_active{false};
+    bool _drag_preview_active{false};
     QPoint _drag_grab_offset;
 };
 

@@ -10,8 +10,8 @@ namespace {
 
 struct Fragment {
     std::string_view owner;
-    std::uint64_t number = 0;
-    std::uint64_t count = 0;
+    std::uint64_t number{0};
+    std::uint64_t count{0};
     std::string_view used;
 };
 
@@ -42,7 +42,7 @@ core::Result<Fragment> parseFragment(const Bytes& payload) {
     if (reader.ok())
         fragment.used =
             allocation.substr(static_cast<std::size_t>(readOffset), static_cast<std::size_t>(writeOffset - readOffset));
-    return reader.finish(std::move(fragment));
+    return reader.finish(fragment);
 }
 
 core::Result<FarsPacket> parseCompletePacket(const Bytes& body) {

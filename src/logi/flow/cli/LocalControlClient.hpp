@@ -4,12 +4,12 @@
 
 namespace logi::flow::cli {
 
-inline constexpr std::size_t kMaxControlLineBytes = std::size_t{2} * 1024 * 1024;
+inline constexpr std::size_t kMaxControlLineBytes{std::size_t{2} * 1024 * 1024};
 
 struct ControlTimeouts {
-    int connectMs = 2000;
-    int writeMs = 1000;
-    int readMs = 3000;
+    int connectMs{2000};
+    int writeMs{1000};
+    int readMs{3000};
 };
 
 enum class ControlExchangeStatus {
@@ -20,7 +20,7 @@ enum class ControlExchangeStatus {
 };
 
 struct ControlExchangeResult {
-    ControlExchangeStatus status = ControlExchangeStatus::ReadFailed;
+    ControlExchangeStatus status{ControlExchangeStatus::ReadFailed};
     Bytes response;
     [[nodiscard]] bool complete() const { return status == ControlExchangeStatus::Complete; }
 };

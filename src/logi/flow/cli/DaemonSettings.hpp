@@ -12,11 +12,11 @@ struct ConfiguredFlowDevice {
     std::string path;
     std::string hidName;
     std::string uniq;
-    std::uint16_t vendorId = 0;
-    std::uint16_t productId = 0;
-    std::optional<int> lastKnownFlowChannel;
+    std::uint16_t vendorId{0};
+    std::uint16_t productId{0};
+    std::optional<std::uint32_t> lastKnownFlowChannel;
 
-    std::optional<std::uint32_t> protocolDeviceId{};
+    std::optional<std::uint32_t> protocolDeviceId{std::nullopt};
 };
 
 struct DaemonSettings {

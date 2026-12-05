@@ -15,6 +15,7 @@
 #include <limits>
 #include <memory>
 #include <string_view>
+#include <utility>
 
 namespace logi::flow::lib {
 namespace {
@@ -205,7 +206,7 @@ bool decryptAesGcm(const Frame& frame, const Bytes& key, Bytes* plaintext, std::
     if (frame.ivLength != kAesGcmNonceBytes || frame.macLength != kAesGcmTagBytes ||
         frame.nonce.size() != frame.ivLength || frame.ciphertext.empty() ||
         frame.ciphertext.size() != frame.ciphertextLength || frame.tag.size() != frame.macLength ||
-        frame.ciphertext.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        !std::in_range<int>(frame.ciphertext.size())) {
         setFlowProtocolError(error, "invalid frame lengths or AES-GCM parameters");
         return false;
     }
@@ -236,7 +237,7 @@ bool decryptAesGcm(const Frame& frame, const Bytes& key, Bytes* plaintext, std::
         return false;
     }
 
-    out.resize(static_cast<std::size_t>(outLen + finalLen));
+    out.resize(static_cast<std::size_t>(outLen) + static_cast<std::size_t>(finalLen));
     *plaintext = std::move(out);
     return true;
 }
@@ -249,37 +250,9 @@ std::optional<int> plaintextPacketOffset(const Bytes& plaintext) noexcept {
     std::size_t offset = kPlaintextHeaderSize + static_cast<std::size_t>(randomLength);
     if ((flags & kPlaintextFlagSessionHeader) != 0)
         offset += kSessionHeaderSize;
-    if (offset > plaintext.size() || offset > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+    if (offset > plaintext.size() || !std::in_range<int>(offset))
         return std::nullopt;
     return static_cast<int>(offset);
-}
-
-std::string packetClassName(const Bytes& plaintext) {
-    const auto offset = plaintextPacketOffset(plaintext);
-    if (!offset.has_value())
-        return {};
-
-    const auto packet = std::string_view(plaintext).substr(static_cast<std::size_t>(offset.value()));
-    const auto fars = packet.find("FARS");
-    if (fars == std::string_view::npos)
-        return {};
-
-    const auto window = packet.substr(fars, std::min<std::size_t>(180, packet.size() - fars));
-    const auto packetSuffix = window.find("Packet");
-    if (packetSuffix == std::string_view::npos)
-        return {};
-
-    std::size_t begin = packetSuffix;
-    while (begin > 0) {
-        const unsigned char ch = static_cast<unsigned char>(window[begin - 1]);
-        if (!std::isalnum(ch) && ch != '_' && ch != ':')
-            break;
-        --begin;
-    }
-    const std::size_t end = packetSuffix + std::string_view("Packet").size();
-    if (begin == packetSuffix)
-        return {};
-    return std::string(window.substr(begin, end - begin));
 }
 
 Bytes buildMarconiFrame(const Bytes& keyId, const Bytes& key, const Bytes& plaintext, std::string* error) {
@@ -288,7 +261,7 @@ Bytes buildMarconiFrame(const Bytes& keyId, const Bytes& key, const Bytes& plain
         return {};
     }
     if (plaintext.empty() ||
-        plaintext.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) - kAesGcmTagBytes) {
+        std::cmp_greater(plaintext.size(), std::numeric_limits<int>::max() - static_cast<int>(kAesGcmTagBytes))) {
         setFlowProtocolError(error, "plaintext must be non-empty");
         return {};
     }
@@ -323,7 +296,7 @@ Bytes buildMarconiFrame(const Bytes& keyId, const Bytes& key, const Bytes& plain
         return {};
     }
 
-    ciphertext.resize(static_cast<std::size_t>(outLen + finalLen));
+    ciphertext.resize(static_cast<std::size_t>(outLen) + static_cast<std::size_t>(finalLen));
     const auto framePayloadLength =
         static_cast<std::uint32_t>(kCiphertextHeaderSize + nonce.size() + ciphertext.size() + tag.size());
 

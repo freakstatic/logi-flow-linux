@@ -22,21 +22,18 @@ public:
         QString uniq;
         QString vendorId;
         QString productId;
-        bool isLogitech = false;
-        bool isMouse = false;
-        bool isKeyboard = false;
+        bool isLogitech{false};
+        bool isMouse{false};
+        bool isKeyboard{false};
     };
 
     explicit DaemonManager(QObject* parent = nullptr);
     ~DaemonManager() override;
 
     void setCliBinaryPath(const QString& path);
-    QString cliBinaryPath() const;
 
     void setControlPort(int port);
     int controlPort() const;
-
-    void probeDaemon();
 
     void ensureDaemonRunning();
 
@@ -72,14 +69,14 @@ private slots:
 
 private:
     QString _cli_binary_path;
-    int _control_port = 59900;
-    QProcess* _daemon_process = nullptr;
-    QProcess* _hid_process = nullptr;
-    QProcess* _settings_process = nullptr;
-    QProcess* _device_command_process = nullptr;
+    int _control_port{59900};
+    QProcess* _daemon_process{nullptr};
+    QProcess* _hid_process{nullptr};
+    QProcess* _settings_process{nullptr};
+    QProcess* _device_command_process{nullptr};
     QPointer<QTcpSocket> _probe_socket;
-    bool _start_after_probe = false;
-    bool _last_probe_reachable = false;
+    bool _start_after_probe{false};
+    bool _last_probe_reachable{false};
 
     void startProbe(bool startIfUnreachable);
     void launchDaemonProcess();

@@ -65,7 +65,7 @@ struct Remote {
         config.peer.valid = config.peer.confirmed = true;
         config.peer.peerHostName = local.localHostName;
         config.peer.peerAddress = config.remoteAddress;
-        config.peer.peerChannel = static_cast<std::uint32_t>(local.localChannel);
+        config.peer.peerChannel = local.localChannel;
         config.peer.localHostName = peer.peerHostName;
         config.peer.localChannel = peer.peerChannel;
         const auto codec = w::ProtocolContext::create(config.identity).value();

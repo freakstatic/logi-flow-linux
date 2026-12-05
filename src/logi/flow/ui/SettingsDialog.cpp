@@ -7,6 +7,7 @@
 #include <QScrollArea>
 #include <QSettings>
 #include <QSignalBlocker>
+#include <QStyle>
 #include <QVBoxLayout>
 
 namespace logi::flow::ui {
@@ -113,6 +114,30 @@ SettingsDialog::SettingsDialog(QWidget* parent, bool edgeTestOnly, bool useClipb
     clipboardBand->setVisible(useClipboardPortal);
     auto* clipboardLayout = new QVBoxLayout(clipboardBand);
     clipboardLayout->setContentsMargins(0, 8, 0, 0);
+    clipboardLayout->setSpacing(10);
+    auto* permDivider = new QFrame;
+    permDivider->setObjectName("settingsDivider");
+    clipboardLayout->addWidget(permDivider);
+    auto* permTitle = new QLabel(tr("Desktop permissions"));
+    permTitle->setObjectName("sectionTitle");
+    clipboardLayout->addWidget(permTitle);
+    auto* permRow = new QHBoxLayout;
+    permRow->setSpacing(12);
+    auto* pointerPermLabel = new QLabel(tr("Pointer"));
+    pointerPermLabel->setObjectName("metricMeta");
+    _pointer_permission_badge = new QLabel(tr("Waiting"));
+    _pointer_permission_badge->setObjectName("permissionBadgeMuted");
+    auto* clipboardPermLabel = new QLabel(tr("Clipboard"));
+    clipboardPermLabel->setObjectName("metricMeta");
+    _clipboard_permission_badge = new QLabel(tr("Inactive"));
+    _clipboard_permission_badge->setObjectName("permissionBadgeMuted");
+    permRow->addWidget(pointerPermLabel);
+    permRow->addWidget(_pointer_permission_badge);
+    permRow->addSpacing(12);
+    permRow->addWidget(clipboardPermLabel);
+    permRow->addWidget(_clipboard_permission_badge);
+    permRow->addStretch();
+    clipboardLayout->addLayout(permRow);
     _clipboard_startup_check = new QCheckBox(tr("Set up clipboard sharing at startup"));
     _clipboard_startup_check->setObjectName("clipboardStartup");
     _clipboard_startup_check->setChecked(QSettings().value("clipboard/setupAtStartup", true).toBool());
@@ -135,6 +160,9 @@ SettingsDialog::SettingsDialog(QWidget* parent, bool edgeTestOnly, bool useClipb
     clipboardLayout->addWidget(_clipboard_portal_button);
     edgeLayout->addWidget(clipboardBand);
 
+    auto* daemonDivider = new QFrame;
+    daemonDivider->setObjectName("settingsDivider");
+    edgeLayout->addWidget(daemonDivider);
     auto* daemonBand = new QFrame;
     daemonBand->setObjectName("serviceRow");
     auto* daemonLayout = new QHBoxLayout(daemonBand);
@@ -237,13 +265,13 @@ void SettingsDialog::updateDaemonStatus(bool ownsDaemon, bool daemonConnected) {
         return;
     if (ownsDaemon) {
         _daemon_status_label->setText(tr("Running (managed)"));
-        applyStyleSheetIfChanged(_daemon_status_label, QStringLiteral("color: #9ff4ed; font-weight: 700;"));
+        applyStyleSheetIfChanged(_daemon_status_label, QStringLiteral("color: #78dcff; font-weight: 700;"));
         _daemon_toggle_btn->setText(tr("Stop"));
         _daemon_toggle_btn->setToolTip(tr("Stop the local service started by this UI"));
         _daemon_toggle_btn->setEnabled(true);
     } else if (daemonConnected) {
         _daemon_status_label->setText(tr("Running · managed externally"));
-        applyStyleSheetIfChanged(_daemon_status_label, QStringLiteral("color: #9ff4ed; font-weight: 700;"));
+        applyStyleSheetIfChanged(_daemon_status_label, QStringLiteral("color: #78dcff; font-weight: 700;"));
         _daemon_toggle_btn->setText(tr("External"));
         _daemon_toggle_btn->setToolTip(
             tr("This service was started outside the UI; its lifecycle is controlled externally"));
@@ -255,6 +283,23 @@ void SettingsDialog::updateDaemonStatus(bool ownsDaemon, bool daemonConnected) {
         _daemon_toggle_btn->setToolTip(tr("Start the local Flow service"));
         _daemon_toggle_btn->setEnabled(true);
     }
+}
+
+void SettingsDialog::updatePermissionStatus(const QString& pointerText, bool pointerActive,
+                                            const QString& clipboardText, bool clipboardActive) {
+    auto applyBadge = [](QLabel* badge, const QString& text, bool active) {
+        if (!badge)
+            return;
+        badge->setText(text);
+        const QString name = active ? QStringLiteral("permissionBadgeOk") : QStringLiteral("permissionBadgeMuted");
+        if (badge->objectName() != name) {
+            badge->setObjectName(name);
+            badge->style()->unpolish(badge);
+            badge->style()->polish(badge);
+        }
+    };
+    applyBadge(_pointer_permission_badge, pointerText, pointerActive);
+    applyBadge(_clipboard_permission_badge, clipboardText, clipboardActive);
 }
 
 }

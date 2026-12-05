@@ -14,7 +14,7 @@ void require(bool condition, const char* message) {
         throw std::runtime_error(message);
 }
 
-cli::DaemonSettings keyboard(std::optional<int> channel = 0) {
+cli::DaemonSettings keyboard(std::optional<std::uint32_t> channel = 0) {
     cli::DaemonSettings settings;
     settings.keyboardDevice = cli::ConfiguredFlowDevice{
         .path = "/synthetic/keyboard", .hidName = "fixture", .uniq = "01-02-03-04", .lastKnownFlowChannel = channel};
@@ -23,7 +23,7 @@ cli::DaemonSettings keyboard(std::optional<int> channel = 0) {
 
 struct Fixture {
     cli::DaemonSettings loaded;
-    std::optional<int> probe;
+    std::optional<std::uint32_t> probe;
     std::vector<cli::DaemonSettings> saved;
     int probes = 0;
     int loads = 0;
@@ -31,7 +31,7 @@ struct Fixture {
     std::ostringstream out, err;
     cli::RuntimeDeviceSettings runtime;
 
-    explicit Fixture(cli::DaemonSettings initial = {}, std::optional<int> observed = std::nullopt)
+    explicit Fixture(cli::DaemonSettings initial = {}, std::optional<std::uint32_t> observed = std::nullopt)
         : loaded(initial),
           probe(observed),
           runtime(std::move(initial),

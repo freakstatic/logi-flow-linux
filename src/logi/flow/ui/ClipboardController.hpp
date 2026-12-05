@@ -21,11 +21,11 @@ struct ClipboardAccess {
     std::function<bool(const QString&)> applyText;
     std::function<bool(const QList<QUrl>&)> applyFiles;
 
-    std::function<bool()> canApplyRemote = {};
+    std::function<bool()> canApplyRemote{nullptr};
 
-    std::function<void(std::function<void(bool)>)> confirmApplication = {};
+    std::function<void(std::function<void(bool)>)> confirmApplication{nullptr};
 
-    bool authoritativeLocalChanges = false;
+    bool authoritativeLocalChanges{false};
 };
 
 struct ClipboardStorage {
@@ -36,12 +36,12 @@ struct ClipboardStorage {
 [[nodiscard]] ClipboardStorage defaultClipboardStorage();
 
 struct ClipboardPeerStatus {
-    bool flowConnected = false;
+    bool flowConnected{false};
 
-    QString peerIdentity{};
-    QString pendingId{};
-    QString peerId{};
-    QString connection{};
+    QString peerIdentity;
+    QString pendingId;
+    QString peerId;
+    QString connection;
 };
 
 class ClipboardController : public QObject {
@@ -80,10 +80,10 @@ private:
         QString id;
         QString format;
         QByteArray data;
-        int textOffset = 0;
+        int textOffset{0};
         QVector<ReceivedClipboardFile> files;
-        int fileIndex = 0;
-        int fileOffset = 0;
+        int fileIndex{0};
+        int fileOffset{0};
     };
 
     void send(const QString& command, quint64 uploadToken = 0, const QList<QUrl>& uploadUrls = {});
@@ -101,22 +101,22 @@ private:
     Dependencies _dependencies;
     ClipboardTransferState _state;
     RemoteTransfer _remote;
-    bool _daemon_connected = false;
-    bool _flow_connected = false;
+    bool _daemon_connected{false};
+    bool _flow_connected{false};
     QString _peer_identity;
-    bool _multi_peer = false;
+    bool _multi_peer{false};
     QString _target_peer_id, _target_connection;
-    quint64 _target_generation = 0;
+    quint64 _target_generation{0};
     QString _remote_selection_signature;
-    bool _publishing_handoff = false;
+    bool _publishing_handoff{false};
     std::function<void()> _handoff_complete;
     QString _pending_id;
-    bool _applying_remote = false;
-    bool _upload_in_flight = false;
-    bool _upload_queued = false;
-    bool _confirming_remote = false;
-    bool _changed_during_confirmation = false;
-    bool _waiting_for_desktop = false;
+    bool _applying_remote{false};
+    bool _upload_in_flight{false};
+    bool _upload_queued{false};
+    bool _confirming_remote{false};
+    bool _changed_during_confirmation{false};
+    bool _waiting_for_desktop{false};
     std::optional<ClipboardSnapshot> _waiting_baseline;
     std::optional<ClipboardSnapshot> _waiting_prepared;
     QString _ignored_file_selection;

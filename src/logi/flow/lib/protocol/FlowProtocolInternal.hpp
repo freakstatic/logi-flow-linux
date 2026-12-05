@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 namespace logi::flow::lib {
 
@@ -20,14 +21,14 @@ namespace logi::flow::lib {
     const ProtocolIdentity& identity, const DecodedSettings& current, const std::string& localHost,
     std::uint32_t localChannel, const std::string& targetHost, std::uint32_t targetChannel);
 
-inline constexpr std::string_view kFallbackIdentityHex = "0006b0234c477493";
-inline constexpr std::string_view kDefaultAllocator = "DefaultAllocator";
-inline constexpr std::size_t kX25519KeySize = 32;
-inline constexpr int kDeviceDataTailLength = 84;
-inline constexpr std::uint32_t kUnsetChannel = 0xffffffffu;
+inline constexpr std::string_view kFallbackIdentityHex{"0006b0234c477493"};
+inline constexpr std::string_view kDefaultAllocator{"DefaultAllocator"};
+inline constexpr std::size_t kX25519KeySize{32};
+inline constexpr int kDeviceDataTailLength{84};
+inline constexpr std::uint32_t kUnsetChannel{0xffffffffU};
 
 inline bool readBoundedString(const Bytes& data, std::size_t* cursor, std::size_t limit, std::string* value) {
-    if (!cursor || !value || *cursor >= data.size() || *cursor > static_cast<std::size_t>(INT32_MAX))
+    if (!cursor || !value || *cursor >= data.size() || !std::in_range<std::int32_t>(*cursor))
         return false;
     int width = 0;
     const auto length = readEncodedSizeT(data, static_cast<int>(*cursor), &width);
@@ -95,10 +96,6 @@ inline bool endsWithAscii(std::string_view s, std::string_view p) {
 }
 
 void setFlowProtocolError(std::string* error, std::string message);
-
-[[nodiscard]] std::string currentExceptionMessage();
-
-bool captureCurrentException(std::string* error, std::string_view fallback);
 
 [[nodiscard]] Bytes deviceConnectBodyWithIdentity(const ProtocolIdentity&, const char*, const std::string&,
                                                   std::uint32_t);

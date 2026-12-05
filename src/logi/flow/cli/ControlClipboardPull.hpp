@@ -9,7 +9,7 @@ namespace logi::flow::cli {
 
 using ClipboardControlRequest = std::function<bool(const Bytes& request, Bytes* response)>;
 
-int commandClipboardPull(const Bytes& initialReply, const ClipboardControlRequest& request, std::ostream& out,
+int commandClipboardPull(const Bytes& initialReply, const ClipboardControlRequest& exchange, std::ostream& out,
                          std::ostream& err);
 
 }

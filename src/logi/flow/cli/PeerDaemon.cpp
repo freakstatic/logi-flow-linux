@@ -77,7 +77,7 @@ bool PeerDaemon::Impl::Connection::start(s::SessionTime now) {
     s::SessionConfig cfg{
         .mode = mode,
         .localHostName = owner.config.localHostName,
-        .localChannel = static_cast<std::uint32_t>(owner.config.localChannel),
+        .localChannel = owner.config.localChannel,
         .localKeyboardChannel = owner.keyboardChannel,
         .identity = owner.identity,
         .keyboardSerialIdentity = owner.keyboardSerial,
@@ -132,15 +132,15 @@ PeerDaemon::Impl::Impl(ServeConfig cfg, PersistedPeersState peers, Services effe
                 settingsBody = codec.value().settingsTableBody(*retained).valueOr(Bytes{});
         }
     }
-    std::set<std::string> addresses, hosts;
+    std::set<std::string> addresses;
+    std::set<std::string> hosts;
     std::set<std::uint32_t> channels;
     for (auto& peer : saved.peers) {
         if (peer.peerId.empty())
             peer.peerId = legacyPeerId(peer);
         if (!validPeerId(peer.peerId) || entries.contains(peer.peerId) || !addresses.insert(peer.peerAddress).second ||
             (!peer.peerHostName.empty() && !hosts.insert(peer.peerHostName).second) ||
-            !channels.insert(peer.peerChannel).second ||
-            peer.peerChannel == static_cast<std::uint32_t>(config.localChannel))
+            !channels.insert(peer.peerChannel).second || peer.peerChannel == config.localChannel)
             throw std::invalid_argument("ambiguous saved peers; refusing to replace records");
         auto entry = std::make_unique<Entry>();
         entry->peer = peer;
@@ -197,7 +197,7 @@ bool PeerDaemon::Impl::persist(Connection& connection, PersistedPeerState peer) 
     if (!peer.valid || peer.peerAddress != connection.entry.peer.peerAddress || peer.peerHostName.empty() ||
         peer.peerHostName == config.localHostName ||
         peer.peerHostName.find_first_of("\r\n\0", 0, 3) != std::string::npos ||
-        peer.peerChannel == static_cast<std::uint32_t>(config.localChannel) ||
+        peer.peerChannel == config.localChannel ||
         (connection.entry.peer.confirmed && connection.entry.peer.valid &&
          (peer.peerChannel != connection.entry.peer.peerChannel ||
           (!connection.entry.peer.peerHostName.empty() && peer.peerHostName != connection.entry.peer.peerHostName)))) {
@@ -321,7 +321,7 @@ void PeerDaemon::Impl::handleSwitchAcknowledged(Connection& connection, const s:
         handoffPending = false;
 }
 
-void PeerDaemon::Impl::handleSwitchDevice(Connection& connection, const s::SwitchDevice& value) {
+void PeerDaemon::Impl::handleSwitchDevice(Connection& connection, const s::SwitchDevice& value) const {
     auto& entry = connection.entry;
     if (handoffPending && handoffPeer != entry.peer.peerId)
         return;
@@ -419,7 +419,7 @@ PeerDaemon::Impl::Entry* PeerDaemon::Impl::candidate(const std::string& address)
         return nullptr;
     entry->peer.peerAddress = address;
     entry->peer.localHostName = config.localHostName;
-    entry->peer.localChannel = static_cast<std::uint32_t>(config.localChannel);
+    entry->peer.localChannel = config.localChannel;
     entry->peer.confirmed = false;
     entry->candidate = true;
     auto* result = entry.get();
@@ -590,9 +590,10 @@ void PeerDaemon::advance(s::SessionTime now) {
                 protocol.updateHostState(entry.peer, i.keyboardChannel, i.keyboardTail, i.identity.keyboard,
                                          i.keyboardSerial);
                 protocol.setEnabled(i.enabled && entry.peer.enabled);
-                protocol.observeMouse(i.mouseLocal == true ? std::optional<int>(i.config.localChannel) : std::nullopt);
+                protocol.observeMouse(i.mouseLocal == true ? std::optional<std::uint32_t>(i.config.localChannel)
+                                                           : std::nullopt);
                 bool busy = false;
-                std::array<char, 8192> bytes;
+                std::array<char, 8192> bytes{};
 
                 for (unsigned budget = 0; budget < 4; ++budget) {
                     const auto count = recv(c.socket.get(), bytes.data(), bytes.size(), MSG_DONTWAIT);
@@ -774,10 +775,6 @@ std::uint64_t PeerDaemon::totalFrames() const {
         if (entry->connection && entry->connection->protocol)
             count += entry->connection->protocol->snapshot().frames;
     return count;
-}
-
-const PersistedPeersState& PeerDaemon::peers() const {
-    return _impl->saved;
 }
 
 }

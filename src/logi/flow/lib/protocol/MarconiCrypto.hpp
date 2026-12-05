@@ -3,35 +3,23 @@
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <vector>
 
 namespace logi::flow::lib {
 
 using Bytes = std::string;
 
-inline constexpr std::uint16_t kAesGcmNonceBytes = 12;
-
-inline constexpr std::uint16_t kAesGcmTagBytes = 16;
+inline constexpr std::uint16_t kAesGcmNonceBytes{12};
+inline constexpr std::uint16_t kAesGcmTagBytes{16};
 
 struct Frame {
     Bytes keyId;
-    std::uint32_t frameLength = 0;
-    std::uint16_t ivLength = 0;
-    std::uint32_t ciphertextLength = 0;
-    std::uint16_t macLength = 0;
+    std::uint32_t frameLength{0};
+    std::uint16_t ivLength{0};
+    std::uint32_t ciphertextLength{0};
+    std::uint16_t macLength{0};
     Bytes nonce;
     Bytes ciphertext;
     Bytes tag;
-};
-
-struct PcapPacket {
-    int number = 0;
-    Bytes payload;
-    std::string protocol;
-    std::string sourceAddress;
-    std::string destinationAddress;
-    std::uint16_t sourcePort = 0;
-    std::uint16_t destinationPort = 0;
 };
 
 [[nodiscard]] Bytes hexToBytes(std::string hex, bool* ok = nullptr, std::string* error = nullptr);
@@ -44,7 +32,6 @@ struct PcapPacket {
 [[nodiscard]] bool decryptAesGcm(const Frame& frame, const Bytes& key, Bytes* plaintext, std::string* error = nullptr);
 
 [[nodiscard]] std::optional<int> plaintextPacketOffset(const Bytes& plaintext) noexcept;
-[[nodiscard]] std::string packetClassName(const Bytes& plaintext);
 
 [[nodiscard]] Bytes buildMarconiFrame(const Bytes& keyId, const Bytes& key, const Bytes& plaintext,
                                       std::string* error = nullptr);
@@ -59,8 +46,5 @@ struct X25519KeyPair {
                                              std::string* error = nullptr);
 
 [[nodiscard]] Bytes randomBytes(int length, std::string* error = nullptr);
-
-[[nodiscard]] bool readPcapPackets(const std::string& path, std::vector<PcapPacket>* packets,
-                                   std::string* error = nullptr);
 
 }

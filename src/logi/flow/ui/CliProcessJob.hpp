@@ -14,9 +14,9 @@ enum class CliProcessOutcome {
 };
 
 struct CliProcessResult {
-    CliProcessOutcome outcome = CliProcessOutcome::Exited;
-    int exitCode = 0;
-    QProcess::ExitStatus exitStatus = QProcess::NormalExit;
+    CliProcessOutcome outcome{CliProcessOutcome::Exited};
+    int exitCode{0};
+    QProcess::ExitStatus exitStatus{QProcess::NormalExit};
     QByteArray standardOutput;
     QByteArray standardError;
 
@@ -28,7 +28,7 @@ struct CliProcessResult {
 class CliProcessJob final : public QProcess {
 public:
     using Completion = std::function<void(CliProcessResult)>;
-    static constexpr int kMaxCaptureBytes = 8 * 1024 * 1024;
+    static constexpr int kMaxCaptureBytes{8 * 1024 * 1024};
 
     CliProcessJob(QObject* parent, Completion completion, int timeoutMs = 0);
     ~CliProcessJob() override;
@@ -40,7 +40,7 @@ private:
     Completion _completion;
     QByteArray _standard_output;
     QByteArray _standard_error;
-    bool _completed = false;
+    bool _completed{false};
 };
 
 }

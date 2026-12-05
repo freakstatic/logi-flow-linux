@@ -263,7 +263,7 @@ void managerSuccessAndArguments() {
             "HID arguments or decoding changed");
     manager.queryConfiguredDevices();
     require(await([&] { return seen.settings == 1; }) && seen.mouse == "/synthetic/mouse" && seen.keyboard.isEmpty() &&
-                readFile(marker) == "device\nshow",
+                readFile(marker) == "device\nshow\n--raw",
             "settings arguments or missing mapping changed");
     manager.addDevice("keyboard", "/synthetic/path with spaces");
     require(await([&] { return seen.devices == 1; }) && seen.success && seen.action == "add" &&

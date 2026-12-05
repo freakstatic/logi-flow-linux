@@ -39,7 +39,7 @@ bool hasScreenAtPoint(const QVector<QRect>& screens, const QPoint& point) {
 
 QRect locateScreenForCursor(const QVector<QRect>& screens, QPointF* cursor) {
     if (!cursor)
-        return QRect();
+        return {};
 
     const QPoint rounded(qRound(cursor->x()), qRound(cursor->y()));
     for (const QRect& screen : screens) {
@@ -123,10 +123,6 @@ void EdgeDetector::setEdgeThreshold(int pixels) {
 void EdgeDetector::setCooldownMs(int ms) {
     QMutexLocker lock(&_geometry_mutex);
     _cooldown_ms = std::max(0, ms);
-}
-
-bool EdgeDetector::isRunning() const {
-    return _running.load();
 }
 
 bool EdgeDetector::supportsSystemCursorPosition() {
@@ -216,7 +212,7 @@ std::string queryEventDeviceName(int fd) {
     std::array<char, 256> namebuf{};
     if (ioctl(fd, EVIOCGNAME(namebuf.size()), namebuf.data()) < 0)
         return {};
-    return std::string(namebuf.begin(), std::ranges::find(namebuf, '\0'));
+    return {namebuf.begin(), std::ranges::find(namebuf, '\0')};
 }
 
 int eventNumberFromPath(const QString& path) {
@@ -276,11 +272,11 @@ bool isMouseCandidateDevice(int fd, const QString& path, std::string& deviceName
     if (!((relbits & (1UL << REL_X)) && (relbits & (1UL << REL_Y))))
         return false;
 
-    constexpr size_t kKeyBitsetBytes = (KEY_CNT + 7) / 8;
-    constexpr size_t kKeyBitsetWords = (kKeyBitsetBytes + sizeof(unsigned long) - 1) / sizeof(unsigned long);
+    constexpr size_t kKeyBitsetBytes{(KEY_CNT + 7) / 8};
+    constexpr size_t kKeyBitsetWords{(kKeyBitsetBytes + sizeof(unsigned long) - 1) / sizeof(unsigned long)};
     std::array<unsigned long, kKeyBitsetWords> keybits{};
     if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybits)), keybits.data()) >= 0) {
-        constexpr size_t kBitsPerWord = sizeof(unsigned long) * 8;
+        constexpr size_t kBitsPerWord{sizeof(unsigned long) * 8};
         const size_t word = BTN_MOUSE / kBitsPerWord;
         const size_t bit = BTN_MOUSE % kBitsPerWord;
         if ((keybits[word] & (1UL << bit)) == 0) {
@@ -296,18 +292,16 @@ bool isMouseCandidateDevice(int fd, const QString& path, std::string& deviceName
         QStringLiteral("keyboard"),       QStringLiteral("keys"),     QStringLiteral("consumer control"),
         QStringLiteral("system control"), QStringLiteral("receiver"),
     };
-    for (const QString& needle : kSkipNameNeedles) {
-        if (devNameLower.contains(needle)) {
-            qDebug() << "EdgeDetector: skipping" << path << "(filtered name):" << deviceName.c_str();
-            return false;
-        }
+    if (std::ranges::any_of(kSkipNameNeedles, [&](const QString& needle) { return devNameLower.contains(needle); })) {
+        qDebug() << "EdgeDetector: skipping" << path << "(filtered name):" << deviceName.c_str();
+        return false;
     }
     return true;
 }
 
 std::vector<pollfd> buildDevicePollList(const std::vector<core::UniqueFd>& fds, const core::UniqueFd& wakeFd) {
     std::vector<pollfd> pending;
-    pending.reserve(fds.size() + (wakeFd ? 1u : 0u));
+    pending.reserve(fds.size() + (wakeFd ? 1U : 0U));
     for (const auto& fd : fds)
         pending.push_back({.fd = fd.get(), .events = POLLIN, .revents = 0});
     if (wakeFd)
@@ -377,7 +371,7 @@ int EdgeDetector::openDevices(const QStringList& devices) {
         preferredPath = _preferred_device_path;
     }
     if (!preferredPath.isEmpty()) {
-        const int idx = toOpen.indexOf(preferredPath);
+        const qsizetype idx = toOpen.indexOf(preferredPath);
         if (idx >= 0) {
             toOpen = QStringList{preferredPath};
         } else {

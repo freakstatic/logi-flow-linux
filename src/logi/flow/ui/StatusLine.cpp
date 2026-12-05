@@ -13,7 +13,7 @@ QMap<QString, QString> parseStatusLine(const QString& line) {
     const QString cleaned = line.startsWith("ok ") ? line.mid(3) : line;
     const QStringList parts = cleaned.split(kWhitespace);
     for (const QString& part : parts) {
-        const int eq = part.indexOf('=');
+        const qsizetype eq = part.indexOf('=');
         if (eq > 0) {
             map.insert(part.left(eq), part.mid(eq + 1));
         }

@@ -2,6 +2,7 @@
 
 #include "logi/flow/lib/protocol/FlowProtocol.hpp"
 
+#include <cstdint>
 #include <optional>
 
 namespace logi::flow::session {
@@ -20,9 +21,8 @@ public:
         _pending_local = false;
         ++_revision;
     }
-    void observeMouse(std::optional<int> currentHost, std::uint32_t localSlot) {
-        const std::optional<bool> local =
-            currentHost ? std::optional<bool>(*currentHost == static_cast<int>(localSlot)) : std::nullopt;
+    void observeMouse(std::optional<std::uint32_t> currentHost, std::uint32_t localSlot) {
+        const std::optional<bool> local = currentHost ? std::optional<bool>(*currentHost == localSlot) : std::nullopt;
         if (local == true && _local_mouse != true)
             _pending_local = true;
         if (local != true)
@@ -46,11 +46,11 @@ public:
 
 private:
     std::string _host;
-    std::uint8_t _os = 0;
-    bool _known = false;
-    bool _pending_local = false;
+    std::uint8_t _os{0};
+    bool _known{false};
+    bool _pending_local{false};
     std::optional<bool> _local_mouse;
-    std::uint64_t _revision = 0;
+    std::uint64_t _revision{0};
 };
 
 }

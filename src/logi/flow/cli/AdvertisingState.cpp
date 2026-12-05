@@ -67,22 +67,4 @@ bool AdvertisingState::startRemovePendingGuard(std::int64_t untilMs, const std::
     return true;
 }
 
-bool AdvertisingState::clearRemovePendingGuard(const char* reason, logi::flow::cli::Clock::time_point daemonStart,
-                                               const std::string& removeGuardFile, std::ostream& out) {
-    std::error_code ec;
-    const bool fileGuarded = !removeGuardFile.empty() && std::filesystem::exists(removeGuardFile, ec);
-    const bool wasGuarded =
-        logi::flow::cli::elapsedMs(daemonStart) < pairAfterRemoveDiscoveryOnlyUntilMs || fileGuarded;
-    pairAfterRemoveDiscoveryOnlyUntilMs = 0;
-    loggedPairAfterRemoveWait = false;
-    if (fileGuarded) {
-        std::filesystem::remove(removeGuardFile, ec);
-        if (ec)
-            out << "failed to remove remove-from-flow guard " << removeGuardFile << ": " << ec.message() << "\n";
-    }
-    if (wasGuarded)
-        out << "cleared remove-from-flow pending guard for " << reason << "\n";
-    return wasGuarded;
-}
-
 }

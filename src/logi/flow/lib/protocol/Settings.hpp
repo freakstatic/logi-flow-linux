@@ -10,11 +10,11 @@
 namespace logi::flow::lib {
 
 struct SettingsRow {
-    bool isCompact = false;
-    std::uint32_t channel = 0;
-    std::uint32_t keyboardChannel = 0;
+    bool isCompact{false};
+    std::uint32_t channel{0};
+    std::uint32_t keyboardChannel{0};
     std::string hostName;
-    std::uint8_t enabled = 0;
+    std::uint8_t enabled{0};
 };
 
 struct SettingsReplyPlan {
@@ -23,42 +23,42 @@ struct SettingsReplyPlan {
         Defer,
         RemoveFromFlow
     };
-    Action action = Action::Defer;
+    Action action{Action::Defer};
     FlowChannelId localChannel;
     KeyboardChannelId localKeyboardChannel;
     FlowChannelId peerChannel;
     KeyboardChannelId peerKeyboardChannel;
-    bool peerRowConfirmed = false;
-    bool duplicateLocalRows = false;
+    bool peerRowConfirmed{false};
+    bool duplicateLocalRows{false};
 };
 
 struct SettingsPreferences {
-    std::string layout = "horizontal";
-    bool on = true;
-    bool ctrlKey = false;
-    bool copyPaste = true;
-    bool dragDrop = true;
-    bool hotCorners = false;
-    bool keyboardLink = false;
+    std::string layout{"horizontal"};
+    bool on{true};
+    bool ctrlKey{false};
+    bool copyPaste{true};
+    bool dragDrop{true};
+    bool hotCorners{false};
+    bool keyboardLink{false};
 };
 
 struct SettingsPacket {
     std::string localHostName;
-    std::uint32_t localChannel = 0;
+    std::uint32_t localChannel{0};
     std::uint32_t localKeyboardChannel = unsetSettingsKeyboardChannel();
     std::string peerHostName;
-    std::uint32_t peerChannel = 0;
+    std::uint32_t peerChannel{0};
     std::uint32_t peerKeyboardChannel = unsetSettingsKeyboardChannel();
-    std::uint32_t counter = 0;
-    bool peerEnabled = true;
-    bool localEnabled = true;
+    std::uint32_t counter{0};
+    bool peerEnabled{true};
+    bool localEnabled{true};
     std::vector<SettingsRow> templateRows{};
 
-    std::optional<SettingsPreferences> preferences = std::nullopt;
+    std::optional<SettingsPreferences> preferences{std::nullopt};
 };
 
 struct DecodedSettings {
-    std::uint32_t counter = 0;
+    std::uint32_t counter{0};
     std::vector<SettingsRow> rows;
     std::optional<Bytes> keyboardIdentity;
     std::uint32_t senderChannel = unsetSettingsKeyboardChannel();

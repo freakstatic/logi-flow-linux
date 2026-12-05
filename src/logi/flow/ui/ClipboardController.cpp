@@ -425,7 +425,7 @@ void ClipboardController::handleRemoteResponse(const QString& command, const QSt
     }
     QByteArray chunk;
     if (!decodeHexField(fields.value("hex"), &chunk) || chunk.isEmpty() ||
-        static_cast<std::size_t>(chunk.size()) > kClipboardChunkBytes) {
+        std::cmp_greater(chunk.size(), kClipboardChunkBytes)) {
         resetRemote();
         return;
     }
@@ -439,7 +439,7 @@ void ClipboardController::handleRemoteResponse(const QString& command, const QSt
             return;
         }
         std::ranges::copy(std::as_const(chunk), _remote.data.begin() + offset);
-        _remote.textOffset += chunk.size();
+        _remote.textOffset += static_cast<int>(chunk.size());
         if (_remote.textOffset == totalSize)
             finishText();
         else
@@ -460,7 +460,7 @@ void ClipboardController::handleRemoteResponse(const QString& command, const QSt
         }
         auto& file = _remote.files[fileIndex];
         std::ranges::copy(std::as_const(chunk), file.data.begin() + offset);
-        _remote.fileOffset += chunk.size();
+        _remote.fileOffset += static_cast<int>(chunk.size());
         if (_remote.fileOffset == totalSize) {
             ++_remote.fileIndex;
             _remote.fileOffset = 0;
@@ -473,7 +473,7 @@ void ClipboardController::handleRemoteResponse(const QString& command, const QSt
 
 void ClipboardController::requestNextChunk() {
     if (!_remote.format.isEmpty()) {
-        const int totalSize = _remote.data.size();
+        const auto totalSize = static_cast<int>(_remote.data.size());
         if (_remote.textOffset >= totalSize) {
             finishText();
             return;
@@ -554,7 +554,7 @@ void ClipboardController::finishFiles() {
     }
     const auto before = _dependencies.clipboard.read();
     pruneDirectories();
-    constexpr std::size_t kMaxRetainedClipboardSets = 8;
+    constexpr std::size_t kMaxRetainedClipboardSets{8};
     if (_directories.size() >= kMaxRetainedClipboardSets) {
         emit logMessage(tr("Received-file retention limit reached; pending clipboard retained by daemon"));
         resetRemote();

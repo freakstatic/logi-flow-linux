@@ -9,7 +9,9 @@
 #include <QDBusVirtualObject>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
 #include <QSocketNotifier>
+#include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
 
@@ -58,6 +60,8 @@ public:
     bool delayOwner = false;
     QString failMethod;
     QStringList setupCalls;
+    QString receivedRestoreToken;
+    QVariant restoreTokenResponse;
     int starts = 0, selectionSets = 0, selectionReads = 0, selectionWrites = 0;
     int closes = 0, doneSuccess = 0, doneFailure = 0;
     bool capabilityViolation = false;
@@ -118,13 +122,16 @@ public:
                 result["session_handle"] = session;
             } else if (method == "SelectDevices") {
                 if (!options.contains("types") || options.value("types").toUInt() != 0 ||
-                    options.value("persist_mode").toUInt() != 0)
+                    options.value("persist_mode").toUInt() != 2)
                     capabilityViolation = true;
+                receivedRestoreToken = options.value("restore_token").toString();
             } else if (method == "Start") {
                 ++starts;
                 result = {{"clipboard_enabled", clipboardGranted}, {"devices", grantedDevices}};
                 if (streamsGranted)
                     result.insert("streams", QVariantList{});
+                if (restoreTokenResponse.isValid())
+                    result.insert("restore_token", restoreTokenResponse);
 
                 owner(false, externalTypes);
             }
@@ -426,10 +433,12 @@ void controllerIntegrationWithoutDesktopOrFlow() {
         .clipboard = portal.access(),
     });
     QObject::connect(&portal, &ui::PortalClipboard::localChanged, &controller, &ui::ClipboardController::localChanged);
-    controller.observeStatus({.flowConnected = true, .peerIdentity = "private-peer", .pendingId = {}});
+    controller.observeStatus(
+        {.flowConnected = true, .peerIdentity = "private-peer", .pendingId = {}, .peerId = {}, .connection = {}});
     portal.start();
     waitFor([&] { return uploads == 1; });
-    controller.observeStatus({.flowConnected = true, .peerIdentity = "private-peer", .pendingId = "remote"});
+    controller.observeStatus(
+        {.flowConnected = true, .peerIdentity = "private-peer", .pendingId = "remote", .peerId = {}, .connection = {}});
     waitFor([&] { return acknowledgments == 1; });
     require(uploads == 1 && portal.access().read()->text == "remote", "incoming clipboard echoed as an outgoing copy");
     fake.external = "new local selection without UI focus";
@@ -438,9 +447,49 @@ void controllerIntegrationWithoutDesktopOrFlow() {
     require(acknowledgments == 1 && !fake.capabilityViolation,
             "bidirectional controller/portal integration violated ownership or capability boundaries");
 }
+
+void restoreTokenPersistenceAndValidation() {
+    FakePortal fake;
+    fake.restoreTokenResponse = QStringLiteral("clipboard-token-1");
+    {
+        ui::PortalClipboard first;
+        auto access = first.access();
+        first.start();
+        waitFor([&] { return access.canApplyRemote(); });
+        require(
+            !fake.capabilityViolation && fake.receivedRestoreToken.isEmpty() && first.status().contains("remembered"),
+            "first clipboard session did not request persist_mode=2 or save restore_token");
+        first.stop();
+        waitFor([&] { return fake.closes == 1; });
+    }
+    fake.restoreTokenResponse = QStringLiteral("clipboard-token-2");
+    {
+        ui::PortalClipboard second;
+        auto access = second.access();
+        second.start();
+        waitFor([&] { return access.canApplyRemote(); });
+        require(!fake.capabilityViolation && fake.receivedRestoreToken == "clipboard-token-1",
+                "second clipboard session did not pass saved restore_token");
+        second.stop();
+        waitFor([&] { return fake.closes == 2; });
+    }
+    fake.restoreTokenResponse = QVariant(uint(99));
+    {
+        ui::PortalClipboard invalid;
+        auto access = invalid.access();
+        invalid.start();
+        waitFor([&] { return !invalid.requested(); });
+        require(!access.canApplyRemote() && fake.receivedRestoreToken == "clipboard-token-2",
+                "invalid restore_token response was not rejected fail-closed");
+    }
+}
 }
 
 int main(int argc, char** argv) {
+    QTemporaryDir config;
+    if (!config.isValid())
+        return 1;
+    qputenv("XDG_CONFIG_HOME", config.path().toUtf8());
     QCoreApplication app(argc, argv);
     try {
         lifecycleAndTransfers();
@@ -451,6 +500,7 @@ int main(int argc, char** argv) {
         stoppedApprovalAndServiceLoss();
         boundedTimeouts();
         controllerIntegrationWithoutDesktopOrFlow();
+        restoreTokenPersistenceAndValidation();
     } catch (const std::exception& error) {
         std::cerr << "Private clipboard portal test failed: " << error.what() << '\n';
         return 1;

@@ -47,7 +47,7 @@ bool daemonAlreadyRunning(const std::string& bindAddress, int controlPort) {
 
 int commandServePeer(const Args& args, std::ostream& out, std::ostream& err) {
     if (hasArg(args, "--help") || hasArg(args, "-h")) {
-        usage(out);
+        static_cast<void>(usageForTopic("serve-peer", out));
         return 0;
     }
 
@@ -137,6 +137,10 @@ int runCli(int argc, char** argv) {
     }
 
     if (command == "daemon") {
+        if (hasArg(rest, "--help") || hasArg(rest, "-h")) {
+            static_cast<void>(usageForTopic("daemon", std::cout));
+            return 0;
+        }
         Args daemonArgs = rest;
         if (rejectRemovedLocalChannel(daemonArgs, std::cerr)) {
             return 2;
@@ -164,6 +168,26 @@ int runCli(int argc, char** argv) {
 
     if (command == "clipboard") {
         return commandClipboard(rest, std::cout, std::cerr);
+    }
+
+    if (command == "place") {
+        return commandPlace(rest, std::cout, std::cerr);
+    }
+
+    if (command == "switch") {
+        return commandSwitch(rest, std::cout, std::cerr);
+    }
+
+    if (command == "enable") {
+        return commandToggleEnabled(rest, true, std::cout, std::cerr);
+    }
+
+    if (command == "disable") {
+        return commandToggleEnabled(rest, false, std::cout, std::cerr);
+    }
+
+    if (command == "unpair") {
+        return commandUnpair(rest, std::cout, std::cerr);
     }
 
     if (command == "device") {

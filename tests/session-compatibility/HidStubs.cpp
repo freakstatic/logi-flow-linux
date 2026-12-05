@@ -14,17 +14,17 @@ std::vector<HidppSwitchTarget> discoverHidppSwitchTargets(int, std::ostream*, co
                                                           HidppDiscoveryCache*) {
     return {};
 }
-std::optional<int> inferFlowChannelFromHidDevice(const std::string&, int, std::ostream*, std::string*,
-                                                 HidppDiscoveryCache*) {
+std::optional<std::uint32_t> inferFlowChannelFromHidDevice(const std::string&, int, std::ostream*, std::string*,
+                                                           HidppDiscoveryCache*) {
     if (const auto* root = std::getenv("LOGI_FLOW_TEST_IO_DIR")) {
         std::ifstream input(std::string(root) + "/owner-host");
-        int host = -1;
-        if (input >> host && host >= 0 && host <= 3)
+        std::uint32_t host = 0;
+        if (input >> host && host <= 3)
             return host;
     }
     return std::nullopt;
 }
-std::optional<int> inferHidSwitchChannelFromDaemon(const Args&, std::ostream&) {
+std::optional<std::uint32_t> inferHidSwitchChannelFromDaemon(const Args&, std::ostream&) {
     return std::nullopt;
 }
 HidSwitchResult switchDiscoveredHidToHostIndex(std::uint32_t target, std::optional<int>, int, bool dryRun,
@@ -32,13 +32,6 @@ HidSwitchResult switchDiscoveredHidToHostIndex(std::uint32_t target, std::option
     if (!dryRun)
         if (const auto* root = std::getenv("LOGI_FLOW_TEST_IO_DIR"))
             std::ofstream(std::string(root) + "/hid-switches", std::ios::app) << path << ':' << target << '\n';
-    return {false, kNoHidChangeHostTargetsMessage};
-}
-HidSwitchResult switchDiscoveredHidToChannel(std::uint32_t, std::optional<int>, int, bool, std::ostream*,
-                                             const std::string&) {
-    return {false, kNoHidChangeHostTargetsMessage};
-}
-HidSwitchResult switchAllDiscoveredHidToChannel(std::uint32_t, int, bool, std::ostream*) {
     return {false, kNoHidChangeHostTargetsMessage};
 }
 int commandHidList(const Args&, std::ostream&, std::ostream&) {

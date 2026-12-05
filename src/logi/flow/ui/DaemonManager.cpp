@@ -19,9 +19,9 @@
 
 namespace logi::flow::ui {
 namespace {
-constexpr int kProbeConnectTimeoutMs = 300;
-constexpr int kProbeReplyTimeoutMs = 100;
-constexpr int kShortCliTimeoutMs = 15000;
+constexpr int kProbeConnectTimeoutMs{300};
+constexpr int kProbeReplyTimeoutMs{100};
+constexpr int kShortCliTimeoutMs{15000};
 }
 
 DaemonManager::DaemonManager(QObject* parent) : QObject(parent) {
@@ -56,10 +56,6 @@ void DaemonManager::setCliBinaryPath(const QString& path) {
     _cli_binary_path = path;
 }
 
-QString DaemonManager::cliBinaryPath() const {
-    return _cli_binary_path;
-}
-
 void DaemonManager::setControlPort(int port) {
     if (port > 0 && port <= 65535)
         _control_port = port;
@@ -67,10 +63,6 @@ void DaemonManager::setControlPort(int port) {
 
 int DaemonManager::controlPort() const {
     return _control_port;
-}
-
-void DaemonManager::probeDaemon() {
-    startProbe(false);
 }
 
 void DaemonManager::ensureDaemonRunning() {
@@ -177,7 +169,7 @@ void DaemonManager::enumerateHidDevices() {
 
     auto* process = new CliProcessJob(
         this,
-        [this](CliProcessResult result) {
+        [this](const CliProcessResult& result) {
             _hid_process = nullptr;
             if (result.outcome == CliProcessOutcome::FailedToStart) {
                 emit errorOccurred(tr("Could not start HID device enumeration"));
@@ -219,7 +211,7 @@ void DaemonManager::queryConfiguredDevices() {
 
     auto* process = new CliProcessJob(
         this,
-        [this](CliProcessResult result) {
+        [this](const CliProcessResult& result) {
             _settings_process = nullptr;
             if (result.outcome == CliProcessOutcome::FailedToStart) {
                 emit errorOccurred(tr("Could not start CLI device settings query"));
@@ -252,7 +244,7 @@ void DaemonManager::queryConfiguredDevices() {
         },
         kShortCliTimeoutMs);
     _settings_process = process;
-    process->start(_cli_binary_path, {QStringLiteral("device"), QStringLiteral("show")});
+    process->start(_cli_binary_path, {QStringLiteral("device"), QStringLiteral("show"), QStringLiteral("--raw")});
 }
 
 void DaemonManager::addDevice(const QString& kind, const QString& path) {
@@ -278,7 +270,7 @@ void DaemonManager::runDeviceCommand(const QString& action, const QString& kind,
 
     auto* process = new CliProcessJob(
         this,
-        [this, action, kind, path](CliProcessResult result) {
+        [this, action, kind, path](const CliProcessResult& result) {
             _device_command_process = nullptr;
             if (result.outcome == CliProcessOutcome::FailedToStart) {
                 emit deviceCommandFinished(action, kind, path, false,
@@ -344,7 +336,7 @@ QVector<DaemonManager::HidDevice> DaemonManager::parseHidListJson(const QByteArr
         return devices;
     const QJsonArray array = document.object().value(QStringLiteral("devices")).toArray();
     devices.reserve(array.size());
-    for (const QJsonValue& value : array) {
+    for (const QJsonValue value : array) {
         if (!value.isObject())
             continue;
         HidDevice device = parseHidDevice(value.toObject());

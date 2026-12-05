@@ -13,7 +13,7 @@ namespace logi::flow::cli {
 
 struct CliOptionDefinition {
     std::string name;
-    bool takesValue = false;
+    bool takesValue{false};
 };
 
 struct ParsedCliOptions {

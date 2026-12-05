@@ -20,4 +20,12 @@ int commandPair(const Args& args, std::ostream& out, std::ostream& err);
 
 int commandClipboard(const Args& args, std::ostream& out, std::ostream& err);
 
+int commandPlace(const Args& args, std::ostream& out, std::ostream& err);
+
+int commandSwitch(const Args& args, std::ostream& out, std::ostream& err);
+
+int commandToggleEnabled(const Args& args, bool enable, std::ostream& out, std::ostream& err);
+
+int commandUnpair(const Args& args, std::ostream& out, std::ostream& err);
+
 }

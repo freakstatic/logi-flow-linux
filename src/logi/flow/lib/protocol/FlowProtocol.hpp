@@ -18,27 +18,27 @@
 
 namespace logi::flow::lib {
 
-inline constexpr char kBootstrapKeyHex[] = "1316ee2215da62321e1e7257104dc24fd6a865e90eca357aa663c66f93da7182";
-inline constexpr char kBootstrapKeyIdHex[] = "10512c128c6053cea372259d74b8438e60e88d25e5ab463fed92bacde551f394";
+inline constexpr char kBootstrapKeyHex[]{"1316ee2215da62321e1e7257104dc24fd6a865e90eca357aa663c66f93da7182"};
+inline constexpr char kBootstrapKeyIdHex[]{"10512c128c6053cea372259d74b8438e60e88d25e5ab463fed92bacde551f394"};
 
-inline constexpr int kServerConnectInnerPad = 81;
-inline constexpr int kServerConnectOuterPad = 9;
-inline constexpr int kSettingsInnerPad = 84;
-inline constexpr int kSettingsOuterPad = 26;
-inline constexpr int kInitiateFlowReverseInnerPad = 94;
-inline constexpr int kInitiateFlowReverseOuterPad = 71;
-inline constexpr int kInitiateFlowForwardInnerPad = 17;
-inline constexpr int kInitiateFlowForwardOuterPad = 95;
-inline constexpr int kSetCurrentHostInnerPad = 5;
-inline constexpr int kSetCurrentHostOuterPad = 2;
-inline constexpr int kHeartbeatPad = 33;
-inline constexpr int kGlobalSetOwnerPad = 12;
-inline constexpr int kServerHelloPad = 71;
-inline constexpr int kClientHelloPad = 71;
-inline constexpr int kClipboardGlobalPad = 15;
+inline constexpr int kServerConnectInnerPad{81};
+inline constexpr int kServerConnectOuterPad{9};
+inline constexpr int kSettingsInnerPad{84};
+inline constexpr int kSettingsOuterPad{26};
+inline constexpr int kInitiateFlowReverseInnerPad{94};
+inline constexpr int kInitiateFlowReverseOuterPad{71};
+inline constexpr int kInitiateFlowForwardInnerPad{17};
+inline constexpr int kInitiateFlowForwardOuterPad{95};
+inline constexpr int kSetCurrentHostInnerPad{5};
+inline constexpr int kSetCurrentHostOuterPad{2};
+inline constexpr int kHeartbeatPad{33};
+inline constexpr int kGlobalSetOwnerPad{12};
+inline constexpr int kServerHelloPad{71};
+inline constexpr int kClientHelloPad{71};
+inline constexpr int kClipboardGlobalPad{15};
 
-inline constexpr float kFlowEdgePositionReverse = 0.53294414f;
-inline constexpr float kFlowEdgePositionForward = 0.56255794f;
+inline constexpr float kFlowEdgePositionReverse{0.53294414F};
+inline constexpr float kFlowEdgePositionForward{0.56255794F};
 
 enum class ClipboardPacketKind {
     Unknown,
@@ -89,7 +89,7 @@ struct FormatDataPayload {
     std::string requestId;
     std::string formatName;
     Bytes data;
-    std::uint8_t dataEndianness = 2;
+    std::uint8_t dataEndianness{2};
 };
 
 struct FileDescriptor {
@@ -103,31 +103,31 @@ struct FileDescriptor {
         Folder = 2,
         Link = 3
     };
-    std::uint8_t fileSystem = Windows;
-    std::uint8_t entryType = File;
+    std::uint8_t fileSystem{Windows};
+    std::uint8_t entryType{File};
     std::string fileName;
     std::string filePath;
-    std::uint32_t attributes = 0;
-    std::int32_t mode = 0;
-    std::int64_t creationTime = 0;
-    std::int64_t lastWriteTime = 0;
-    std::int64_t lastAccessTime = 0;
-    std::uint64_t fileSize = 0;
+    std::uint32_t attributes{0};
+    std::int32_t mode{0};
+    std::int64_t creationTime{0};
+    std::int64_t lastWriteTime{0};
+    std::int64_t lastAccessTime{0};
+    std::uint64_t fileSize{0};
 
-    std::uint64_t sourceDevice = 0;
-    std::uint64_t sourceInode = 0;
+    std::uint64_t sourceDevice{0};
+    std::uint64_t sourceInode{0};
 
-    std::int64_t sourceMtimeSeconds = 0;
-    std::int64_t sourceMtimeNanoseconds = 0;
-    std::int64_t sourceCtimeSeconds = 0;
-    std::int64_t sourceCtimeNanoseconds = 0;
+    std::int64_t sourceMtimeSeconds{0};
+    std::int64_t sourceMtimeNanoseconds{0};
+    std::int64_t sourceCtimeSeconds{0};
+    std::int64_t sourceCtimeNanoseconds{0};
 };
 
-inline constexpr std::uint64_t kMaxClipboardFileSize = ::logi::flow::kMaxClipboardTransferBytes;
-inline constexpr std::uint64_t kMaxClipboardTransferSize = ::logi::flow::kMaxClipboardTransferBytes;
-inline constexpr std::size_t kMaxClipboardTextSize = static_cast<std::size_t>(::logi::flow::kMaxClipboardTransferBytes);
-inline constexpr std::size_t kMaxClipboardFileCount = ::logi::flow::kMaxClipboardFileCount;
-inline constexpr std::uint32_t kDefaultClipboardRequestedCount = 8 * 1024 * 1024;
+inline constexpr std::uint64_t kMaxClipboardFileSize{::logi::flow::kMaxClipboardTransferBytes};
+inline constexpr std::uint64_t kMaxClipboardTransferSize{::logi::flow::kMaxClipboardTransferBytes};
+inline constexpr std::size_t kMaxClipboardTextSize{static_cast<std::size_t>(::logi::flow::kMaxClipboardTransferBytes)};
+inline constexpr std::size_t kMaxClipboardFileCount{::logi::flow::kMaxClipboardFileCount};
+inline constexpr std::uint32_t kDefaultClipboardRequestedCount{8 * 1024 * 1024};
 enum class ClipboardSenderOS : std::uint8_t {
     Unknown = 0,
     Windows = 1,
@@ -140,14 +140,14 @@ struct FileDescriptorsPayload {
     std::string clipboardId;
     std::string requestId;
     std::vector<FileDescriptor> descriptors;
-    ClipboardSenderOS senderOS = ClipboardSenderOS::Linux;
+    ClipboardSenderOS senderOS{ClipboardSenderOS::Linux};
 };
 
 struct GetFileDescriptorsPayload {
     std::string hostName;
     std::string clipboardId;
     std::string requestId;
-    bool topLevelOnly = false;
+    bool topLevelOnly{false};
 };
 
 struct GetFolderFileDescriptorsPayload {
@@ -155,7 +155,7 @@ struct GetFolderFileDescriptorsPayload {
     std::string clipboardId;
     std::string requestId;
     std::string folderPath;
-    bool topLevelOnly = false;
+    bool topLevelOnly{false};
 };
 
 struct GetFileDataPayload {
@@ -164,8 +164,8 @@ struct GetFileDataPayload {
     std::string requestId;
     std::string filePath;
     FileDescriptor descriptor;
-    std::uint64_t offset = 0;
-    std::uint32_t requestedCount = 0;
+    std::uint64_t offset{0};
+    std::uint32_t requestedCount{0};
 };
 
 struct FileDataPayload {
@@ -174,16 +174,16 @@ struct FileDataPayload {
     std::string requestId;
     std::string filePath;
     FileDescriptor descriptor;
-    std::uint64_t offset = 0;
-    std::uint32_t requestedCount = 0;
+    std::uint64_t offset{0};
+    std::uint32_t requestedCount{0};
     Bytes data;
-    std::uint8_t dataEndianness = 2;
+    std::uint8_t dataEndianness{2};
 };
 
 struct ClipboardTracebackLocation {
     std::string sourceFile;
     std::string function;
-    std::uint32_t line = 0;
+    std::uint32_t line{0};
     std::string buildTime;
 };
 
@@ -192,7 +192,7 @@ struct ErrorPayload {
     std::string clipboardId;
     std::string requestId;
     std::string message;
-    std::uint32_t errorCode = 0;
+    std::uint32_t errorCode{0};
     std::vector<ClipboardTracebackLocation> traceback;
 };
 
@@ -205,8 +205,6 @@ std::uint64_t readEncodedSizeT(const Bytes& data, int offset, int* encodedLength
 [[nodiscard]] Bytes wrapPlaintextWithFlags(const Bytes& body, int randomLength, std::uint8_t flags,
                                            std::string* error = nullptr);
 [[nodiscard]] Bytes wrapPacketBody(const Bytes& body, int randomLength, std::string* error = nullptr);
-[[nodiscard]] Bytes wrapPacketBodyWithFlags(const Bytes& body, int randomLength, std::uint8_t flags,
-                                            std::string* error = nullptr);
 [[nodiscard]] Bytes makeWrappedMarconiFrame(const Bytes& body, int randomLength, const Bytes& keyId, const Bytes& key,
                                             std::string* error = nullptr);
 
@@ -216,13 +214,13 @@ enum class FrameReadStatus {
     Invalid
 };
 
-inline constexpr std::size_t kMaxMarconiFrameBytes = kMaxClipboardTextSize + (std::size_t{2} * 1024 * 1024);
+inline constexpr std::size_t kMaxMarconiFrameBytes{kMaxClipboardTextSize + (std::size_t{2} * 1024 * 1024)};
 [[nodiscard]] FrameReadStatus readOneFrame(Bytes* buffer, Bytes* frameBytes);
 [[nodiscard]] bool takeOneFrame(Bytes* buffer, Bytes* frameBytes);
 [[nodiscard]] std::string extractPeerHostName(const Bytes& plaintext);
 
-[[nodiscard]] ClipboardPacketKind classifyClipboardPacket(const std::string& farsClass);
-[[nodiscard]] bool isClipboardPacket(const std::string& farsClass);
+[[nodiscard]] ClipboardPacketKind classifyClipboardPacket(const std::string& name);
+[[nodiscard]] bool isClipboardPacket(const std::string& name);
 
 [[nodiscard]] bool parseClipboardUpdatePayload(const Bytes& payload, std::string* hostName, std::string* clipboardId,
                                                std::vector<std::string>* formats);
@@ -231,8 +229,6 @@ inline constexpr std::size_t kMaxMarconiFrameBytes = kMaxClipboardTextSize + (st
 [[nodiscard]] bool parseGetFormatDataPayload(const Bytes& payload, std::string* hostName, std::string* clipboardId,
                                              std::string* requestId, std::string* formatName);
 [[nodiscard]] bool parseGetFormatDataPayload(const Bytes& payload, GetFormatDataPayload* parsed);
-[[nodiscard]] bool parseFormatDataPayload(const Bytes& payload, std::string* hostName, std::string* clipboardId,
-                                          std::string* requestId, std::string* formatName, Bytes* data);
 [[nodiscard]] bool parseFormatDataPayload(const Bytes& payload, FormatDataPayload* parsed);
 [[nodiscard]] core::Result<FormatDataPayload> parseFormatDataPayloadResult(const Bytes& payload);
 
@@ -244,7 +240,7 @@ inline constexpr std::size_t kMaxMarconiFrameBytes = kMaxClipboardTextSize + (st
 [[nodiscard]] core::Result<SetOwnerPayload> parseSetOwnerPayloadResult(const Bytes& payload);
 [[nodiscard]] Bytes makeGlobalDataBody(const std::string& hostName, const Bytes& innerBody);
 
-inline constexpr std::size_t kGlobalDataFragmentPayloadBytes = std::size_t{1024} * 1024;
+inline constexpr std::size_t kGlobalDataFragmentPayloadBytes{std::size_t{1024} * 1024};
 [[nodiscard]] std::vector<Bytes> makeGlobalDataFrames(
     const std::string& hostName, const Bytes& innerBody, const Bytes& sessionKeyId, const Bytes& sessionKey,
     std::string* error = nullptr, std::size_t fragmentPayloadBytes = kGlobalDataFragmentPayloadBytes);
@@ -271,14 +267,14 @@ inline constexpr std::size_t kGlobalDataFragmentPayloadBytes = std::size_t{1024}
                                            const Bytes& sessionKey, std::string* error = nullptr);
 
 [[nodiscard]] Bytes makeClipboardUpdateBody(const std::string& hostName, const std::string& clipboardId,
-                                            const std::vector<std::string>& formatNames);
+                                            const std::vector<std::string>& formats);
 [[nodiscard]] Bytes makeFormatDataBody(const std::string& hostName, const std::string& clipboardId,
                                        const std::string& requestId, const std::string& formatName, const Bytes& data);
 [[nodiscard]] Bytes makeGetFormatDataBody(const std::string& hostName, const std::string& clipboardId,
                                           const std::string& requestId, const std::string& formatName);
 
 [[nodiscard]] Bytes makeClipboardUpdateFrame(const std::string& hostName, const std::string& clipboardId,
-                                             const std::vector<std::string>& formatNames, const Bytes& sessionKeyId,
+                                             const std::vector<std::string>& formats, const Bytes& sessionKeyId,
                                              const Bytes& sessionKey, std::string* error = nullptr);
 [[nodiscard]] Bytes makeGetFormatDataFrame(const std::string& hostName, const std::string& clipboardId,
                                            const std::string& requestId, const std::string& formatName,
@@ -333,14 +329,6 @@ inline constexpr std::size_t kGlobalDataFragmentPayloadBytes = std::size_t{1024}
 [[nodiscard]] Bytes makeGetFileDescriptorsFrame(const std::string& hostName, const std::string& clipboardId,
                                                 const std::string& requestId, const Bytes& sessionKeyId,
                                                 const Bytes& sessionKey, std::string* error = nullptr);
-[[nodiscard]] Bytes makeGetFileDataFrame(const std::string& hostName, const std::string& clipboardId,
-                                         const std::string& requestId, const std::string& filePath,
-                                         const FileDescriptor& descriptor, const Bytes& sessionKeyId,
-                                         const Bytes& sessionKey, std::string* error = nullptr);
-[[nodiscard]] Bytes makeFileDataFrame(const std::string& hostName, const std::string& clipboardId,
-                                      const std::string& requestId, const std::string& filePath,
-                                      const FileDescriptor& descriptor, const Bytes& data, const Bytes& sessionKeyId,
-                                      const Bytes& sessionKey, std::string* error = nullptr, std::uint64_t offset = 0);
 [[nodiscard]] Bytes makeFileDataFrame(const std::string& hostName, const std::string& clipboardId,
                                       const std::string& requestId, const std::string& filePath,
                                       const FileDescriptor& descriptor, const Bytes& data, std::uint64_t offset,

@@ -141,7 +141,7 @@ std::string legacyPeerId(const PersistedPeerState& peer) {
                           std::to_string(peer.peerChannel);
     unsigned char digest[SHA256_DIGEST_LENGTH];
     SHA256(reinterpret_cast<const unsigned char*>(identity.data()), identity.size(), digest);
-    constexpr char hex[] = "0123456789abcdef";
+    constexpr char hex[]{"0123456789abcdef"};
     std::string id;
     for (unsigned i = 0; i < 16; ++i) {
         id += hex[digest[i] >> 4];

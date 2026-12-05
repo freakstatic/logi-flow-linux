@@ -2,8 +2,11 @@
 #include "logi/flow/cli/CliClipboard.hpp"
 #include "logi/flow/cli/CliCommandOptions.hpp"
 #include "logi/flow/cli/CliCommon.hpp"
+#include "logi/flow/cli/CliControl.hpp"
 #include "logi/flow/cli/CliControlProtocol.hpp"
+#include "logi/flow/cli/CliDevice.hpp"
 #include "logi/flow/cli/CliOptionParser.hpp"
+#include "logi/flow/cli/CliPeers.hpp"
 #include "logi/flow/cli/CliSetup.hpp"
 #include "logi/flow/cli/CliUsage.hpp"
 #include "logi/flow/cli/ControlDispatcher.hpp"
@@ -36,8 +39,8 @@ std::vector<HidRawDeviceInfo> enumerateHidrawDevices() {
     return {};
 }
 
-std::optional<int> inferFlowChannelFromHidDevice(const std::string&, int, std::ostream*, std::string*,
-                                                 HidppDiscoveryCache*) {
+std::optional<std::uint32_t> inferFlowChannelFromHidDevice(const std::string&, int, std::ostream*, std::string*,
+                                                           HidppDiscoveryCache*) {
     return std::nullopt;
 }
 
@@ -159,9 +162,9 @@ void testDeferredControlAndScans() {
     std::string error;
     const std::set<std::string> localIps{"127.0.0.1"};
     cli::AdvertisingState advertising;
-    int channel = 0;
+    std::uint32_t channel = 0;
     const std::string broadcast, peer;
-    cli::ScanRunner scanner{keyId, key, error, localIps, advertising, now, channel, broadcast, peer};
+    cli::ScanRunner scanner{keyId, key, error, localIps, advertising, now, channel, broadcast, peer, {}, {}};
     auto scan = scanner.begin(1000, false, true, now);
     auto shorter = scanner.begin(100, false, false, now);
     const logi::flow::lib::DiscoveryObservation observation{
@@ -558,7 +561,7 @@ cli::SetupRuntime setupRuntime(bool interactive = false) {
     runtime.devices = {mouse, keyboard};
     runtime.interactive = interactive;
     runtime.inferFlowChannel = [](const std::string&, int, std::ostream*, std::string*) {
-        return std::optional<int>{};
+        return std::optional<std::uint32_t>{};
     };
     return runtime;
 }
@@ -771,6 +774,99 @@ void testControlUnpairCancelsReconnectAndRemovesPeerSnapshots() {
     std::filesystem::remove_all(root);
 }
 
+void testFriendlyPeerResolutionAndJsonStatus() {
+    const cli::Bytes raw =
+        "ok protocolVersion=2 capabilities=multi-peer flowEnabled=1 flowChannel=0 flowMouseLocal=1 advertising=0 "
+        "peerCount=2 "
+        "peer0.id=59d32334cd6dd864e45e0812521da26c peer0.host=DESKTOP-BHSEAP9 peer0.address=192.168.7.172 "
+        "peer0.channel=1 peer0.paired=1 peer0.connected=1 peer0.ready=1 peer0.enabled=true "
+        "peer0.connection=77837696625328 peer0.horizontalSide=left peer0.sessionFrames=12 "
+        "peer1.id=a803dcfda1d20d95f843364252b4b2c2 peer1.host=dinm1H85271XBC peer1.address=192.168.7.27 "
+        "peer1.channel=2 peer1.paired=1 peer1.connected=0 peer1.ready=0 peer1.enabled=true "
+        "peer1.connection=0 peer1.sessionFrames=0\n";
+    const auto peers = cli::parseStatusPeers(raw);
+    require(peers.size() == 2 && peers[0].horizontalSide == "left" && peers[0].sessionFrames == 12,
+            "parseStatusPeers failed to decode multi-peer status fields");
+    std::string error;
+    const auto byHost = cli::resolveStatusPeer(peers, "desktop-bhseap9", true, &error);
+    require(byHost && byHost->id == peers[0].id, "case-insensitive hostname lookup failed");
+    const auto byIp = cli::resolveStatusPeer(peers, "192.168.7.27", false, &error);
+    require(byIp && byIp->id == peers[1].id, "IP lookup failed");
+    const auto byPrefix = cli::resolveStatusPeer(peers, "59d3", true, &error);
+    require(byPrefix && byPrefix->id == peers[0].id, "peer-id prefix lookup failed");
+    const auto byChannel = cli::resolveStatusPeer(peers, "2", true, &error);
+    require(byChannel && byChannel->id == peers[0].id, "Easy-Switch channel lookup failed");
+    const auto singleReady = cli::resolveStatusPeer(peers, "", true, &error);
+    require(singleReady && singleReady->id == peers[0].id, "single ready peer auto-selection failed");
+    require(!cli::resolveStatusPeer(peers, "", false, &error) && error.find("DESKTOP-BHSEAP9") != std::string::npos,
+            "ambiguous empty selector did not list available peers");
+    require(
+        !cli::resolveStatusPeer(peers, "missing-pc", false, &error) && error.find("unknown peer") != std::string::npos,
+        "missing peer did not report clear unknown-peer error");
+
+    const std::string human = cli::formatHumanStatus(raw);
+    require(human.find("Flow: on") != std::string::npos && human.find("side=left") != std::string::npos &&
+                human.find("Channel 2") != std::string::npos,
+            "human status output omitted expected UX summary fields");
+    const std::string json = cli::formatJsonStatus(raw);
+    require(json.find("\"flowEnabled\": true") != std::string::npos &&
+                json.find("\"horizontalSide\": \"left\"") != std::string::npos &&
+                json.find("\"channel\": 2") != std::string::npos,
+            "JSON status output omitted expected structured fields");
+
+    cli::StatusOptions statusOptions;
+    require(cli::parseStatusOptions({"--json"}, &statusOptions, &error) && statusOptions.json && !statusOptions.raw,
+            "--json option failed to parse on status");
+    require(!cli::parseStatusOptions({"--json", "--raw"}, &statusOptions, &error),
+            "--json and --raw were allowed together");
+}
+
+void testHelpAndOptionValidation() {
+    for (std::string_view topic :
+         {"setup", "status", "daemon", "serve-peer", "switch", "place", "enable", "disable", "pair", "unpair", "scan",
+          "clipboard", "device", "hid-list", "hid-switch", "control"}) {
+        std::ostringstream out;
+        require(cli::usageForTopic(topic, out) && !out.str().empty(),
+                std::string("missing help topic for ") + std::string(topic));
+    }
+
+    auto expectHelpZero = [](const auto& fn, const char* label) {
+        std::ostringstream out, err;
+        require(fn({"--help"}, out, err) == 0 && !out.str().empty() && err.str().empty(),
+                std::string(label) + " --help did not print clean usage");
+    };
+    expectHelpZero(cli::commandPair, "pair");
+    expectHelpZero(cli::commandScan, "scan");
+    expectHelpZero(cli::commandControl, "control");
+    expectHelpZero(cli::commandDevice, "device");
+    expectHelpZero(cli::commandPlace, "place");
+    expectHelpZero(cli::commandSwitch, "switch");
+    expectHelpZero(cli::commandUnpair, "unpair");
+    expectHelpZero(cli::commandClipboard, "clipboard");
+
+    auto expectUnknownRejected = [](const auto& fn, const cli::Args& args, const char* label) {
+        std::ostringstream out, err;
+        require(fn(args, out, err) == 2 && err.str().find("--bogus") != std::string::npos,
+                std::string(label) + " did not reject unknown option --bogus");
+    };
+    expectUnknownRejected(cli::commandPair, {"--bogus"}, "pair");
+    expectUnknownRejected(cli::commandScan, {"--bogus"}, "scan");
+    expectUnknownRejected(cli::commandPlace, {"left", "--bogus"}, "place");
+    expectUnknownRejected(cli::commandSwitch, {"left", "--bogus"}, "switch");
+    expectUnknownRejected(cli::commandUnpair, {"--bogus"}, "unpair");
+    expectUnknownRejected(cli::commandDevice, {"show", "--bogus"}, "device show");
+    expectUnknownRejected(cli::commandDevice, {"add", "--bogus"}, "device add");
+    expectUnknownRejected(cli::commandControl, {"advertise", "--bogus"}, "control advertise");
+    expectUnknownRejected(cli::commandControl, {"status", "--bogus"}, "control status");
+
+    {
+        std::ostringstream out, err;
+        require(cli::commandPair({"--host", "bad-ip", "--no-block"}, out, err) == 2 &&
+                    err.str().find("configure --host on logi-flow-cli daemon") == std::string::npos,
+                "pair still rejected --host as daemon-only option");
+    }
+}
+
 }
 
 int main() {
@@ -782,10 +878,12 @@ int main() {
         testSetupDeviceSelectionAndIdentity();
         testSetupWorkflowWithoutHardware();
         testControlProtocolHelpers();
+        testFriendlyPeerResolutionAndJsonStatus();
         testNonblockingControlInput();
         testDeferredControlAndScans();
         testClipboardAdvertisementCommitAndRequests();
         testControlUnpairCancelsReconnectAndRemovesPeerSnapshots();
+        testHelpAndOptionValidation();
     } catch (const std::exception& exception) {
         std::cerr << "CLI behavior test failed: " << exception.what() << "\n";
         return 1;

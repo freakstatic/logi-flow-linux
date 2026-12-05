@@ -6,6 +6,7 @@
 #include <QSet>
 
 #include <limits>
+#include <utility>
 
 namespace logi::flow::ui {
 
@@ -23,9 +24,9 @@ QString safeReceivedFileName(QString remoteName) {
             character = QLatin1Char('_');
     }
 
-    constexpr int kMaxReceivedNameBytes = 240;
+    constexpr int kMaxReceivedNameBytes{240};
     while (!name.isEmpty() && name.toUtf8().size() > kMaxReceivedNameBytes) {
-        const int last = name.size() - 1;
+        const qsizetype last = name.size() - 1;
         if (name.at(last).isLowSurrogate() && last > 0 && name.at(last - 1).isHighSurrogate())
             name.chop(2);
         else
@@ -81,7 +82,7 @@ bool decodeHexField(const QString& field, QByteArray* decoded) {
 bool parseBoundedInteger(const QString& value, std::uint64_t maximum, int* parsed) {
     bool ok = false;
     const qlonglong number = value.toLongLong(&ok);
-    if (!ok || number < 0 || static_cast<std::uint64_t>(number) > maximum || number > std::numeric_limits<int>::max())
+    if (!ok || number < 0 || std::cmp_greater(number, maximum) || number > std::numeric_limits<int>::max())
         return false;
     if (parsed != nullptr)
         *parsed = static_cast<int>(number);
@@ -94,7 +95,8 @@ bool clipboardFilePullNeedsRetry(const QMap<QString, QString>& statusFields) {
 }
 
 int maximumClipboardTextUploadBytes() {
-    return (kClipboardControlCommandBytes - QByteArray("clipboard format=text/plain hex=\n").size()) / 2;
+    return static_cast<int>((kClipboardControlCommandBytes - QByteArray("clipboard format=text/plain hex=\n").size()) /
+                            2);
 }
 
 std::optional<QString> clipboardTextUploadCommand(const QByteArray& text) {
@@ -257,11 +259,9 @@ std::unique_ptr<QTemporaryDir> materializeClipboardFiles(ClipboardTransferState&
 
 bool clipboardUrlsReferenceDirectory(const QList<QUrl>& urls, const QString& directory) {
     const QString prefix = QDir::cleanPath(directory) + QLatin1Char('/');
-    for (const auto& url : urls) {
-        if (url.isLocalFile() && QDir::cleanPath(url.toLocalFile()).startsWith(prefix))
-            return true;
-    }
-    return false;
+    return std::ranges::any_of(urls, [&](const auto& url) {
+        return url.isLocalFile() && QDir::cleanPath(url.toLocalFile()).startsWith(prefix);
+    });
 }
 
 }

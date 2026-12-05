@@ -10,12 +10,12 @@ namespace logi::flow::ui {
 struct DaemonControlReply {
     QString command;
     QString text;
-    bool transportSucceeded = false;
+    bool transportSucceeded{false};
 };
 
 class DaemonControlClient : public QObject {
 public:
-    static constexpr int kMaxResponseBytes = 2 * 1024 * 1024;
+    static constexpr int kMaxResponseBytes{2 * 1024 * 1024};
     using Completion = std::function<void(DaemonControlReply)>;
 
     explicit DaemonControlClient(QObject* parent = nullptr) : QObject(parent) {}

@@ -7,14 +7,14 @@ ClipboardTaskWorker::ClipboardTaskWorker() : _thread([this](const std::stop_toke
 
 ClipboardTaskWorker::~ClipboardTaskWorker() {
     {
-        std::lock_guard lock(_mutex);
+        std::scoped_lock lock(_mutex);
         _pending.clear();
     }
     _thread.request_stop();
 }
 
 bool ClipboardTaskWorker::submit(Task task) {
-    std::lock_guard lock(_mutex);
+    std::scoped_lock lock(_mutex);
 
     if (_thread.get_stop_token().stop_requested() || _pending.size() + _completed.size() + (_active ? 1 : 0) >= 8)
         return false;
@@ -24,14 +24,14 @@ bool ClipboardTaskWorker::submit(Task task) {
 }
 
 std::vector<ClipboardTaskWorker::Result> ClipboardTaskWorker::takeCompleted() {
-    std::lock_guard lock(_mutex);
+    std::scoped_lock lock(_mutex);
     std::vector<Result> result;
     result.swap(_completed);
     return result;
 }
 
 void ClipboardTaskWorker::cancel() {
-    std::lock_guard lock(_mutex);
+    std::scoped_lock lock(_mutex);
     ++_generation;
     _pending.clear();
     _completed.clear();
@@ -56,7 +56,7 @@ void ClipboardTaskWorker::run(const std::stop_token& stopToken) {
             result.error = "clipboard preparation failed";
         }
         {
-            std::lock_guard lock(_mutex);
+            std::scoped_lock lock(_mutex);
             _active = false;
             if (!stopToken.stop_requested() && job.generation == _generation)
                 _completed.push_back(std::move(result));

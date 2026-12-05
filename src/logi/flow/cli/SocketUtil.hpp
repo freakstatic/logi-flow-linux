@@ -20,10 +20,10 @@ using logi::flow::lib::Bytes;
 class AsyncSessionWriter {
 public:
     struct Limits {
-        bool flushOnEnqueue = true;
-        std::size_t maxQueuedBytes = std::size_t{128} * 1024 * 1024;
+        bool flushOnEnqueue{true};
+        std::size_t maxQueuedBytes{std::size_t{128} * 1024 * 1024};
         std::chrono::milliseconds frameTimeout{10000};
-        std::size_t maxFlushBytes = std::size_t{256} * 1024;
+        std::size_t maxFlushBytes{std::size_t{256} * 1024};
         std::chrono::milliseconds maxFlushTime{2};
     };
 
@@ -59,15 +59,15 @@ private:
     int _fd;
     Limits _limits;
     std::deque<QueuedFrame> _frames;
-    std::size_t _queued_bytes = 0;
-    std::size_t _offset = 0;
-    bool _failed = false;
+    std::size_t _queued_bytes{0};
+    std::size_t _offset{0};
+    bool _failed{false};
 };
 
 struct UdpDatagram {
     Bytes data;
     std::string senderAddress;
-    std::uint16_t senderPort = 0;
+    std::uint16_t senderPort{0};
 };
 
 [[nodiscard]] bool parseIp(const std::string& ip, in_addr* out);

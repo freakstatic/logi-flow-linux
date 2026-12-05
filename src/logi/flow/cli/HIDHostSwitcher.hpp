@@ -22,9 +22,9 @@ namespace logi::flow::cli {
 
 struct HidPeerTarget {
     std::string peerId;
-    std::uint64_t connection = 0;
-    std::uint32_t localChannel = 0;
-    std::uint32_t peerChannel = 0;
+    std::uint64_t connection{0};
+    std::uint32_t localChannel{0};
+    std::uint32_t peerChannel{0};
     std::uint32_t localKeyboardChannel = lib::unsetSettingsKeyboardChannel();
     std::uint32_t peerKeyboardChannel = lib::unsetSettingsKeyboardChannel();
 };
@@ -37,9 +37,6 @@ struct HIDHostSwitcher {
     [[nodiscard]] std::uint32_t hidHostIndexForSetCurrentHost(std::uint32_t remoteFlowChannel,
                                                               bool switchToPeerSlot) const;
 
-    void switchLocalHidFromSetCurrentHost(const std::string& innerPayload, const char* prefix, bool switchToPeerSlot,
-                                          HidSwitchPolicy policy = {});
-
     void switchLocalHidToFlowChannel(std::uint32_t remoteFlowChannel, const char* prefix, bool switchToPeerSlot,
                                      HidSwitchPolicy policy = {});
     void switchForPeer(const HidPeerTarget& target, std::uint32_t remoteFlowChannel, const char* prefix, bool toPeer,
@@ -49,9 +46,7 @@ struct HIDHostSwitcher {
     void refreshDeviceSettings();
     void setPeerKeyboardChannel(std::uint32_t channel);
     void cancelPendingSwitches();
-    void setEnabled(bool enabled);
-
-    void resetDedupState();
+    void setEnabled(bool value);
 
     void pollOwnership(FlowOwnership& ownership, std::uint32_t localSlot, std::ostream& err);
     [[nodiscard]] int ownershipPollMs() const;
@@ -75,28 +70,28 @@ private:
     HidSwitchPolicy _last_hid_switch_policy;
     logi::flow::cli::Clock::time_point _last_hid_switch_at;
     std::uint32_t _peer_keyboard_channel = lib::unsetSettingsKeyboardChannel();
-    bool _enabled = true;
-    bool _allow_fallback = true;
-    bool _had_configured_mouse = false;
+    bool _enabled{true};
+    bool _allow_fallback{true};
+    bool _had_configured_mouse{false};
     struct SwitchOrigin {
         std::string peerId;
-        std::uint64_t connection = 0;
+        std::uint64_t connection{0};
         friend bool operator==(const SwitchOrigin&, const SwitchOrigin&) = default;
     };
 
     std::optional<SwitchOrigin> _last_hid_switch_origin;
     std::uint32_t _last_keyboard_switch_target = lib::unsetSettingsKeyboardChannel();
     struct SwitchJob {
-        std::uint64_t generation = 0;
+        std::uint64_t generation{0};
         std::optional<SwitchOrigin> origin;
-        std::uint32_t mouseTarget = 0;
+        std::uint32_t mouseTarget{0};
         std::uint32_t keyboardTarget = lib::unsetSettingsKeyboardChannel();
         std::string prefix;
         DaemonSettings settings;
         std::string mousePath;
         std::string keyboardPath;
         HidSwitchPolicy policy;
-        bool allowFallback = false;
+        bool allowFallback{false};
     };
     std::mutex _work_mutex;
     std::condition_variable_any _work_ready;
@@ -107,20 +102,20 @@ private:
     struct OwnerProbeRequest {
         std::string path;
         DaemonSettings settings;
-        std::uint64_t revision = 0;
-        std::uint64_t configuration = 0;
+        std::uint64_t revision{0};
+        std::uint64_t configuration{0};
     };
     struct OwnerProbe {
-        std::optional<int> host;
-        std::uint64_t revision = 0;
-        std::uint64_t configuration = 0;
+        std::optional<std::uint32_t> host;
+        std::uint64_t revision{0};
+        std::uint64_t configuration{0};
     };
     std::shared_ptr<std::mutex> _hid_io_mutex = std::make_shared<std::mutex>();
     std::shared_ptr<HidppDiscoveryCache> _owner_discovery_cache = std::make_shared<HidppDiscoveryCache>();
     std::optional<OwnerProbeRequest> _pending_owner_probe;
     std::optional<OwnerProbe> _completed_owner_probe;
-    bool _owner_probe_in_flight = false;
-    Clock::time_point _next_owner_probe{};
+    bool _owner_probe_in_flight{false};
+    Clock::time_point _next_owner_probe;
 
     std::jthread _worker;
 
@@ -130,7 +125,7 @@ private:
     void resolveDevicePaths();
     void queueAsyncHidSwitch(std::uint32_t remoteFlowChannel, const char* prefix, bool switchToPeerSlot,
                              HidSwitchPolicy policy);
-    void queueSwitch(std::optional<SwitchOrigin> origin, std::uint32_t remoteFlowChannel, std::uint32_t mouseTarget,
+    void queueSwitch(std::optional<SwitchOrigin> origin, std::uint32_t remoteFlowChannel, std::uint32_t hidHostIndex,
                      std::uint32_t keyboardTarget, const char* prefix, HidSwitchPolicy policy);
     void resetDedupStateLocked();
     void runWorker(const std::stop_token& stopToken);

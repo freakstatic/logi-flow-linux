@@ -11,9 +11,9 @@ namespace logi::flow::cli {
 UniqueFd openHidraw(const std::string& path, std::ostream* err);
 
 namespace {
-constexpr std::uint8_t kHidppReportLong = 0x11;
-constexpr std::uint8_t kHidppDeviceReceiver = 0xff;
-constexpr std::uint16_t kHidppFeatureChangeHost = 0x1814;
+constexpr std::uint8_t kHidppReportLong{0x11};
+constexpr std::uint8_t kHidppDeviceReceiver{0xff};
+constexpr std::uint16_t kHidppFeatureChangeHost{0x1814};
 
 HidppFeatureProbe probeHidppFeature(int fd, std::uint8_t deviceIndex, int timeoutMs) {
     HidppFeatureProbe probe;
@@ -44,7 +44,7 @@ HidppHostInfo getHidppHostInfo(int fd, std::uint8_t deviceIndex, std::uint8_t fe
         (u8(info.response[3]) & 0xf0) == 0x00) {
         info.valid = true;
         info.numHosts = u8(info.response[4]);
-        if (info.numHosts > 0 && u8(info.response[5]) < info.numHosts)
+        if (info.numHosts > 0 && std::cmp_less(u8(info.response[5]), info.numHosts))
             info.currentHost = u8(info.response[5]);
         info.flags = u8(info.response[6]);
     }

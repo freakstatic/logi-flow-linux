@@ -3,27 +3,28 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <utility>
 
 namespace logi::flow::lib {
 
 namespace {
 
-constexpr std::string_view kSettingsLayout = "horizontal";
-constexpr int kSettingsFieldsLength = 14;
-constexpr std::size_t kSettingsPeerCount = 3;
-constexpr std::array<std::uint8_t, 4> kSettingsFlagsPrefix = {0x01, 0x00, 0x01, 0x01};
-constexpr std::array<std::uint8_t, 8> kUnknownKeyboardLinkToken = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+constexpr std::string_view kSettingsLayout{"horizontal"};
+constexpr int kSettingsFieldsLength{14};
+constexpr std::size_t kSettingsPeerCount{3};
+constexpr std::array<std::uint8_t, 4> kSettingsFlagsPrefix{0x01, 0x00, 0x01, 0x01};
+constexpr std::array<std::uint8_t, 8> kUnknownKeyboardLinkToken{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
 struct SettingsPayloadHeader {
-    std::uint32_t channel = 0;
-    std::uint32_t settingsCounter = 0;
+    std::uint32_t channel{0};
+    std::uint32_t settingsCounter{0};
     std::string layout;
-    int rowsOffset = 0;
+    int rowsOffset{0};
 };
 
 Bytes makeSettingsPayloadPrefix(const ProtocolIdentity& identity, std::uint32_t localChannel,
                                 std::uint32_t settingsCounter, const std::string& layout) {
-    WireWriter payload(identity.device.size() + 2 * sizeof(std::uint32_t) + encodedSizeTWidth(layout.size()) +
+    WireWriter payload(identity.device.size() + (2 * sizeof(std::uint32_t)) + encodedSizeTWidth(layout.size()) +
                        layout.size());
     payload.raw(identity.device);
     payload.be32(flowSlotFromLocalChannel(localChannel));
@@ -82,8 +83,7 @@ bool parseSettingsPayloadHeader(const ProtocolIdentity& context, const Bytes& pa
     if (!header)
         return false;
     const auto& identity = context.device;
-    if (payload.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
-        payload.size() < identity.size() + 8 || payload.substr(0, identity.size()) != identity)
+    if (!std::in_range<int>(payload.size()) || payload.size() < identity.size() + 8 || !payload.starts_with(identity))
         return false;
 
     if (!readNetworkPair(payload, static_cast<int>(identity.size()), &header->channel, &header->settingsCounter))
@@ -148,7 +148,7 @@ void appendFullSettingsRow(Bytes* payload, const std::string& hostName, bool ena
     if (!payload)
         return;
     const std::uint32_t rowChannel = flowSlotFromLocalChannel(channel);
-    WireWriter row(sizeof(std::uint32_t) * 2 + encodedSizeTWidth(hostName.size()) + hostName.size() + 1);
+    WireWriter row((sizeof(std::uint32_t) * 2) + encodedSizeTWidth(hostName.size()) + hostName.size() + 1);
     row.be32(rowChannel);
     row.be32(keyboardChannel);
     row.string(hostName);
@@ -158,7 +158,8 @@ void appendFullSettingsRow(Bytes* payload, const std::string& hostName, bool ena
 
 bool tryParseFullRow(const Bytes& payload, int rowOffset, SettingsRow* row, int* nextCursor) {
     if (!row || !nextCursor || rowOffset < 0 || static_cast<std::size_t>(rowOffset) > payload.size() ||
-        payload.size() - static_cast<std::size_t>(rowOffset) < 9 || rowOffset > INT32_MAX - 9)
+        payload.size() - static_cast<std::size_t>(rowOffset) < 9 ||
+        rowOffset > std::numeric_limits<std::int32_t>::max() - 9)
         return false;
     std::uint32_t channel = 0;
     std::uint32_t keyboardChannel = 0;
@@ -172,9 +173,9 @@ bool tryParseFullRow(const Bytes& payload, int rowOffset, SettingsRow* row, int*
     int enabledOffset = rowOffset + 8;
     if (!readSettingsString(payload, &enabledOffset, &row->hostName))
         return false;
-    if (enabledOffset >= static_cast<int>(payload.size()))
+    if (std::cmp_greater_equal(enabledOffset, payload.size()))
         return false;
-    const std::uint8_t enabled = static_cast<std::uint8_t>(payload[enabledOffset]);
+    const auto enabled = static_cast<std::uint8_t>(payload[enabledOffset]);
     if (enabled > 1)
         return false;
 
@@ -187,7 +188,7 @@ bool tryParseFullRow(const Bytes& payload, int rowOffset, SettingsRow* row, int*
 }
 
 bool parseRowsAtOffset(const Bytes& payload, int startOffset, std::vector<SettingsRow>* parsedRows) {
-    if (!parsedRows || startOffset < 0 || startOffset >= static_cast<int>(payload.size()))
+    if (!parsedRows || startOffset < 0 || std::cmp_greater_equal(startOffset, payload.size()))
         return false;
     std::vector<SettingsRow> candidateRows;
     int cursor = startOffset;
@@ -199,7 +200,7 @@ bool parseRowsAtOffset(const Bytes& payload, int startOffset, std::vector<Settin
         candidateRows.push_back(std::move(row));
         cursor = nextCursor;
     }
-    if (candidateRows.empty() || cursor != static_cast<int>(payload.size()))
+    if (candidateRows.empty() || std::cmp_not_equal(cursor, payload.size()))
         return false;
     *parsedRows = std::move(candidateRows);
     return true;
@@ -250,7 +251,7 @@ void appendSettingsRows(Bytes* payload, const std::vector<SettingsRow>& rows) {
 
 Bytes removalBodyWithIdentity(const ProtocolIdentity& identity, std::uint32_t localChannel, std::uint32_t peerChannel,
                               std::uint32_t settingsCounter) {
-    constexpr const char* kRemoveFromFlow = "--remove-from-flow";
+    constexpr const char* kRemoveFromFlow{"--remove-from-flow"};
 
     auto rows = emptySettingsRows(localChannel, peerChannel);
     if (rows.empty() || localChannel == peerChannel)
@@ -310,7 +311,8 @@ core::Result<HostRemovalSettings> hostRemovalBodiesWithIdentity(
         localHost == targetHost || localChannel == targetChannel || current.senderChannel != localChannel ||
         !validSettingsRows(current.rows))
         return invalid();
-    bool local = false, target = false;
+    bool local = false;
+    bool target = false;
     for (std::size_t i = 0; i < current.rows.size(); ++i) {
         const auto& row = current.rows[i];
         if (row.isCompact || row.hostName.find("--remove") != std::string::npos)

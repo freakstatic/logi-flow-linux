@@ -1,5 +1,6 @@
 #include "logi/flow/ui/EdgeSide.hpp"
 #include "logi/flow/ui/PortalEdgeDetector.hpp"
+#include "logi/flow/ui/PortalPermissionStore.hpp"
 
 #include <QCoreApplication>
 #include <QDBusArgument>
@@ -34,14 +35,16 @@
 #include <limits>
 #include <memory>
 #include <set>
+#include <type_traits>
+#include <utility>
 
 namespace logi::flow::ui {
 struct CaptureZone {
-    uint width = 0, height = 0;
-    int x = 0, y = 0;
+    uint width{0}, height{0};
+    int x{0}, y{0};
 };
 struct CapturePoint {
-    double x = 0, y = 0;
+    double x{0}, y{0};
 };
 using CaptureZones = QList<CaptureZone>;
 using CaptureMaps = QList<QVariantMap>;
@@ -98,75 +101,25 @@ const QString capture = QStringLiteral("org.freedesktop.portal.InputCapture");
 const QString requestInterface = QStringLiteral("org.freedesktop.portal.Request");
 const QString sessionInterface = QStringLiteral("org.freedesktop.portal.Session");
 
-void output(QJsonObject row) {
+void output(const QJsonObject& row) {
     const QByteArray line = QJsonDocument(row).toJson(QJsonDocument::Compact) + '\n';
 
     if (line.size() > 4096 || ::write(STDOUT_FILENO, line.constData(), line.size()) != line.size())
         ::_exit(1);
 }
 
-class PortalPermissionStore {
-public:
-    bool take(QString* token) {
-        const auto config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
-        if (config.isEmpty())
-            return false;
-        const auto directory = config + QStringLiteral("/LogiOptionsLinux/portal-input-capture");
-        if (QFileInfo(directory).isSymLink() || !QDir().mkpath(directory) ||
-            !QFile::setPermissions(directory, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner))
-            return false;
-        _path = directory + QStringLiteral("/restore.json");
-        _lock = std::make_unique<QLockFile>(directory + QStringLiteral("/restore.lock"));
-        _lock->setStaleLockTime(0);
-        if (!_lock->tryLock(0))
-            return false;
-        QFile file(_path);
-        if (!file.exists())
-            return true;
-        if (QFileInfo(file).isSymLink() || !file.open(QIODevice::ReadOnly) || file.size() > 16384)
-            return false;
-        const auto document = QJsonDocument::fromJson(file.readAll());
-        file.close();
-        const auto row = document.object();
-        const auto value = row.value("restore_token");
-        if (row.value("version").toInt() == 1 && value.isString() && valid(value.toString()))
-            *token = value.toString();
-
-        return QFile::remove(_path);
-    }
-    bool replace(const QString& token) {
-        if (!_lock || !_lock->isLocked())
-            return false;
-        if (!token.isEmpty()) {
-            QSaveFile file(_path);
-            const auto bytes =
-                QJsonDocument(QJsonObject{{"version", 1}, {"restore_token", token}}).toJson(QJsonDocument::Compact);
-            if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFile::ReadOwner | QFile::WriteOwner) ||
-                file.write(bytes) != bytes.size() || !file.commit())
-                return false;
-        }
-        _lock.reset();
-        return true;
-    }
-    static bool valid(const QString& token) { return !token.isEmpty() && token.toUtf8().size() <= 4096; }
-
-private:
-    QString _path;
-    std::unique_ptr<QLockFile> _lock;
-};
-
 class EiReceiver {
 public:
-    static constexpr int kEventDisconnect = 2;
-    static constexpr int kEventSeatAdded = 3;
-    static constexpr int kEventSeatRemoved = 4;
-    static constexpr int kEventDeviceAdded = 5;
-    static constexpr int kEventDeviceRemoved = 6;
-    static constexpr int kEventDeviceStartEmulating = 200;
+    static constexpr int kEventDisconnect{2};
+    static constexpr int kEventSeatAdded{3};
+    static constexpr int kEventSeatRemoved{4};
+    static constexpr int kEventDeviceAdded{5};
+    static constexpr int kEventDeviceRemoved{6};
+    static constexpr int kEventDeviceStartEmulating{200};
 
-    static constexpr int kCapPointer = 1;
-    static constexpr int kCapButton = 16;
-    static constexpr int kCapScroll = 32;
+    static constexpr int kCapPointer{1};
+    static constexpr int kCapButton{16};
+    static constexpr int kCapScroll{32};
 
     ~EiReceiver() {
         if (_context)
@@ -177,26 +130,19 @@ public:
             ::close(fd);
             return false;
         }
-#define EI_RESOLVE(member, symbol)                                         \
-    member = reinterpret_cast<decltype(member)>(_library.resolve(symbol)); \
-    if (!member) {                                                         \
-        ::close(fd);                                                       \
-        return false;                                                      \
-    }
-        EI_RESOLVE(_new, "ei_new_receiver")
-        EI_RESOLVE(_unref, "ei_unref")
-        EI_RESOLVE(_name, "ei_configure_name")
-        EI_RESOLVE(_setup, "ei_setup_backend_fd")
-        EI_RESOLVE(_dispatch, "ei_dispatch")
-        EI_RESOLVE(_event, "ei_get_event")
-        EI_RESOLVE(_type, "ei_event_get_type")
-        EI_RESOLVE(_seat, "ei_event_get_seat")
-        EI_RESOLVE(_device, "ei_event_get_device")
-        EI_RESOLVE(_release_event, "ei_event_unref")
-        EI_RESOLVE(_seat_has, "ei_seat_has_capability")
-        EI_RESOLVE(_device_has, "ei_device_has_capability")
-        EI_RESOLVE(_bind, "ei_seat_bind_capabilities")
-#undef EI_RESOLVE
+        const auto resolve = [&](auto& member, const char* symbol) -> bool {
+            member = reinterpret_cast<std::remove_reference_t<decltype(member)>>(_library.resolve(symbol));
+            return member != nullptr;
+        };
+        if (!resolve(_new, "ei_new_receiver") || !resolve(_unref, "ei_unref") || !resolve(_name, "ei_configure_name") ||
+            !resolve(_setup, "ei_setup_backend_fd") || !resolve(_dispatch, "ei_dispatch") ||
+            !resolve(_event, "ei_get_event") || !resolve(_type, "ei_event_get_type") ||
+            !resolve(_seat, "ei_event_get_seat") || !resolve(_device, "ei_event_get_device") ||
+            !resolve(_release_event, "ei_event_unref") || !resolve(_seat_has, "ei_seat_has_capability") ||
+            !resolve(_device_has, "ei_device_has_capability") || !resolve(_bind, "ei_seat_bind_capabilities")) {
+            ::close(fd);
+            return false;
+        }
         _get_fd = reinterpret_cast<decltype(_get_fd)>(_library.resolve("ei_get_fd"));
         _context = _new(nullptr);
         if (!_context) {
@@ -242,22 +188,22 @@ public:
 
 private:
     QLibrary _library{QStringLiteral("libei.so.1")};
-    void* _context = nullptr;
+    void* _context{nullptr};
     std::set<void*> _pointers;
-    void* (*_new)(void*) = nullptr;
-    void* (*_unref)(void*) = nullptr;
-    void (*_name)(void*, const char*) = nullptr;
-    int (*_setup)(void*, int) = nullptr;
-    int (*_get_fd)(void*) = nullptr;
-    void (*_dispatch)(void*) = nullptr;
-    void* (*_event)(void*) = nullptr;
-    int (*_type)(void*) = nullptr;
-    void* (*_seat)(void*) = nullptr;
-    void* (*_device)(void*) = nullptr;
-    void* (*_release_event)(void*) = nullptr;
-    bool (*_seat_has)(void*, int) = nullptr;
-    bool (*_device_has)(void*, int) = nullptr;
-    void (*_bind)(void*, ...) = nullptr;
+    void* (*_new)(void*){nullptr};
+    void* (*_unref)(void*){nullptr};
+    void (*_name)(void*, const char*){nullptr};
+    int (*_setup)(void*, int){nullptr};
+    int (*_get_fd)(void*){nullptr};
+    void (*_dispatch)(void*){nullptr};
+    void* (*_event)(void*){nullptr};
+    int (*_type)(void*){nullptr};
+    void* (*_seat)(void*){nullptr};
+    void* (*_device)(void*){nullptr};
+    void* (*_release_event)(void*){nullptr};
+    bool (*_seat_has)(void*, int){nullptr};
+    bool (*_device_has)(void*, int){nullptr};
+    void (*_bind)(void*, ...){nullptr};
 };
 
 }
@@ -294,13 +240,13 @@ public:
                 stop(tr("Portal parent disconnected; disarmed"));
                 return;
             }
-            _input.append(buffer, int(count));
+            _input.append(buffer, static_cast<int>(count));
             if (_input.size() > 256) {
                 stop(tr("Invalid portal command; disarmed"));
                 return;
             }
             while (_input.contains('\n') && !_stopping) {
-                const int end = _input.indexOf('\n');
+                const qsizetype end = _input.indexOf('\n');
                 const auto command = _input.left(end);
                 _input.remove(0, end + 1);
                 if (command == "CANCEL")
@@ -314,7 +260,7 @@ public:
                     const auto configuration = parts.value(1).toUInt(&ok);
                     QVector<int> sides;
                     bool valid = parts.size() == 3 && ok && configuration > _configuration &&
-                                 configuration <= (std::numeric_limits<uint>::max() - 4u) / 4u;
+                                 configuration <= (std::numeric_limits<uint>::max() - 4U) / 4U;
                     if (parts.value(2) != "-") {
                         for (const auto& value : parts.value(2).split(',')) {
                             const int side = value.toInt(&ok);
@@ -392,8 +338,8 @@ public:
                               const auto results = qdbus_cast<QVariantMap>(reply.arguments().value(0));
                               if (!acceptSession(results))
                                   return;
-                              QVariantMap options{{"capabilities", uint(2)},
-                                                  {"persist_mode", uint(_remember_permission ? 2 : 0)}};
+                              QVariantMap options{{"capabilities", 2U},
+                                                  {"persist_mode", static_cast<uint>(_remember_permission ? 2 : 0)}};
                               if (_remember_permission) {
                                   QString restore;
                                   if (!_permissions.take(&restore)) {
@@ -412,7 +358,7 @@ public:
                      if (_remember_permission)
                          status(tr("Desktop InputCapture v1: approval lasts only for this running session"));
                      request(QStringLiteral("CreateSession"),
-                             {QString(), QVariantMap{{"session_handle_token", token()}, {"capabilities", uint(2)}}});
+                             {QString(), QVariantMap{{"session_handle_token", token()}, {"capabilities", 2U}}});
                  }
              });
     }
@@ -480,18 +426,18 @@ private slots:
             QVector<QRect> parsedZones;
             parsedZones.reserve(zones.size());
             for (const auto& zone : zones) {
-                if (zone.width < 2 || zone.height < 2 || zone.width > uint(std::numeric_limits<int>::max()) ||
-                    zone.height > uint(std::numeric_limits<int>::max())) {
+                if (zone.width < 2 || zone.height < 2 || !std::in_range<int>(zone.width) ||
+                    !std::in_range<int>(zone.height)) {
                     stop(tr("Invalid portal screen geometry"));
                     return;
                 }
 
-                if (qint64(zone.x) + zone.width > std::numeric_limits<int>::max() ||
-                    qint64(zone.y) + zone.height > std::numeric_limits<int>::max()) {
+                if (static_cast<qint64>(zone.x) + zone.width > std::numeric_limits<int>::max() ||
+                    static_cast<qint64>(zone.y) + zone.height > std::numeric_limits<int>::max()) {
                     stop(tr("Portal zone coordinates exceed supported bounds"));
                     return;
                 }
-                parsedZones.append(QRect(zone.x, zone.y, int(zone.width), int(zone.height)));
+                parsedZones.append(QRect(zone.x, zone.y, static_cast<int>(zone.width), static_cast<int>(zone.height)));
             }
             if (!validPortalZones(parsedZones) || results.value("zone_set").userType() != QMetaType::UInt ||
                 portalBarriers(parsedZones, _side).isEmpty()) {
@@ -673,13 +619,17 @@ private:
         call(capture, QStringLiteral("Disable"), sessionArgs(), [this](const QDBusMessage&) { completePause(); });
     }
     void releaseCycle(const CapturePoint& point) {
+        if (!_activation)
+            return;
         _cycle_cleanup = true;
         QVariantMap options{{"activation_id", *_activation}};
         if (_guard_return) {
             const double marginX = std::min(32, _active_zone.width() / 2);
             const double marginY = std::min(32, _active_zone.height() / 2);
-            CapturePoint inside{std::clamp(point.x, double(_active_zone.left()), double(_active_zone.right())),
-                                std::clamp(point.y, double(_active_zone.top()), double(_active_zone.bottom()))};
+            CapturePoint inside{std::clamp(point.x, static_cast<double>(_active_zone.left()),
+                                           static_cast<double>(_active_zone.right())),
+                                std::clamp(point.y, static_cast<double>(_active_zone.top()),
+                                           static_cast<double>(_active_zone.bottom()))};
             if (_side == 0)
                 inside.x = _active_zone.left() + marginX;
             if (_side == 1)
@@ -716,15 +666,15 @@ private:
              });
     }
     static QString token() { return QStringLiteral("flow_") + QUuid::createUuid().toString(QUuid::Id128); }
-    void cycleOutput(QJsonObject row) {
+    void cycleOutput(QJsonObject row) const {
         if (_configuration) {
             row.insert("configuration", QString::number(_configuration));
             if (row.value("event") == "edge" || row.value("event") == "guarded") {
                 if (const auto edgeSide = toEdgeSide(_side))
-                    row.insert("barrierId", double(portalBarrierId(_configuration, *edgeSide)));
+                    row.insert("barrierId", static_cast<double>(portalBarrierId(_configuration, *edgeSide)));
             }
         }
-        output(std::move(row));
+        output(row);
     }
     void installBarriers() {
         CaptureMaps barriers;
@@ -758,7 +708,7 @@ private:
     }
     QVariantList sessionArgs() const { return {QVariant::fromValue(QDBusObjectPath(_session)), QVariantMap()}; }
     void status(const QString& text) { output({{"event", "status"}, {"message", text.left(1024)}}); }
-    void call(const QString& interface, const QString& method, QVariantList args, Completion complete,
+    void call(const QString& interface, const QString& method, const QVariantList& args, Completion complete,
               const QString& path = object, bool cleanup = false) {
         if (_finished || (!cleanup && _stopping))
             return;
@@ -901,38 +851,38 @@ private:
     }
     int _side;
     QVector<int> _sides;
-    uint _configuration = 0;
-    bool _reconfiguring = false;
-    bool _pause_after_configuration = false;
+    uint _configuration{0};
+    bool _reconfiguring{false};
+    bool _pause_after_configuration{false};
     bool _continuous = false, _paused = false, _cycle_cleanup = false, _guard_return = false;
-    bool _remember_permission = false;
-    bool _prepare_only = false;
-    bool _hold_requested = false;
-    PortalPermissionStore _permissions;
-    quint64 _cycle_generation = 0;
+    bool _remember_permission{false};
+    bool _prepare_only{false};
+    bool _hold_requested{false};
+    PortalPermissionStore _permissions{QStringLiteral("portal-input-capture")};
+    quint64 _cycle_generation{0};
     QByteArray _input;
     QString _bus_name, _session;
     std::unique_ptr<QDBusConnection> _bus;
     std::unique_ptr<EiReceiver> _receiver;
     std::unique_ptr<QSocketNotifier> _eis_notifier;
     QTimer _deadline, _capture_limit, _heartbeat, _eis_timer, _pointer_resume_limit;
-    bool _pointer_missing = false;
+    bool _pointer_missing{false};
     QMap<QString, QString> _requests;
     QMap<QString, QDBusMessage> _early;
     struct InstalledBarrier {
-        int side = -1;
+        int side{-1};
         QRect zone;
     };
     QVector<QRect> _zones;
     QRect _active_zone;
     QHash<uint, InstalledBarrier> _installed_barriers;
-    uint _next_extra_barrier_id = kPortalExtraBarrierBase;
-    uint _zone_set = 0;
+    uint _next_extra_barrier_id{kPortalExtraBarrierBase};
+    uint _zone_set{0};
     std::optional<uint> _activation;
     std::optional<uint> _last_released;
     std::optional<double> _candidate;
-    bool _have_zone = false, _setup = false, _enable_requested = false, _armed = false;
-    bool _stopping = false, _finished = false, _cleanup_ok = true, _confirmed = false;
+    bool _have_zone{false}, _setup{false}, _enable_requested{false}, _armed{false};
+    bool _stopping{false}, _finished{false}, _cleanup_ok{true}, _confirmed{false};
 };
 
 int runPortalEdgeHelper(int side, bool continuous, bool guardReturn, bool rememberPermission, bool prepareOnly) {

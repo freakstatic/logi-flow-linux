@@ -13,7 +13,7 @@ enum class DevicePacketProfile {
 };
 
 struct DeviceConnectInfo {
-    std::uint32_t channel = 0;
+    std::uint32_t channel{0};
     std::string hostName;
 };
 

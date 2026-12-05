@@ -68,7 +68,7 @@ std::vector<PeerStatus> parsePeers(const QMap<QString, QString>& fields) {
         const auto& name = it.key();
         if (!name.startsWith("peer"))
             continue;
-        const int dot = name.indexOf('.', 4);
+        const qsizetype dot = name.indexOf('.', 4);
         if (dot < 0 || (name.mid(dot + 1) != "host" && name.mid(dot + 1) != "address" && name.mid(dot + 1) != "id" &&
                         name.mid(dot + 1) != "hostHex"))
             continue;
@@ -150,7 +150,7 @@ std::optional<DaemonStatus> parseDaemonStatus(const QString& response) {
                 return std::nullopt;
         bool countValid = false;
         const auto count = fields.value("peerCount").toInt(&countValid);
-        if (!countValid || count < 0 || count > 2 || size_t(count) != status.peers.size() ||
+        if (!countValid || count < 0 || count > 2 || static_cast<std::size_t>(count) != status.peers.size() ||
             status.daemonInstance.isEmpty())
             return std::nullopt;
         static const QRegularExpression indexedField("^peer([0-9]+)\\.");
@@ -242,12 +242,12 @@ StatusEvents DaemonStatusModel::accept(DaemonStatus status) {
             if (peer.flow.move) {
                 if (known && !_suppress_next_events && peer.flow.move->sequence > cursor.move)
                     event.move = peer.flow.move;
-                cursor.move = std::max(cursor.move, quint64(peer.flow.move->sequence));
+                cursor.move = std::max(cursor.move, static_cast<quint64>(peer.flow.move->sequence));
             }
             if (peer.flow.acknowledgement) {
                 if (known && !_suppress_next_events && peer.flow.acknowledgement->sequence > cursor.ack)
                     event.acknowledgement = peer.flow.acknowledgement;
-                cursor.ack = std::max(cursor.ack, quint64(peer.flow.acknowledgement->sequence));
+                cursor.ack = std::max(cursor.ack, static_cast<quint64>(peer.flow.acknowledgement->sequence));
             }
             if (event.move || event.acknowledgement)
                 events.peers.push_back(std::move(event));

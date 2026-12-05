@@ -57,7 +57,7 @@ void checkInputDevicePermissions(std::ostream& out) {
     bool foundReadableEventNode = false;
     for (std::filesystem::directory_iterator it(inputDir, ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = it->path().filename().string();
-        if (name.rfind("event", 0) != 0)
+        if (!name.starts_with("event"))
             continue;
         foundEventNode = true;
         if (access(it->path().c_str(), R_OK) == 0) {
@@ -125,7 +125,8 @@ std::optional<bool> promptForLinkDevice(bool defaultEnabled, std::istream& in, s
     }
 }
 
-ConfiguredFlowDevice makeConfiguredDevice(const HidRawDeviceInfo& device, std::optional<int> channel = std::nullopt) {
+ConfiguredFlowDevice makeConfiguredDevice(const HidRawDeviceInfo& device,
+                                          std::optional<std::uint32_t> channel = std::nullopt) {
     ConfiguredFlowDevice result;
     result.path = device.path;
     result.hidName = device.hidName;
@@ -153,7 +154,7 @@ int runSetup(const SetupOptions& options, SetupRuntime& runtime, std::istream& i
         *startDaemon = false;
     const bool dryRun = options.dryRun;
     const bool disableLinkDevice = options.disableLinkDevice;
-    const std::optional<int> requestedChannel = options.channel;
+    const std::optional<std::uint32_t> requestedChannel = options.channel;
 
     const std::string& settingsPath = runtime.settingsPath;
     DaemonSettings settings = runtime.settings;
@@ -243,7 +244,7 @@ int runSetup(const SetupOptions& options, SetupRuntime& runtime, std::istream& i
 
     if (selectedMouse) {
         const auto& mouse = devices[*selectedMouse];
-        std::optional<int> flowChannel = requestedChannel;
+        std::optional<std::uint32_t> flowChannel = requestedChannel;
         std::string inferenceMessage;
         if (!flowChannel && mouseWasSelected && runtime.inferFlowChannel)
             flowChannel = runtime.inferFlowChannel(mouse.path, 1000, &err, &inferenceMessage);
@@ -254,13 +255,13 @@ int runSetup(const SetupOptions& options, SetupRuntime& runtime, std::istream& i
             out << "Could not infer the Flow channel";
             if (!inferenceMessage.empty())
                 out << " (" << inferenceMessage << ")";
-            out << ". Enter a channel in the range 0..255: " << std::flush;
+            out << ". Enter a 0-based Flow protocol slot (0 = Easy-Switch 1, range 0..255): " << std::flush;
             std::string response;
             if (!std::getline(in, response))
                 return 2;
             const auto parsed = parseInt(trim(response));
             if (parsed && *parsed >= 0 && *parsed <= 255)
-                flowChannel = parsed;
+                flowChannel = static_cast<std::uint32_t>(*parsed);
         }
         if (!flowChannel && mouseWasSelected && !dryRun) {
             err << "Could not determine the Flow channel for " << mouse.path
@@ -315,13 +316,8 @@ int runSetup(const SetupOptions& options, SetupRuntime& runtime, std::istream& i
     if (runtime.reportInputDevicePermissions)
         runtime.reportInputDevicePermissions(out);
 
-    if (options.start) {
-        if (startDaemon != nullptr)
-            *startDaemon = true;
-    } else if (interactive && confirmStart(in, out)) {
-        if (startDaemon != nullptr)
-            *startDaemon = true;
-    }
+    if ((options.start || (interactive && confirmStart(in, out))) && startDaemon != nullptr)
+        *startDaemon = true;
     return 0;
 }
 

@@ -12,12 +12,12 @@ namespace logi::flow::cli {
 
 struct Peer {
     std::string address;
-    std::uint16_t port = 0;
+    std::uint16_t port{0};
     std::string hostName;
     std::optional<std::uint32_t> flowChannel;
     std::string packetClass;
     std::string keyId;
-    int packetSize = 0;
+    int packetSize{0};
 };
 
 [[nodiscard]] std::vector<Peer> scanPeers(const std::string& bindAddress, const std::string& broadcastAddress,

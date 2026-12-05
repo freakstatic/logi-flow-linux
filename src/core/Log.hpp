@@ -19,18 +19,18 @@ enum class Level {
     Off = 5,
 };
 
-#ifndef LOGI_FLOW_LOG_LEVEL
-#if defined(NDEBUG)
-#define LOGI_FLOW_LOG_LEVEL 2
+#ifdef LOGI_FLOW_LOG_LEVEL
+inline constexpr Level kDefaultLevel{static_cast<Level>(LOGI_FLOW_LOG_LEVEL)};
+#elif defined(NDEBUG)
+inline constexpr Level kDefaultLevel{Level::Info};
 #else
-#define LOGI_FLOW_LOG_LEVEL 1
-#endif
+inline constexpr Level kDefaultLevel{Level::Debug};
 #endif
 
 namespace detail {
 
 inline std::atomic<Level>& mutableLevel() {
-    static std::atomic<Level> level{Level{LOGI_FLOW_LOG_LEVEL}};
+    static std::atomic<Level> level{kDefaultLevel};
     return level;
 }
 
@@ -66,7 +66,7 @@ inline void emit(Level level, Parts&&... parts) {
     message << '[' << levelTag(level) << "] ";
     (message << ... << std::forward<Parts>(parts));
     message << '\n';
-    std::lock_guard<std::mutex> guard{mutex()};
+    std::scoped_lock guard{mutex()};
     std::cerr << message.str();
 }
 

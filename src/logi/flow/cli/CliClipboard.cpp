@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 
 #include <set>
+#include <utility>
 
 namespace logi::flow::cli {
 
@@ -109,8 +110,8 @@ Bytes sendClipboardFileControlFrames(AsyncSessionWriter& transport, const Bytes&
             return {"error cannot open regular clipboard file\n"};
         if (!S_ISREG(st.st_mode))
             return {"error clipboard file transfer supports regular files only: " + path + "\n"};
-        if (st.st_size < 0 || static_cast<std::uint64_t>(st.st_size) > logi::flow::lib::kMaxClipboardFileSize ||
-            static_cast<std::uint64_t>(st.st_size) > logi::flow::lib::kMaxClipboardTransferSize - totalFileSize)
+        if (st.st_size < 0 || std::cmp_greater(st.st_size, logi::flow::lib::kMaxClipboardFileSize) ||
+            std::cmp_greater(st.st_size, logi::flow::lib::kMaxClipboardTransferSize - totalFileSize))
             return {"error clipboard file set exceeds size limit\n"};
         totalFileSize += static_cast<std::uint64_t>(st.st_size);
         logi::flow::lib::FileDescriptor desc;

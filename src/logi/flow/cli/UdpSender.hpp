@@ -11,13 +11,13 @@
 namespace logi::flow::cli {
 
 struct UdpSender {
-    const int& localChannel;
+    const std::uint32_t& localChannel;
     const Bytes& bootstrapKeyId;
     const Bytes& bootstrapKey;
     std::string& error;
     const std::string& localHostName;
     const std::string& broadcastAddress;
-    lib::ProtocolIdentity protocolIdentity = {lib::defaultDeviceIdentity(), {}};
+    lib::ProtocolIdentity protocolIdentity{lib::defaultDeviceIdentity(), {}};
 
     void sendUdpPayload(const std::string& address, std::uint16_t port, const Bytes& frame);
 

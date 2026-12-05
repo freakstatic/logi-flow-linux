@@ -17,7 +17,7 @@ public:
     SecureBytes(const char* s, std::size_t n) : _data(s, n) {}
     explicit SecureBytes(std::string_view sv) : _data(sv) {}
 
-    SecureBytes(std::string&& s) noexcept : _data(std::move(s)) { cleanseString(s); }
+    explicit SecureBytes(std::string&& s) noexcept : _data(std::move(s)) { cleanseString(s); }
 
     SecureBytes(const SecureBytes&) = delete;
     SecureBytes& operator=(const SecureBytes&) = delete;
@@ -101,6 +101,7 @@ public:
 
 private:
     static void cleanseString(std::string& s) noexcept {
+        s.clear();
         const std::size_t cap = s.capacity();
         if (cap > 0) {
             s.resize(cap, '\0');

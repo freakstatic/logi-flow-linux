@@ -1,6 +1,7 @@
 #include "logi/flow/cli/CliServeConfig.hpp"
 
 #include "logi/flow/cli/CliCommon.hpp"
+#include "logi/flow/cli/CliOptionParser.hpp"
 #include "logi/flow/cli/CliUsage.hpp"
 #include "logi/flow/cli/HidSwitch.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
@@ -27,13 +28,13 @@ std::string hidrawUniqForPath(const std::string& path) {
     return {};
 }
 
-std::optional<int> fallbackFlowChannel(const ServeConfig& cfg) {
+std::optional<std::uint32_t> fallbackFlowChannel(const ServeConfig& cfg) {
     if (cfg.daemonSettings.flowDevice.has_value() &&
         cfg.daemonSettings.flowDevice.value().lastKnownFlowChannel.has_value()) {
         return cfg.daemonSettings.flowDevice.value().lastKnownFlowChannel;
     }
     if (cfg.peerState.valid)
-        return static_cast<int>(cfg.peerState.localChannel);
+        return cfg.peerState.localChannel;
     return std::nullopt;
 }
 
@@ -44,6 +45,34 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
 
     if (rejectRemovedLocalChannel(args, err))
         return std::nullopt;
+
+    if (hasArg(args, "--auto-flow-channel")) {
+        err << "--auto-flow-channel was removed; omit --flow-channel and pass --flow-device to read Easy-Switch\n";
+        return std::nullopt;
+    }
+
+    Args optionArgs = args;
+    if (!optionArgs.empty() && optionArgs.front() == "serve-peer")
+        optionArgs.erase(optionArgs.begin());
+    std::string optionError;
+    if (!parseCliOptions(optionArgs,
+                         {{"--bind", true},
+                          {"--peer", true},
+                          {"--broadcast", true},
+                          {"--timeout-ms", true},
+                          {"--forever", false},
+                          {"--state-file", true},
+                          {"--flow-device", true},
+                          {"--manual-advertise", false},
+                          {"--no-reconnect", false},
+                          {"--local-hostname", true},
+                          {"--flow-channel", true},
+                          {"--control-port", true},
+                          {"--control-bind", true}},
+                         false, "serve-peer", &optionError)) {
+        err << optionError << "\n";
+        return std::nullopt;
+    }
 
     cfg.bindAddress = argValue(args, "--bind");
     if (cfg.bindAddress.empty())
@@ -134,11 +163,6 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
     if (cfg.localHostName.empty())
         cfg.localHostName = systemHostName();
 
-    if (hasArg(args, "--auto-flow-channel")) {
-        err << "--auto-flow-channel was removed; omit --flow-channel and pass --flow-device to read Easy-Switch\n";
-        return std::nullopt;
-    }
-
     const std::string flowChannelArg = flowChannelValue(args);
     if (!flowChannelArg.empty()) {
         if (flowChannelArg == "auto") {
@@ -147,10 +171,10 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
         }
         auto v = parseInt(flowChannelArg);
         if (!v || *v < 0 || *v > 255) {
-            err << "invalid --flow-channel; use 0..255\n";
+            err << "invalid --flow-channel; use 0..255 (0-based protocol slot, e.g. 0 = Easy-Switch 1)\n";
             return std::nullopt;
         }
-        cfg.localChannel = *v;
+        cfg.localChannel = static_cast<std::uint32_t>(*v);
     } else {
         if (cfg.flowDevicePath.empty()) {
             err << "missing Flow channel; pass --flow-channel N, --flow-device /dev/hidrawN, or configure one with "
@@ -199,8 +223,7 @@ std::optional<ServeConfig> parseServeConfig(const Args& args, std::ostream& out,
 std::string formatServeConfigBanner(const ServeConfig& cfg) {
     std::ostringstream out;
     out << (cfg.manualAdvertise ? "listening as " : "advertising/listening as ") << cfg.localHostName
-        << " flowChannel=" << cfg.localChannel
-        << " flowSlot=" << flowSlotFromLocalChannel(static_cast<std::uint32_t>(cfg.localChannel));
+        << " flowChannel=" << cfg.localChannel << " flowSlot=" << flowSlotFromLocalChannel(cfg.localChannel);
     std::error_code removeGuardEc;
     const bool removePending =
         !cfg.removeGuardFile.empty() && std::filesystem::exists(cfg.removeGuardFile, removeGuardEc) && !removeGuardEc;

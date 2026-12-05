@@ -5,27 +5,38 @@
 #include "logi/flow/ui/PeerPlacement.hpp"
 
 #include <QHBoxLayout>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPen>
+#include <QPixmap>
 #include <QStyle>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 namespace logi::flow::ui {
 
 TopologyCanvas::HostCardWidgets TopologyCanvas::makeHostCard(const QString& accentObjectName, bool draggable) {
     auto* card = draggable ? static_cast<QFrame*>(new DraggableHostCard) : new QFrame;
     card->setObjectName(accentObjectName);
-    card->setMinimumSize(200, 156);
-    card->setMaximumWidth(340);
-    card->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    card->setMinimumSize(204, 164);
+    card->setMaximumSize(204, 164);
+    card->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 
     auto* cardLayout = new QVBoxLayout(card);
-    cardLayout->setContentsMargins(14, 12, 14, 16);
-    cardLayout->setSpacing(8);
+    cardLayout->setContentsMargins(14, 10, 10, 14);
+    cardLayout->setSpacing(6);
 
-    auto* role = new QLabel(accentObjectName == "hostCardAccent" ? tr("THIS COMPUTER")
-                            : draggable                          ? tr("FLOW PEER")
-                                                                 : tr("SAVED PEER"));
+    const bool isLocal = accentObjectName == "hostCardAccent";
+    auto* role = new QLabel(isLocal ? tr("THIS COMPUTER") : draggable ? tr("FLOW PEER") : tr("SAVED PEER"));
     role->setObjectName("hostCardRole");
     role->setAlignment(Qt::AlignCenter);
+
+    auto* icon = new QLabel;
+    icon->setObjectName("hostCardIcon");
+    icon->setAlignment(Qt::AlignCenter);
+    icon->setFixedHeight(22);
+    icon->setPixmap(monitorGlyphPixmap(isLocal ? QColor("#e2e5ec") : QColor("#b8beca")));
 
     auto* title = new QLabel;
     title->setObjectName("hostCardTitle");
@@ -44,45 +55,62 @@ TopologyCanvas::HostCardWidgets TopologyCanvas::makeHostCard(const QString& acce
     state->setObjectName("hostCardState");
     state->setAlignment(Qt::AlignCenter);
 
+    auto* headerRow = new QHBoxLayout;
+    headerRow->setContentsMargins(0, 0, 0, 0);
+    headerRow->setSpacing(0);
+    headerRow->addSpacing(24);
+    headerRow->addStretch();
+    headerRow->addWidget(role, 0, Qt::AlignVCenter);
+    headerRow->addStretch();
+
+    QPushButton* menuButton = nullptr;
     if (draggable) {
-        for (auto* label : {role, title, detail, state})
+        menuButton = new QPushButton(QStringLiteral("⋮"));
+        menuButton->setObjectName("cardMenuButton");
+        menuButton->setFixedSize(24, 24);
+        menuButton->setCursor(Qt::PointingHandCursor);
+        menuButton->setAccessibleName(tr("Computer actions"));
+        menuButton->setToolTip(tr("Switching edge, enable/disable, or remove"));
+        headerRow->addWidget(menuButton, 0, Qt::AlignRight | Qt::AlignTop);
+    } else {
+        headerRow->addSpacing(24);
+    }
+    cardLayout->addLayout(headerRow);
+
+    if (draggable) {
+        for (auto* label : {role, icon, title, detail, state})
             label->setAttribute(Qt::WA_TransparentForMouseEvents);
     }
 
-    cardLayout->addStretch();
-    cardLayout->addWidget(role);
+    cardLayout->addWidget(icon, 0, Qt::AlignHCenter);
     cardLayout->addWidget(title);
     cardLayout->addWidget(detail);
+    cardLayout->addStretch(1);
     cardLayout->addWidget(state, 0, Qt::AlignHCenter);
-    cardLayout->addStretch();
 
-    return {card, title, detail, state};
+    return {card, role, icon, title, detail, state, menuButton};
 }
 
 TopologyCanvas::TopologyCanvas(QWidget* parent) : QFrame(parent) {
     setObjectName("flowCanvas");
     auto* flowCanvasLayout = new QVBoxLayout(this);
-    flowCanvasLayout->setContentsMargins(20, 18, 20, 18);
-    flowCanvasLayout->setSpacing(14);
-
-    auto* flowHeading = new QLabel(tr("Your computers"));
-    flowHeading->setObjectName("sectionTitle");
-    flowCanvasLayout->addWidget(flowHeading, 0, Qt::AlignLeft);
+    flowCanvasLayout->setContentsMargins(22, 22, 22, 22);
+    flowCanvasLayout->setSpacing(0);
 
     _placement_label = new QLabel(tr("Drag the peer card to choose a switching edge."));
     _placement_label->setObjectName("metricMeta");
     _placement_label->setWordWrap(true);
-    flowCanvasLayout->addWidget(_placement_label);
 
-    auto* hostRow = new QHBoxLayout;
-    hostRow->setSpacing(22);
+    flowCanvasLayout->addStretch(1);
+
+    _host_row_layout = new QHBoxLayout;
+    _host_row_layout->setSpacing(0);
 
     _primary_peer_card = makeHostCard("peerCardMuted", true);
     _secondary_peer_card = makeHostCard("peerCardMuted", true);
     _secondary_peer_card.frame->hide();
 
-    for (auto* frame : {_primary_peer_card.frame, _secondary_peer_card.frame}) {
-        auto* card = static_cast<DraggableHostCard*>(frame);
+    for (auto* card : {_primary_peer_card.frame, _secondary_peer_card.frame}) {
         card->setToolTip(tr("Drag around This computer to choose the Flow trigger edge"));
         card->setFocusPolicy(Qt::StrongFocus);
         card->setAccessibleName(tr("Peer placement and controls"));
@@ -145,13 +173,22 @@ TopologyCanvas::TopologyCanvas(QWidget* parent) : QFrame(parent) {
     _topology_cluster_layout->addWidget(_peer_cards_container, 1);
     _topology_cluster_layout->addWidget(_connection_widget);
     _topology_cluster_layout->addWidget(_local_card.frame, 1);
-    hostRow->addLayout(_topology_cluster_layout, 1);
+    _host_row_layout->addLayout(_topology_cluster_layout, 1);
 
     _multi_peer_layout = new QGridLayout;
-    _multi_peer_layout->setSpacing(12);
-    hostRow->addLayout(_multi_peer_layout, 1);
+    _multi_peer_layout->setContentsMargins(0, 0, 0, 0);
+    _multi_peer_layout->setHorizontalSpacing(6);
+    _multi_peer_layout->setVerticalSpacing(6);
+    auto* multiPeerRow = new QHBoxLayout;
+    multiPeerRow->setContentsMargins(0, 0, 0, 0);
+    multiPeerRow->setSpacing(0);
+    multiPeerRow->addStretch(1);
+    multiPeerRow->addLayout(_multi_peer_layout, 0);
+    multiPeerRow->addStretch(1);
+    _host_row_layout->addLayout(multiPeerRow, 0);
 
-    flowCanvasLayout->addLayout(hostRow);
+    flowCanvasLayout->addLayout(_host_row_layout);
+    flowCanvasLayout->addStretch(1);
 }
 
 void TopologyCanvas::activateMultiPeerLayout() {
@@ -159,19 +196,179 @@ void TopologyCanvas::activateMultiPeerLayout() {
         return;
     _multi_peer_layout_active = true;
     _peer_cards_container->hide();
+    _connection_widget->hide();
+    if (_host_row_layout) {
+        _host_row_layout->setStretch(0, 0);
+        _host_row_layout->setStretch(1, 1);
+    }
+    if (_header_actions_layout)
+        _header_actions_layout->addWidget(_advertise_btn, 0, Qt::AlignVCenter);
     _multi_peer_layout->addWidget(_local_card.frame, 2, 2, Qt::AlignCenter);
-    _multi_peer_layout->addWidget(_connection_widget, 7, 0, 1, 5, Qt::AlignCenter);
+    refreshConnectorSpacing();
+    update();
 }
 
 void TopologyCanvas::restoreLegacyLayout() {
     if (!_multi_peer_layout_active)
         return;
     _multi_peer_layout_active = false;
+    _peer_connectors = {};
+    if (_host_row_layout) {
+        _host_row_layout->setStretch(0, 1);
+        _host_row_layout->setStretch(1, 0);
+    }
     _peer_cards_layout->addWidget(_primary_peer_card.frame);
     _peer_cards_layout->addWidget(_secondary_peer_card.frame);
+    _connection_bridge_layout->insertWidget(1, _advertise_btn, 0, Qt::AlignCenter);
     _topology_cluster_layout->addWidget(_peer_cards_container, 1);
     _topology_cluster_layout->addWidget(_connection_widget);
     _topology_cluster_layout->addWidget(_local_card.frame, 1);
+    refreshConnectorSpacing();
+    update();
+}
+
+void TopologyCanvas::setLocalCardVisualState(bool cursorHere) const {
+    setDynamicPropertyIfChanged(_local_card.frame, "cursorHere", cursorHere);
+    if (_local_card.icon)
+        _local_card.icon->setPixmap(monitorGlyphPixmap(cursorHere ? QColor("#ffffff") : QColor("#e2e5ec")));
+}
+
+void TopologyCanvas::setPeerCardVisualState(int slot, std::optional<int> side, bool online, bool cursorHere) {
+    if (slot < 0 || slot > 1)
+        return;
+    const auto& card = slot == 0 ? _primary_peer_card : _secondary_peer_card;
+    setDynamicPropertyIfChanged(card.frame, "online", online);
+    setDynamicPropertyIfChanged(card.frame, "cursorHere", cursorHere);
+    if (card.icon) {
+        const QColor glyphColor = cursorHere ? QColor("#ffffff") : online ? QColor("#b8beca") : QColor("#5c606b");
+        card.icon->setPixmap(monitorGlyphPixmap(glyphColor));
+    }
+    const PeerConnectorState next{side, online, true};
+    auto& current = _peer_connectors[slot];
+    if (current.side != next.side || current.online != next.online || current.visible != next.visible) {
+        current = next;
+        refreshConnectorSpacing();
+        update();
+    }
+}
+
+void TopologyCanvas::clearPeerCardVisualState(int slot) {
+    if (slot < 0 || slot > 1)
+        return;
+    auto& current = _peer_connectors[slot];
+    if (current.visible || current.side.has_value()) {
+        current = {};
+        refreshConnectorSpacing();
+        update();
+    }
+}
+
+void TopologyCanvas::refreshConnectorSpacing() {
+    if (!_multi_peer_layout)
+        return;
+    const int cardWidth = _multi_peer_layout_active ? 204 : 0;
+    const int cardHeight = _multi_peer_layout_active ? 164 : 0;
+    const int horizontalBridge = _multi_peer_layout_active ? 40 : 0;
+    const int verticalBridge = _multi_peer_layout_active ? 28 : 0;
+    _multi_peer_layout->setColumnMinimumWidth(0, cardWidth);
+    _multi_peer_layout->setColumnMinimumWidth(1, horizontalBridge);
+    _multi_peer_layout->setColumnMinimumWidth(2, cardWidth);
+    _multi_peer_layout->setColumnMinimumWidth(3, horizontalBridge);
+    _multi_peer_layout->setColumnMinimumWidth(4, cardWidth);
+    _multi_peer_layout->setRowMinimumHeight(0, cardHeight);
+    _multi_peer_layout->setRowMinimumHeight(1, verticalBridge);
+    _multi_peer_layout->setRowMinimumHeight(2, cardHeight);
+    _multi_peer_layout->setRowMinimumHeight(3, verticalBridge);
+    _multi_peer_layout->setRowMinimumHeight(4, cardHeight);
+}
+
+void TopologyCanvas::paintEvent(QPaintEvent* event) {
+    QFrame::paintEvent(event);
+    if (!_multi_peer_layout_active || !_local_card.frame || !_local_card.frame->isVisible())
+        return;
+
+    const QRect localRect(_local_card.frame->mapTo(this, QPoint(0, 0)), _local_card.frame->size());
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    for (int slot = 0; slot < 2; ++slot) {
+        const auto& connector = _peer_connectors[slot];
+        const auto* peerFrame = slot == 0 ? _primary_peer_card.frame : _secondary_peer_card.frame;
+        if (!connector.visible || !connector.side || !peerFrame || !peerFrame->isVisible())
+            continue;
+        const QRect peerRect(peerFrame->mapTo(this, QPoint(0, 0)), peerFrame->size());
+        QPointF start;
+        QPointF end;
+        bool horizontal = true;
+        constexpr qreal inset{6.0};
+        switch (*connector.side) {
+            case EdgeDetector::Left:
+                start = QPointF(peerRect.right() + 1 + inset, localRect.center().y());
+                end = QPointF(localRect.left() - inset, localRect.center().y());
+                break;
+            case EdgeDetector::Right:
+                start = QPointF(localRect.right() + 1 + inset, localRect.center().y());
+                end = QPointF(peerRect.left() - inset, localRect.center().y());
+                break;
+            case EdgeDetector::Top:
+                horizontal = false;
+                start = QPointF(localRect.center().x(), peerRect.bottom() + 1 + inset);
+                end = QPointF(localRect.center().x(), localRect.top() - inset);
+                break;
+            case EdgeDetector::Bottom:
+                horizontal = false;
+                start = QPointF(localRect.center().x(), localRect.bottom() + 1 + inset);
+                end = QPointF(localRect.center().x(), peerRect.top() - inset);
+                break;
+            default:
+                continue;
+        }
+        if ((horizontal && end.x() <= start.x() + 6.0) || (!horizontal && end.y() <= start.y() + 6.0))
+            continue;
+
+        const QPointF mid((start.x() + end.x()) / 2.0, (start.y() + end.y()) / 2.0);
+        const qreal span = horizontal ? (end.x() - start.x()) : (end.y() - start.y());
+        if (connector.online) {
+            QPen linePen(QColor("#00a3e0"), 1.6, Qt::SolidLine, Qt::RoundCap);
+            painter.setPen(linePen);
+            if (span >= 24.0) {
+                if (horizontal) {
+                    painter.drawLine(start, QPointF(mid.x() - 9.0, mid.y()));
+                    painter.drawLine(QPointF(mid.x() + 9.0, mid.y()), end);
+                } else {
+                    painter.drawLine(start, QPointF(mid.x(), mid.y() - 9.0));
+                    painter.drawLine(QPointF(mid.x(), mid.y() + 9.0), end);
+                }
+                QPen chevronPen(QColor("#4fd2ff"), 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+                painter.setPen(chevronPen);
+                if (horizontal) {
+                    const QPointF leftArrow[]{
+                        {mid.x() - 2.0, mid.y() - 3.5}, {mid.x() - 5.5, mid.y()}, {mid.x() - 2.0, mid.y() + 3.5}};
+                    const QPointF rightArrow[]{
+                        {mid.x() + 2.0, mid.y() - 3.5}, {mid.x() + 5.5, mid.y()}, {mid.x() + 2.0, mid.y() + 3.5}};
+                    painter.drawPolyline(leftArrow, 3);
+                    painter.drawPolyline(rightArrow, 3);
+                } else {
+                    const QPointF upArrow[]{
+                        {mid.x() - 3.5, mid.y() - 2.0}, {mid.x(), mid.y() - 5.5}, {mid.x() + 3.5, mid.y() - 2.0}};
+                    const QPointF downArrow[]{
+                        {mid.x() - 3.5, mid.y() + 2.0}, {mid.x(), mid.y() + 5.5}, {mid.x() + 3.5, mid.y() + 2.0}};
+                    painter.drawPolyline(upArrow, 3);
+                    painter.drawPolyline(downArrow, 3);
+                }
+            } else {
+                painter.drawLine(start, end);
+            }
+        } else {
+            QPen dashPen(QColor("#3d404a"), 1.5, Qt::CustomDashLine, Qt::RoundCap);
+            dashPen.setDashPattern({4.0, 4.0});
+            painter.setPen(dashPen);
+            painter.drawLine(start, end);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor("#575b68"));
+            painter.drawEllipse(mid, 2.5, 2.5);
+        }
+    }
 }
 
 void TopologyCanvas::setLegacyDirection(int resolvedSide) {
@@ -205,34 +402,128 @@ void TopologyCanvas::setLegacyDirection(int resolvedSide) {
     }
 }
 
-QLabel* TopologyCanvas::showMultiPeerDragGhost(QWidget* overlayParent, DraggableHostCard* card, const QString& hostName,
-                                               const QPoint& dropPos, const QPoint& grabOffset,
-                                               std::optional<int> dropSide) {
+namespace {
+
+QPixmap renderCardDragSnapshot(QWidget* card) {
+    const qreal dpr = card->devicePixelRatioF();
+    const QSize logicalSize = card->size();
+    const QPixmap grabbed = card->grab();
+    QPixmap snapshot(logicalSize * dpr);
+    snapshot.setDevicePixelRatio(dpr);
+    snapshot.fill(Qt::transparent);
+
+    QPainter painter(&snapshot);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    QPainterPath clipPath;
+    clipPath.addRoundedRect(QRectF(0.0, 0.0, logicalSize.width(), logicalSize.height()), 12.0, 12.0);
+    painter.setClipPath(clipPath);
+    painter.drawPixmap(0, 0, grabbed);
+    painter.setClipping(false);
+    painter.setPen(QPen(QColor("#00b8fc"), 2.0));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(QRectF(1.0, 1.0, logicalSize.width() - 2.0, logicalSize.height() - 2.0), 11.0, 11.0);
+    return snapshot;
+}
+
+}
+
+QLabel* TopologyCanvas::showMultiPeerDragGhost(QWidget* overlayParent, DraggableHostCard* card, const QPoint& dropPos,
+                                               const QPoint& grabOffset, std::optional<int> dropSide,
+                                               bool horizontalOnly) {
     if (!overlayParent || !card || !_local_card.frame)
         return _drag_ghost_label;
+    const QRect local(overlayParent->mapFromGlobal(_local_card.frame->mapToGlobal(QPoint())),
+                      _local_card.frame->size());
+    const std::array<QString, 4> zoneNames{tr("← Left"), tr("→ Right"), tr("↑ Top"), tr("↓ Bottom")};
+    const std::array<std::pair<int, int>, 4> gridCells{{{2, 0}, {2, 4}, {0, 2}, {4, 2}}};
+    const int zoneCount = horizontalOnly ? 2 : 4;
+    std::array<QRect, 4> zoneRects;
+    for (int side = 0; side < 4; ++side) {
+        if (!_drop_zones[side]) {
+            _drop_zones[side] = new QLabel(zoneNames[side], overlayParent);
+            _drop_zones[side]->setAlignment(Qt::AlignCenter);
+            _drop_zones[side]->setAttribute(Qt::WA_TransparentForMouseEvents);
+        }
+        if (side >= zoneCount) {
+            _drop_zones[side]->hide();
+            continue;
+        }
+        QRect zoneRect;
+        if (_multi_peer_layout) {
+            const QRect cell = _multi_peer_layout->cellRect(gridCells[side].first, gridCells[side].second);
+            if (cell.isValid() && cell.width() >= card->width() && cell.height() >= card->height()) {
+                const QPoint topLeft = overlayParent->mapFromGlobal(mapToGlobal(cell.topLeft()));
+                zoneRect =
+                    QRect(topLeft + QPoint((cell.width() - card->width()) / 2, (cell.height() - card->height()) / 2),
+                          card->size());
+            }
+        }
+        if (!zoneRect.isValid()) {
+            constexpr int horizontalGap{52};
+            constexpr int verticalGap{40};
+            QPoint pos;
+            if (side == EdgeDetector::Left)
+                pos = QPoint(local.left() - card->width() - horizontalGap, local.center().y() - (card->height() / 2));
+            else if (side == EdgeDetector::Right)
+                pos = QPoint(local.right() + 1 + horizontalGap, local.center().y() - (card->height() / 2));
+            else if (side == EdgeDetector::Top)
+                pos = QPoint(local.center().x() - (card->width() / 2), local.top() - card->height() - verticalGap);
+            else
+                pos = QPoint(local.center().x() - (card->width() / 2), local.bottom() + 1 + verticalGap);
+            zoneRect = QRect(pos, card->size());
+        }
+        zoneRects[side] = zoneRect;
+        const bool active = dropSide.has_value() && *dropSide == side;
+        _drop_zones[side]->setText(zoneNames[side]);
+        _drop_zones[side]->setGeometry(zoneRect);
+        applyStyleSheetIfChanged(
+            _drop_zones[side],
+            active ? QStringLiteral("background: rgba(0, 184, 252, 0.16); color: #8ce0ff; "
+                                    "border: 2px solid #00b8fc; border-radius: 12px; font-weight: 700;")
+                   : QStringLiteral("background: rgba(27, 28, 32, 0.62); color: #a3a7b3; "
+                                    "border: 2px dashed #4b4e59; border-radius: 12px; font-weight: 600;"));
+        _drop_zones[side]->show();
+        _drop_zones[side]->raise();
+    }
     if (!_drag_ghost_label) {
         _drag_ghost_label = new QLabel(overlayParent);
         _drag_ghost_label->setAlignment(Qt::AlignCenter);
-        _drag_ghost_label->setWordWrap(true);
-        _drag_ghost_label->setTextFormat(Qt::PlainText);
         _drag_ghost_label->setAttribute(Qt::WA_TransparentForMouseEvents);
-        _drag_ghost_label->setStyleSheet(
-            "background:#173731; color:#effaf6; border:2px solid #2ad7cd; border-radius:10px;");
+        _drag_ghost_label->setStyleSheet("background: transparent; border: none; padding: 0;");
     }
-    _drag_ghost_label->setText(hostName);
-    _drag_ghost_label->resize(card->size());
-    const QRect local(overlayParent->mapFromGlobal(_local_card.frame->mapToGlobal(QPoint())),
-                      _local_card.frame->size());
-    const auto placement = peerDragPlacement(local, card->size(), overlayParent->mapFromGlobal(dropPos) - grabOffset,
-                                             dropSide.value_or(EdgeDetector::Right));
-    _drag_ghost_label->move(placement.topLeft);
+    if (_drag_ghost_card != card || _drag_ghost_label->isHidden()) {
+        _drag_ghost_card = card;
+        _drag_ghost_label->setPixmap(renderCardDragSnapshot(card));
+    }
+    const QPoint freePos = overlayParent->mapFromGlobal(dropPos) - grabOffset;
+    QRect ghostRect(freePos, card->size());
+    int bestSide = -1;
+    double bestDistance = 120.0 * 120.0;
+    for (int side = 0; side < zoneCount; ++side) {
+        if (!zoneRects[side].isValid())
+            continue;
+        const double dx = static_cast<double>(freePos.x()) - zoneRects[side].left();
+        const double dy = static_cast<double>(freePos.y()) - zoneRects[side].top();
+        const double distance = (dx * dx) + (dy * dy);
+        if (distance <= bestDistance) {
+            bestDistance = distance;
+            bestSide = side;
+        }
+    }
+    if (bestSide >= 0)
+        ghostRect = zoneRects[bestSide];
+    _drag_ghost_label->setGeometry(ghostRect);
     _drag_ghost_label->show();
     _drag_ghost_label->raise();
-    _placement_label->setText(tr("Release to assign %1 edge").arg(serializePeerPlacement(dropSide)));
     return _drag_ghost_label;
 }
 
 void TopologyCanvas::hideMultiPeerDragGhost() {
+    for (auto* zone : _drop_zones) {
+        if (zone)
+            zone->hide();
+    }
+    _drag_ghost_card = nullptr;
     if (_drag_ghost_label)
         _drag_ghost_label->hide();
 }
@@ -290,8 +581,8 @@ bool TopologyCanvas::endSinglePeerDragPreview() {
 
 void TopologyCanvas::clearDragCallbacks() {
     for (auto* card : {_primary_peer_card.frame, _secondary_peer_card.frame}) {
-        if (card)
-            static_cast<DraggableHostCard*>(card)->setEndCallback({});
+        if (auto* draggable = dynamic_cast<DraggableHostCard*>(card))
+            draggable->setEndCallback({});
     }
 }
 

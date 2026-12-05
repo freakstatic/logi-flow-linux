@@ -5,10 +5,10 @@
 namespace logi::flow::cli {
 
 struct HidSwitchPolicy {
-    bool enabled = true;
-    bool dryRun = false;
-    std::optional<int> index{};
-    std::optional<int> timeoutMs{};
+    bool enabled{true};
+    bool dryRun{false};
+    std::optional<int> index{std::nullopt};
+    std::optional<int> timeoutMs{std::nullopt};
     friend bool operator==(const HidSwitchPolicy&, const HidSwitchPolicy&) = default;
 };
 

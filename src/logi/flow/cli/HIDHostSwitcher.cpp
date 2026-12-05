@@ -24,10 +24,10 @@ HIDHostSwitcher::HIDHostSwitcher(const logi::flow::cli::PersistedPeerState& peer
       _out(out),
       _per_device_timeout_ms(perDeviceTimeoutMs),
       _dedupe_ms(dedupeMs),
-      _last_hid_switch_at(logi::flow::cli::Clock::now() - std::chrono::milliseconds(dedupeMs)) {
+      _last_hid_switch_at(logi::flow::cli::Clock::now() - std::chrono::milliseconds(dedupeMs)),
+      _allow_fallback(!_daemon_settings.flowDevice && !_daemon_settings.keyboardDevice),
+      _had_configured_mouse(_daemon_settings.flowDevice.has_value()) {
     resolveDevicePaths();
-    _had_configured_mouse = _daemon_settings.flowDevice.has_value();
-    _allow_fallback = !_daemon_settings.flowDevice && !_daemon_settings.keyboardDevice;
     _worker = std::jthread([this](const std::stop_token& stopToken) { runWorker(stopToken); });
 }
 
@@ -35,30 +35,15 @@ std::uint32_t HIDHostSwitcher::hidHostIndexForSetCurrentHost(std::uint32_t remot
                                                              bool switchToPeerSlot) const {
     if (_peer_state.valid && remoteFlowChannel == _peer_state.peerChannel) {
         if (!switchToPeerSlot)
-            return std::clamp(flowSlotFromLocalChannel(_peer_state.localChannel), 0u, 3u);
-        return std::clamp(_peer_state.peerChannel, 0u, 3u);
+            return std::clamp(flowSlotFromLocalChannel(_peer_state.localChannel), 0U, 3U);
+        return std::clamp(_peer_state.peerChannel, 0U, 3U);
     }
-    return std::clamp(remoteFlowChannel, 0u, 3u);
-}
-
-void HIDHostSwitcher::switchLocalHidFromSetCurrentHost(const std::string& innerPayload, const char* prefix,
-                                                       bool switchToPeerSlot, HidSwitchPolicy policy) {
-    if (innerPayload.size() < 4) {
-        _out << prefix << " SetCurrentHost malformed\n";
-        return;
-    }
-    const std::uint32_t remoteFlowChannel = readU32BeAt(innerPayload, 0);
-    switchLocalHidToFlowChannel(remoteFlowChannel, prefix, switchToPeerSlot, policy);
+    return std::clamp(remoteFlowChannel, 0U, 3U);
 }
 
 void HIDHostSwitcher::switchLocalHidToFlowChannel(std::uint32_t remoteFlowChannel, const char* prefix,
                                                   bool switchToPeerSlot, HidSwitchPolicy policy) {
     queueAsyncHidSwitch(remoteFlowChannel, prefix, switchToPeerSlot, policy);
-}
-
-void HIDHostSwitcher::resetDedupState() {
-    std::lock_guard lock(_work_mutex);
-    resetDedupStateLocked();
 }
 
 void HIDHostSwitcher::resetDedupStateLocked() {
@@ -68,13 +53,13 @@ void HIDHostSwitcher::resetDedupStateLocked() {
 }
 
 void HIDHostSwitcher::resetPeerDedupState(const std::string& peerId, std::uint64_t connection) {
-    std::lock_guard lock(_work_mutex);
+    std::scoped_lock lock(_work_mutex);
     if (_last_hid_switch_origin == SwitchOrigin{peerId, connection})
         resetDedupStateLocked();
 }
 
 void HIDHostSwitcher::cancelPeerSwitches(const std::string& peerId, std::uint64_t connection) {
-    std::lock_guard lock(_work_mutex);
+    std::scoped_lock lock(_work_mutex);
     const SwitchOrigin origin{peerId, connection};
 
     if (_current_generation_origin == origin) {
@@ -89,9 +74,9 @@ void HIDHostSwitcher::cancelPeerSwitches(const std::string& peerId, std::uint64_
 void HIDHostSwitcher::switchForPeer(const HidPeerTarget& target, std::uint32_t remoteFlowChannel, const char* prefix,
                                     bool toPeer, HidSwitchPolicy policy) {
     const auto mouseTarget = remoteFlowChannel == target.peerChannel
-                                 ? (toPeer ? std::clamp(target.peerChannel, 0u, 3u)
-                                           : std::clamp(flowSlotFromLocalChannel(target.localChannel), 0u, 3u))
-                                 : std::clamp(remoteFlowChannel, 0u, 3u);
+                                 ? (toPeer ? std::clamp(target.peerChannel, 0U, 3U)
+                                           : std::clamp(flowSlotFromLocalChannel(target.localChannel), 0U, 3U))
+                                 : std::clamp(remoteFlowChannel, 0U, 3U);
     queueSwitch(SwitchOrigin{target.peerId, target.connection}, remoteFlowChannel, mouseTarget,
                 toPeer ? target.peerKeyboardChannel : target.localKeyboardChannel, prefix, policy);
 }
@@ -105,7 +90,7 @@ void HIDHostSwitcher::pollOwnership(FlowOwnership& ownership, std::uint32_t loca
     drainLogs();
     std::optional<OwnerProbe> finished;
     {
-        std::lock_guard lock(_work_mutex);
+        std::scoped_lock lock(_work_mutex);
         if (_completed_owner_probe) {
             finished = std::exchange(_completed_owner_probe, std::nullopt);
             _owner_probe_in_flight = false;
@@ -123,7 +108,7 @@ void HIDHostSwitcher::pollOwnership(FlowOwnership& ownership, std::uint32_t loca
             if (const auto* configured = std::getenv("LOGI_FLOW_DEVICE"))
                 path = configured;
         }
-        std::lock_guard lock(_work_mutex);
+        std::scoped_lock lock(_work_mutex);
         if (!workerStopped() && !_owner_probe_in_flight) {
             _owner_probe_in_flight = true;
             _pending_owner_probe =
@@ -148,7 +133,7 @@ void HIDHostSwitcher::resolveDevicePaths() {
 }
 
 void HIDHostSwitcher::cancelPendingSwitches() {
-    std::lock_guard lock(_work_mutex);
+    std::scoped_lock lock(_work_mutex);
     ++_switch_generation;
     _pending_job.reset();
     _current_generation_origin.reset();
@@ -187,7 +172,7 @@ void HIDHostSwitcher::setEnabled(bool value) {
 void HIDHostSwitcher::drainLogs() {
     std::vector<std::string> logs;
     {
-        std::lock_guard lock(_work_mutex);
+        std::scoped_lock lock(_work_mutex);
         logs.swap(_completed_logs);
     }
     for (const auto& log : logs)
@@ -202,9 +187,8 @@ void HIDHostSwitcher::queueAsyncHidSwitch(std::uint32_t remoteFlowChannel, const
     if (!switchToPeerSlot) {
         keyboardTarget = lib::unsetSettingsKeyboardChannel();
         if (_daemon_settings.keyboardDevice && _daemon_settings.keyboardDevice->lastKnownFlowChannel &&
-            *_daemon_settings.keyboardDevice->lastKnownFlowChannel >= 0 &&
             *_daemon_settings.keyboardDevice->lastKnownFlowChannel <= 3)
-            keyboardTarget = static_cast<std::uint32_t>(*_daemon_settings.keyboardDevice->lastKnownFlowChannel);
+            keyboardTarget = *_daemon_settings.keyboardDevice->lastKnownFlowChannel;
     }
     queueSwitch(std::nullopt, remoteFlowChannel, hidHostIndexForSetCurrentHost(remoteFlowChannel, switchToPeerSlot),
                 keyboardTarget, prefix, policy);
@@ -226,7 +210,7 @@ void HIDHostSwitcher::queueSwitch(std::optional<SwitchOrigin> origin, std::uint3
     std::string statusLine;
     bool flushOutput = false;
     {
-        std::lock_guard lock(_work_mutex);
+        std::scoped_lock lock(_work_mutex);
         if (workerStopped())
             return;
         const auto now = logi::flow::cli::Clock::now();
@@ -304,20 +288,21 @@ void HIDHostSwitcher::runWorker(const std::stop_token& stopToken) {
                         selectedPath = resolved->path;
                 }
                 if (pointerOk && !selectedPath.empty()) {
-                    std::lock_guard<std::mutex> ioLock(*_hid_io_mutex);
+                    std::scoped_lock ioLock(*_hid_io_mutex);
                     result.host = inferFlowChannelFromHidDevice(selectedPath, 150, nullptr, nullptr,
                                                                 _owner_discovery_cache.get());
                 }
             } catch (...) {
+                result.host = std::nullopt;
             }
-            std::lock_guard lock(_work_mutex);
+            std::scoped_lock lock(_work_mutex);
             _completed_owner_probe = result;
             continue;
         }
         SwitchJob job = std::move(*jobOpt);
         try {
             auto record = [&](std::string message) {
-                std::lock_guard lock(_work_mutex);
+                std::scoped_lock lock(_work_mutex);
                 if (_completed_logs.size() < 32)
                     _completed_logs.push_back(std::move(message));
             };
@@ -359,7 +344,7 @@ void HIDHostSwitcher::runWorker(const std::stop_token& stopToken) {
                             targets.push_back({device.path, job.mouseTarget, "mouse", &mouseCache});
             }
             for (const auto& [path, target, role, cache] : targets) {
-                std::lock_guard ioLock(*_hid_io_mutex);
+                std::scoped_lock ioLock(*_hid_io_mutex);
                 if (job.generation != _switch_generation.load())
                     break;
                 std::ostringstream diagnostics;
@@ -376,16 +361,16 @@ void HIDHostSwitcher::runWorker(const std::stop_token& stopToken) {
                 record(log.str());
             }
         } catch (...) {
-            std::lock_guard lock(_work_mutex);
+            std::scoped_lock lock(_work_mutex);
             if (_completed_logs.size() < 32)
-                _completed_logs.push_back("async HID switch preparation failed");
+                _completed_logs.emplace_back("async HID switch preparation failed");
         }
     }
 }
 
 void HIDHostSwitcher::joinPendingThreads() {
     {
-        std::lock_guard lock(_work_mutex);
+        std::scoped_lock lock(_work_mutex);
         ++_switch_generation;
         _pending_job.reset();
         _pending_owner_probe.reset();

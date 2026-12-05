@@ -23,7 +23,7 @@ namespace logi::flow::ui {
 [[nodiscard]] bool parseBoundedInteger(const QString& value, std::uint64_t maximum, int* parsed);
 [[nodiscard]] bool clipboardFilePullNeedsRetry(const QMap<QString, QString>& statusFields);
 
-inline constexpr int kClipboardControlCommandBytes = 2 * 1024 * 1024;
+inline constexpr int kClipboardControlCommandBytes{2 * 1024 * 1024};
 [[nodiscard]] int maximumClipboardTextUploadBytes();
 [[nodiscard]] std::optional<QString> clipboardTextUploadCommand(const QByteArray& text);
 [[nodiscard]] bool clipboardAckSucceeded(const QString& response);
@@ -53,10 +53,10 @@ public:
     [[nodiscard]] bool alreadyApplied(const QString& id) const { return !id.isEmpty() && id == _applied_id; }
 
 private:
-    quint64 _generation = 0;
-    quint64 _upload_token = 0;
-    bool _pull = false;
-    bool _ack = false;
+    quint64 _generation{0};
+    quint64 _upload_token{0};
+    bool _pull{false};
+    bool _ack{false};
     QString _remote_id, _applied_id, _acknowledged_id, _superseded_id, _superseded_pending_id;
     QString _committed_signature, _upload_signature;
 };
@@ -76,7 +76,7 @@ public:
     Result complete(ClipboardTransferState& state, bool validResponse, const QString& response);
 
 private:
-    bool _completed = false;
+    bool _completed{false};
     bool _remote;
     quint64 _generation;
     quint64 _upload_token;

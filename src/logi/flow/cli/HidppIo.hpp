@@ -14,9 +14,9 @@ enum class HidppIoStatus {
 };
 
 struct HidppIoResult {
-    HidppIoStatus status = HidppIoStatus::NoReply;
+    HidppIoStatus status{HidppIoStatus::NoReply};
     lib::Bytes response;
-    int error = 0;
+    int error{0};
 
     std::string diagnostic() const;
 };

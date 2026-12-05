@@ -188,6 +188,24 @@ void MainWindow::onEdgeDetectorStatus(const QString& message) {
         QString("[%1] Edge detector: %2").arg(QDateTime::currentDateTime().toString("HH:mm:ss")).arg(message));
 }
 
+void MainWindow::suspendAutomaticEdgesForFlowOff() {
+    _edge_auto.away = _edge_auto.returning = _edge_auto.ownershipWait = false;
+    _auto_resume_timer.stop();
+    if (_portal_detector->isActive() && !_portal_detector->approvalPending()) {
+        _edge_auto.returnGuard = true;
+        _portal_detector->suspend();
+        _edge_label->setText(tr("Flow off — capture paused, desktop approval retained"));
+        updateEdgeControlVisibility();
+        return;
+    }
+    if (_portal_detector->isActive())
+        pauseAutomaticEdges(tr("Flow paused; portal edges disarmed"));
+    else {
+        _edge_label->setText(tr("Flow off — screen edges paused"));
+        updateEdgeControlVisibility();
+    }
+}
+
 void MainWindow::pauseAutomaticEdges(const QString& reason) {
     const bool shouldBlock =
         !_edge_test_only && (_portal_detector->isActive() || _status_model.hasStatus() || _edge_auto.away);
@@ -226,11 +244,15 @@ void MainWindow::updateAutomaticEdges() {
                                      _status_model.hasStatus(), _pending_enabled_state))
         return;
     const auto& status = _status_model.status();
-    if (!_daemon_connected || !status.flowEnabled || _pending_enabled_state == false) {
-        if (_portal_detector->isActive())
-            pauseAutomaticEdges(tr("Flow paused; portal edges disarmed"));
+    if (!_daemon_connected) {
+        if (_portal_detector->isActive() && !_portal_detector->isSuspended())
+            pauseAutomaticEdges(tr("Local service unavailable; portal edges disarmed"));
         else
-            _edge_label->setText(tr("Flow off — screen edges paused"));
+            _edge_label->setText(tr("Local service unavailable — screen edges paused"));
+        return;
+    }
+    if (!status.flowEnabled || _pending_enabled_state == false) {
+        suspendAutomaticEdgesForFlowOff();
         return;
     }
     if (status.multiPeer() && (status.handoffPending || status.removalPending)) {
@@ -335,15 +357,20 @@ void MainWindow::configureEdgeBackend() {
     populateInputDeviceCombo();
 }
 
+bool MainWindow::canRetryAutomaticEdges() const {
+    const auto& status = _status_model.status();
+    return _edge_auto.canRetryManually(_edge_test_only, _use_portal, PortalEdgeDetector::compiledIn(),
+                                       _portal_detector && _portal_detector->isActive(), _daemon_connected,
+                                       status.daemonAvailable, status.flowEnabled, _pending_enabled_state);
+}
+
 void MainWindow::updateEdgeControlVisibility() {
     _portal_arm_button->setVisible(_edge_test_only && _use_portal);
     _portal_arm_button->setEnabled(PortalEdgeDetector::compiledIn());
     _continuous_edge_test->setVisible(_edge_test_only);
     _continuous_edge_test->setEnabled(_edge_test_only && _use_portal && PortalEdgeDetector::compiledIn());
-    const auto& status = _status_model.status();
-    _retry_edges_button->setVisible(_edge_auto.canRetryManually(
-        _edge_test_only, _use_portal, PortalEdgeDetector::compiledIn(), _portal_detector->isActive(), _daemon_connected,
-        status.daemonAvailable, status.flowEnabled, _pending_enabled_state));
+    _retry_edges_button->setVisible(canRetryAutomaticEdges());
+    updatePermissionSummary();
 }
 
 void MainWindow::retryAutomaticEdges() {

@@ -21,8 +21,8 @@
 
 namespace logi::flow::cli {
 namespace {
-constexpr std::size_t kMaxBody = std::size_t{16} * 1024;
-constexpr std::size_t kMaxFile = kMaxBody * 2 + 1024;
+constexpr std::size_t kMaxBody{std::size_t{16} * 1024};
+constexpr std::size_t kMaxFile{(kMaxBody * 2) + 1024};
 
 bool privateOwned(int fd, bool directory) {
     struct stat status{};
@@ -122,7 +122,7 @@ void DeviceSettingsState::load() {
     }
     struct stat status{};
     if (!privateOwned(file.get(), false) || fstat(file.get(), &status) != 0 || status.st_size < 0 ||
-        static_cast<std::uintmax_t>(status.st_size) > kMaxFile) {
+        std::cmp_greater(status.st_size, kMaxFile)) {
         diagnose("rejected unsafe/oversize snapshot file");
         return;
     }
@@ -171,7 +171,7 @@ bool DeviceSettingsState::update(const lib::Bytes& body) {
 }
 
 bool DeviceSettingsState::clearPeerTopology(const std::string& localHost, std::uint32_t localChannel) {
-    if (!enabled() || _body.empty())
+    if (!enabled() || !_protocol || _body.empty())
         return true;
     const auto packet = lib::parseFarsPacketResult(_body);
     if (!packet)
@@ -234,7 +234,7 @@ bool DeviceSettingsState::save() const {
             break;
         offset += static_cast<std::size_t>(count);
     }
-    int synced;
+    int synced{0};
     do {
         synced = fsync(fd.get());
     } while (synced < 0 && errno == EINTR);

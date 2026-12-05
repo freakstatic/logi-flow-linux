@@ -15,9 +15,9 @@
 #include <QClipboard>
 #include <QDateTime>
 #include <QDebug>
+#include <QEvent>
 #include <QGuiApplication>
 #include <QScreen>
-#include <QStatusBar>
 #include <QTimer>
 #include <QVector>
 
@@ -28,15 +28,15 @@ namespace logi::flow::ui {
 
 MainWindow::MainWindow(QWidget* parent, bool edgeTestOnly)
     : QMainWindow(parent),
+      _portal_clipboard(new PortalClipboard(this)),
+      _edge_test_only(edgeTestOnly),
       _daemon_manager(new DaemonManager(this)),
       _control_client(new DaemonControlClient(this)),
       _poll_timer(new QTimer(this)),
       _edge_detector(new EdgeDetector(this)),
       _portal_detector(new PortalEdgeDetector(this)) {
-    _edge_test_only = edgeTestOnly;
     _use_clipboard_portal = !edgeTestOnly && PortalClipboard::compiledIn() &&
                             QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
-    _portal_clipboard = new PortalClipboard(this);
     applyDarkWindowPalette();
     setupUi();
     _clipboard_controller = new ClipboardController(
@@ -48,7 +48,7 @@ MainWindow::MainWindow(QWidget* parent, bool edgeTestOnly)
                         return;
                     }
                     _control_client->send(command, static_cast<quint16>(_daemon_manager->controlPort()), 10000,
-                                          [complete = std::move(complete)](DaemonControlReply reply) {
+                                          [complete = std::move(complete)](const DaemonControlReply& reply) {
                                               complete(reply.transportSucceeded, reply.text);
                                           });
                 },
@@ -70,7 +70,7 @@ MainWindow::MainWindow(QWidget* parent, bool edgeTestOnly)
         connect(_portal_clipboard, &PortalClipboard::localChanged, _clipboard_controller,
                 &ClipboardController::localChanged);
     loadPeerPlacementPreference();
-    _next_handoff_request = quint64(QDateTime::currentMSecsSinceEpoch()) * 1000;
+    _next_handoff_request = static_cast<quint64>(QDateTime::currentMSecsSinceEpoch()) * 1000;
     _handoff_limit.setSingleShot(true);
     _handoff_limit.setInterval(10000);
     connect(&_handoff_limit, &QTimer::timeout, this, [this] {
@@ -163,7 +163,9 @@ MainWindow::MainWindow(QWidget* parent, bool edgeTestOnly)
     else {
         _status_label->setText(tr("Test mode"));
         _status_label->setToolTip(tr("Edge test only — daemon, host switching and clipboard operations are disabled"));
-        _subtitle_label->setText(tr("Pointer testing only — host switching is disabled"));
+        _status_label->show();
+        _placement_label->setText(tr("Pointer testing only — host switching is disabled"));
+        _placement_label->show();
         _log_view->append(tr("Edge-test-only mode: daemon, HID and clipboard operations are disabled."));
         const QVector<QWidget*> controls{_flow_toggle_btn, _unpair_btn, _refresh_devices_btn, _daemon_toggle_btn,
                                          _flow_keyboard_combo};
@@ -181,10 +183,65 @@ MainWindow::~MainWindow() {
     _poll_timer->stop();
 }
 
+void MainWindow::changeEvent(QEvent* event) {
+    QMainWindow::changeEvent(event);
+    if (event->type() == QEvent::WindowStateChange) {
+        const bool maximized = isMaximized();
+        setDynamicPropertyIfChanged(centralWidget(), "maximized", maximized);
+        if (_maximize_btn) {
+            _maximize_btn->setIcon(windowMaximizeIcon(maximized));
+            _maximize_btn->setToolTip(maximized ? tr("Restore") : tr("Maximize"));
+            _maximize_btn->setAccessibleName(maximized ? tr("Restore") : tr("Maximize"));
+        }
+    }
+}
+
 void MainWindow::openSettings() {
+    updatePermissionSummary();
     _settings_window->show();
     _settings_window->raise();
     _settings_window->activateWindow();
+}
+
+void MainWindow::openActivityLog() {
+    _unread_log_events = 0;
+    if (_activity_button != nullptr)
+        _activity_button->setToolTip(tr("Logs (Ctrl+L)"));
+    if (_activity_window != nullptr) {
+        _activity_window->show();
+        _activity_window->raise();
+        _activity_window->activateWindow();
+    }
+}
+
+void MainWindow::updatePermissionSummary() {
+    if (_settings_dialog == nullptr)
+        return;
+    QString pointerText = tr("Off");
+    bool pointerOk = false;
+    if (_use_portal && _portal_detector) {
+        if (_portal_detector->approvalPending()) {
+            pointerText = tr("Waiting for approval");
+        } else if (_portal_detector->isActive()) {
+            pointerText = tr("Approved");
+            pointerOk = true;
+        } else if (_edge_auto.blocked) {
+            pointerText = tr("Paused");
+        } else {
+            pointerText = tr("Waiting");
+        }
+    }
+    QString clipboardText = tr("Inactive");
+    bool clipboardOk = false;
+    if (_use_clipboard_portal && _portal_clipboard) {
+        if (_portal_clipboard->approvalPending()) {
+            clipboardText = tr("Waiting for approval");
+        } else if (_portal_clipboard->requested()) {
+            clipboardText = tr("Active");
+            clipboardOk = true;
+        }
+    }
+    _settings_dialog->updatePermissionStatus(pointerText, pointerOk, clipboardText, clipboardOk);
 }
 
 void MainWindow::sendControlCommand(const QString& command) {
@@ -200,7 +257,7 @@ void MainWindow::sendControlCommand(const QString& command) {
     const bool isStatus = command.trimmed().startsWith("status");
     const int timeoutMs = isStatus ? 3000 : 10000;
     _control_client->send(command, static_cast<quint16>(_daemon_manager->controlPort()), timeoutMs,
-                          [this, isDeviceCommand](DaemonControlReply reply) {
+                          [this, isDeviceCommand](const DaemonControlReply& reply) {
                               const auto& cmd = reply.command;
                               const bool isStatus = cmd.trimmed().startsWith("status");
                               const auto& response = reply.text;
@@ -274,7 +331,7 @@ void MainWindow::handleStatusPollUpdate(DaemonStatus parsedStatus) {
         (hadReadyPeer || _portal_detector->isActive() || _edge_auto.away))
         pauseAutomaticEdges(tr("Flow peer/session changed; resume automatic edges manually"));
     if (!status.multiPeer() && wasOperational && _pending_enabled_state != true &&
-        (!status.connected || !status.ready || !status.paired || !status.flowEnabled || !status.peerEnabled))
+        (!status.connected || !status.ready || !status.paired || !status.peerEnabled))
         pauseAutomaticEdges(tr("Flow no longer ready; automatic edges paused"));
     if (legacySingleton && status.flow.move) {
         _peer_placement_direction =
@@ -300,13 +357,7 @@ void MainWindow::handleStatusPollUpdate(DaemonStatus parsedStatus) {
     emit statusUpdated(status, _status_model.topology());
     _daemon_connected = true;
     updateAutomaticEdges();
-    _status_label->setText(tr("Local service running"));
-    _status_label->setToolTip(
-        tr("The local Flow service is reachable. Remote connection status is shown on each computer card."));
-    applyStyleSheetIfChanged(_status_label,
-                             QStringLiteral("background: #163332; border: 1px solid #2ad7cd; border-radius: 16px; "
-                                            "padding: 8px 14px; color: #9ff4ed; font-weight: 700;"));
-    statusBar()->showMessage(tr("Connected to daemon"));
+    _status_label->hide();
     updateDaemonStatusDisplay();
     syncClipboardTargetFromStatus(status, legacySingleton);
 }
@@ -344,7 +395,7 @@ void MainWindow::processMultiPeerStatusEvents(const DaemonStatus& status, const 
             const auto side = _peer_placements.side(event.peerId);
             if (!side)
                 continue;
-            positionCursorFromPeerFlow(int(event.move->direction), event.move->position, side);
+            positionCursorFromPeerFlow(static_cast<int>(event.move->direction), event.move->position, side);
             _edge_auto.waitingForSwitchAck = false;
             _handoff_limit.stop();
             _handoff.reset();
@@ -456,7 +507,7 @@ void MainWindow::handleDaemonStatusLoss(bool invalidResponse) {
     _status_label->setStyleSheet(
         "background: #352121; border: 1px solid #4d2d2d; border-radius: 16px; "
         "padding: 8px 14px; color: #ffb7b7; font-weight: 700;");
-    statusBar()->showMessage(tr("Local service status unavailable · peer status unknown"));
+    _status_label->show();
     updateDaemonStatusDisplay();
 }
 
@@ -517,7 +568,7 @@ void MainWindow::onDisable() {
         _clipboard_peer_id.clear();
         _clipboard_controller->clearTarget();
     }
-    pauseAutomaticEdges(tr("Flow paused; portal edges disarmed"));
+    suspendAutomaticEdgesForFlowOff();
     updateClipboardStartup();
     if (_flow_toggle_btn != nullptr)
         _flow_toggle_btn->setEnabled(false);

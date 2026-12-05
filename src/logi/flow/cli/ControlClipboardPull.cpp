@@ -74,7 +74,7 @@ int commandClipboardPull(const Bytes& initialReply, const ClipboardControlReques
         struct PulledFile {
             std::string nameHex;
             std::string dataHex;
-            std::uint64_t size = 0;
+            std::uint64_t size{0};
         };
         std::vector<PulledFile> files;
         files.reserve(static_cast<std::size_t>(count));

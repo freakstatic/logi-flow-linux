@@ -15,27 +15,27 @@ struct ClipboardState {
     struct RemoteFileTransfer {
         logi::flow::lib::FileDescriptor descriptor;
         std::string requestId;
-        std::uint64_t totalSize = 0;
+        std::uint64_t totalSize{0};
         Bytes data;
-        bool initialized = false;
-        bool complete = false;
-        std::uint64_t requestedOffset = 0;
-        std::uint32_t requestedCount = 0;
+        bool initialized{false};
+        bool complete{false};
+        std::uint64_t requestedOffset{0};
+        std::uint32_t requestedCount{0};
     };
 
     std::string localClipboardId;
-    std::string localFormat = "text/plain";
+    std::string localFormat{"text/plain"};
     Bytes localData;
 
     std::string lastRequestedRemoteClipboardId;
     std::string lastRequestedRemoteRequestId;
     std::string requestedRemoteFormat;
     std::string requestedRemoteHost;
-    std::chrono::steady_clock::time_point requestDeadline{};
-    unsigned requestAttempts = 0;
-    bool requestActive = false;
-    bool clipboardSessionFailed = false;
-    bool remotePending = false;
+    std::chrono::steady_clock::time_point requestDeadline;
+    unsigned requestAttempts{0};
+    bool requestActive{false};
+    bool clipboardSessionFailed{false};
+    bool remotePending{false};
     std::string remoteClipboardId;
     std::string remoteRequestId;
     std::string remoteFormat;
@@ -45,7 +45,7 @@ struct ClipboardState {
     std::string remoteFileClipboardId;
     std::string remoteFileRequestId;
     std::vector<RemoteFileTransfer> remoteFiles;
-    bool remoteFilePending = false;
+    bool remoteFilePending{false};
 
     std::vector<logi::flow::lib::FileDescriptor> localFileDescriptors;
     std::string localFileClipboardId;

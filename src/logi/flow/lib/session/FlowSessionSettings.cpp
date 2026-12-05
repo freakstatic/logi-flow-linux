@@ -9,7 +9,7 @@
 namespace logi::flow::session {
 
 std::optional<wire::DecodedSettings> FlowSession::Impl::decodedSettingsBody(const Bytes& body) const {
-    if (body.size() > 4096)
+    if (!codec || body.size() > 4096)
         return std::nullopt;
     const auto packet = wire::parseFarsPacketResult(body);
     if (!packet || packet.value().klass != "SettingsPacket" ||
@@ -20,6 +20,8 @@ std::optional<wire::DecodedSettings> FlowSession::Impl::decodedSettingsBody(cons
 }
 
 void FlowSession::Impl::rememberSettings(const Bytes& body, bool removal) {
+    if (!codec)
+        return;
     const auto value = decodedSettingsBody(body);
     if (!value)
         return;
@@ -47,6 +49,8 @@ void FlowSession::Impl::rememberSettings(const Bytes& body, bool removal) {
 }
 
 void FlowSession::Impl::rememberAppliedSettings(const wire::DecodedSettings& value) {
+    if (!codec)
+        return;
     const auto own = std::ranges::find_if(value.rows, [&](const auto& row) {
         return row.channel == config.localChannel && row.hostName == config.localHostName;
     });
@@ -72,6 +76,8 @@ void FlowSession::Impl::rememberAppliedSettings(const wire::DecodedSettings& val
 }
 
 Result<Bytes> FlowSession::Impl::initialSettingsBody() {
+    if (!codec)
+        return Error(ErrorCode::Protocol, "session codec unavailable");
     wire::SettingsPacket settings{
         .localHostName = config.localHostName,
         .localChannel = config.localChannel,
@@ -114,6 +120,8 @@ Result<Bytes> FlowSession::Impl::initialSettingsBody() {
 Result<Bytes> FlowSession::Impl::settingsFrame(const std::vector<wire::SettingsRow>& rows,
                                                const SettingsReplyParameters& reply, const Bytes& receivedTail,
                                                std::optional<wire::SettingsPreferences> preferences) {
+    if (!codec)
+        return Error(ErrorCode::Protocol, "session codec unavailable");
     wire::SettingsPacket settings{
         .localHostName = config.localHostName,
         .localChannel = reply.localChannel.value(),
@@ -137,7 +145,8 @@ Result<Bytes> FlowSession::Impl::settingsFrame(const std::vector<wire::SettingsR
 bool FlowSession::Impl::completeUpdateTopology(const wire::DecodedSettings& settings) const {
     if (settings.rows.size() != 3 || config.localChannel == state.peerChannel || state.peerHostName.empty())
         return false;
-    bool local = false, peer = false;
+    bool local = false;
+    bool peer = false;
     for (std::size_t i = 0; i < settings.rows.size(); ++i) {
         const auto& row = settings.rows[i];
         if (row.isCompact || row.channel == wire::unsetSettingsKeyboardChannel() ||
@@ -170,6 +179,8 @@ std::pair<std::ptrdiff_t, std::ptrdiff_t> FlowSession::Impl::horizontalHosts(
 
 Result<Bytes> FlowSession::Impl::explicitSettingsFrame(std::optional<bool> enabled,
                                                        std::optional<std::uint32_t> counter) {
+    if (!codec)
+        return Error(ErrorCode::Protocol, "session codec unavailable");
     auto snapshot = receivedSettingsSnapshot ? receivedSettingsSnapshot : decodedSettingsBody(localSettingsBody);
     if (!snapshot || !completeUpdateTopology(*snapshot))
         return Error(ErrorCode::Protocol, "complete peer Settings snapshot unavailable");
@@ -210,13 +221,15 @@ Result<Bytes> FlowSession::Impl::explicitSettingsFrame(std::optional<bool> enabl
 }
 
 void FlowSession::Impl::keyboard(const wire::DecodedSettings& settings) {
+    if (!codec)
+        return;
     if (settings.keyboardIdentity && config.keyboardSerialIdentity.size() == 8 &&
         settings.keyboardIdentity->substr(4) == config.keyboardSerialIdentity.substr(4) &&
         codec->identity().keyboard != *settings.keyboardIdentity) {
         static_cast<void>(codec->setKeyboardIdentity(*settings.keyboardIdentity));
         emit(KeyboardIdentityLearned{*settings.keyboardIdentity});
     }
-    const bool matches = settings.keyboardIdentity && *settings.keyboardIdentity == codec->identity().keyboard;
+    const bool matches = codec && settings.keyboardIdentity && *settings.keyboardIdentity == codec->identity().keyboard;
     for (const auto& row : settings.rows) {
         if (row.hostName == state.peerHostName && row.channel == state.peerChannel) {
             state.peerKeyboardChannel = row.keyboardChannel;
@@ -238,6 +251,8 @@ void FlowSession::Impl::removed() {
 }
 
 bool FlowSession::Impl::receivedRemoval(const wire::DecodedSettings& incoming) {
+    if (!codec)
+        return true;
     const auto marker = [](const auto& row) { return row.hostName == "--remove-from-flow"; };
     if (!std::ranges::any_of(incoming.rows, marker))
         return false;
@@ -268,15 +283,18 @@ bool FlowSession::Impl::receivedRemoval(const wire::DecodedSettings& incoming) {
     if (receivedSettingsSnapshot && (!current || receivedSettingsSnapshot->counter > current->counter))
         current = receivedSettingsSnapshot;
     const auto revision =
-        std::max({state.lastSettingsCounter, state.peer.settingsCounter, current ? current->counter : 0u});
+        std::max({state.lastSettingsCounter, state.peer.settingsCounter, current ? current->counter : 0U});
 
     if (incoming.counter < revision && !ownRemoval)
         return true;
-    if (incoming.counter < revision && !current) {
-        log("stale own removal lacks retained current Settings; refusing invented history", true);
-        return true;
+    wire::DecodedSettings applied = incoming;
+    if (incoming.counter < revision) {
+        if (!current) {
+            log("stale own removal lacks retained current Settings; refusing invented history", true);
+            return true;
+        }
+        applied = *current;
     }
-    auto applied = incoming.counter < revision ? *current : incoming;
     SettingsRemovalApplied notification{.localGroup = ownRemoval, .removedRows = {}, .localBody = {}};
     bool removesSender = false;
     for (auto& row : applied.rows) {
@@ -328,6 +346,8 @@ bool FlowSession::Impl::receivedRemoval(const wire::DecodedSettings& incoming) {
 }
 
 void FlowSession::Impl::receivedSettings(const Bytes& payload, const Bytes& devicePayload) {
+    if (!codec)
+        return;
     const auto localCounter = std::max(state.lastSettingsCounter, state.peer.settingsCounter);
     const auto decoded = codec->settings(payload);
     if (decoded && receivedRemoval(decoded.value()))
@@ -352,6 +372,8 @@ void FlowSession::Impl::receivedSettings(const Bytes& payload, const Bytes& devi
     }
     if (!inbound())
         negotiation.lastPayload = payload;
+    if (!codec)
+        return;
     state.lastSettingsCounter = codec->settingsCounter(payload).valueOr(state.lastSettingsCounter);
     const auto rows = decoded ? decoded.value().rows : std::vector<wire::SettingsRow>{};
     auto layout = decoded ? decoded.value().preferences.layout : std::string{};
@@ -500,6 +522,8 @@ void FlowSession::Impl::receivedSettings(const Bytes& payload, const Bytes& devi
 }
 
 Result<bool> FlowSession::Impl::sendSettingsSnapshotImpl(const Bytes& body) {
+    if (!codec)
+        return Error(ErrorCode::Protocol, "session codec unavailable");
     const auto decoded = decodedSettingsBody(body);
     if (!decoded || decoded->senderChannel != config.localChannel || !state.peerChannelKnown || keyId.empty() ||
         decoded->counter < state.lastSettingsCounter)

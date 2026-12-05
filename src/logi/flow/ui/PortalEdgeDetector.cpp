@@ -17,25 +17,28 @@ namespace logi::flow::ui {
 std::optional<PortalBarrier> portalBarrier(const QRect& zone, int side) {
     if (zone.width() < 2 || zone.height() < 2 || side < 0 || side > 3)
         return std::nullopt;
-    const auto right = qint64(zone.x()) + zone.width();
-    const auto bottom = qint64(zone.y()) + zone.height();
+    const auto right = static_cast<qint64>(zone.x()) + zone.width();
+    const auto bottom = static_cast<qint64>(zone.y()) + zone.height();
     if (right > std::numeric_limits<int>::max() || bottom > std::numeric_limits<int>::max())
         return std::nullopt;
     switch (side) {
         case 0:
-            return PortalBarrier{zone.x(), zone.y(), zone.x(), int(bottom - 1)};
+            return PortalBarrier{zone.x(), zone.y(), zone.x(), static_cast<int>(bottom - 1)};
         case 1:
-            return PortalBarrier{int(right), zone.y(), int(right), int(bottom - 1)};
+            return PortalBarrier{static_cast<int>(right), zone.y(), static_cast<int>(right),
+                                 static_cast<int>(bottom - 1)};
         case 2:
-            return PortalBarrier{zone.x(), zone.y(), int(right - 1), zone.y()};
+            return PortalBarrier{zone.x(), zone.y(), static_cast<int>(right - 1), zone.y()};
         case 3:
-            return PortalBarrier{zone.x(), int(bottom), int(right - 1), int(bottom)};
+            return PortalBarrier{zone.x(), static_cast<int>(bottom), static_cast<int>(right - 1),
+                                 static_cast<int>(bottom)};
+        default:
+            return std::nullopt;
     }
-    return std::nullopt;
 }
 
 bool validPortalZones(const QVector<QRect>& zones) {
-    constexpr qsizetype kMaxPortalZones = 64;
+    constexpr qsizetype kMaxPortalZones{64};
     if (zones.isEmpty() || zones.size() > kMaxPortalZones)
         return false;
     for (qsizetype i = 0; i < zones.size(); ++i) {
@@ -56,15 +59,15 @@ QVector<ZoneBarrier> portalBarriers(const QVector<QRect>& zones, int side) {
     QVector<ZoneBarrier> result;
     for (qsizetype i = 0; i < zones.size(); ++i) {
         const QRect& z = zones[i];
-        const qint64 zRight = qint64(z.x()) + z.width();
-        const qint64 zBottom = qint64(z.y()) + z.height();
+        const qint64 zRight = static_cast<qint64>(z.x()) + z.width();
+        const qint64 zBottom = static_cast<qint64>(z.y()) + z.height();
         bool blocked = false;
         for (qsizetype j = 0; j < zones.size(); ++j) {
             if (i == j)
                 continue;
             const QRect& o = zones[j];
-            const qint64 oRight = qint64(o.x()) + o.width();
-            const qint64 oBottom = qint64(o.y()) + o.height();
+            const qint64 oRight = static_cast<qint64>(o.x()) + o.width();
+            const qint64 oBottom = static_cast<qint64>(o.y()) + o.height();
             const bool verticalOverlap = o.top() <= z.bottom() && z.top() <= o.bottom();
             const bool horizontalOverlap = o.left() <= z.right() && z.left() <= o.right();
             if ((side == 0 && oRight <= z.x() && verticalOverlap) ||
@@ -278,7 +281,7 @@ void PortalEdgeDetector::consume(QProcess* process) {
         return;
     }
     while (_buffer.contains('\n')) {
-        const int end = _buffer.indexOf('\n');
+        const qsizetype end = _buffer.indexOf('\n');
         const auto line = _buffer.left(end);
         _buffer.remove(0, end + 1);
         QJsonParseError error;
@@ -349,11 +352,12 @@ void PortalEdgeDetector::consume(QProcess* process) {
                 continue;
             if (_multi_sides) {
                 const double barrier = row.value("barrierId").toDouble(-1);
-                const auto decoded = barrier >= 0 && barrier <= double(std::numeric_limits<std::uint32_t>::max()) &&
-                                             barrier == std::floor(barrier)
-                                         ? edgeSideFromPortalBarrier(static_cast<std::uint32_t>(_configuration),
-                                                                     static_cast<std::uint32_t>(barrier))
-                                         : std::nullopt;
+                const auto decoded =
+                    barrier >= 0 && barrier <= static_cast<double>(std::numeric_limits<std::uint32_t>::max()) &&
+                            barrier == std::floor(barrier)
+                        ? edgeSideFromPortalBarrier(static_cast<std::uint32_t>(_configuration),
+                                                    static_cast<std::uint32_t>(barrier))
+                        : std::nullopt;
                 if (!decoded || !_sides.contains(toInt(*decoded))) {
                     fail(tr("Invalid return-guard barrier identity; disarmed"));
                     return;
@@ -376,7 +380,7 @@ void PortalEdgeDetector::consume(QProcess* process) {
                 const auto edgeSide = toEdgeSide(side);
                 if (!edgeSide || !_sides.contains(side) || row.value("side").toDouble() != side ||
                     row.value("barrierId").toDouble(-1) !=
-                        double(portalBarrierId(static_cast<std::uint32_t>(_configuration), *edgeSide))) {
+                        static_cast<double>(portalBarrierId(static_cast<std::uint32_t>(_configuration), *edgeSide))) {
                     fail(tr("Invalid portal barrier identity; disarmed"));
                     return;
                 }

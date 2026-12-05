@@ -21,7 +21,7 @@ std::condition_variable ready;
 std::vector<Call> calls;
 bool block = false, entered = false;
 bool probeBlock = false, probeEntered = false;
-std::optional<int> probeHost;
+std::optional<std::uint32_t> probeHost;
 std::size_t probes = 0;
 
 void require(bool value, const char* message) {
@@ -233,7 +233,7 @@ void testPeerSwitches() {
     require(workers.size() == 1, "two-peer switching spawned more than one physical worker");
 }
 
-void testOwnershipProbe(bool staleConfiguration, bool staleRevision, std::optional<int> host) {
+void testOwnershipProbe(bool staleConfiguration, bool staleRevision, std::optional<std::uint32_t> host) {
     namespace cli = logi::flow::cli;
     cli::PersistedPeerState legacy;
     cli::DaemonSettings settings;
@@ -299,8 +299,8 @@ std::optional<HidRawDeviceInfo> resolveConfiguredKeyboardDevice(const DaemonSett
 bool looksLikePointerDevice(const HidRawDeviceInfo&) {
     return true;
 }
-std::optional<int> inferFlowChannelFromHidDevice(const std::string&, int, std::ostream*, std::string*,
-                                                 HidppDiscoveryCache*) {
+std::optional<std::uint32_t> inferFlowChannelFromHidDevice(const std::string&, int, std::ostream*, std::string*,
+                                                           HidppDiscoveryCache*) {
     std::unique_lock lock(mutex);
     ++probes;
     probeEntered = true;

@@ -12,7 +12,7 @@ struct ClipboardServices {
     std::function<bool(const lib::GetFileDataPayload&, const lib::FileDescriptor&)> prepareFile;
     std::function<void()> cancelWork;
     std::function<void()> outputFailed;
-    std::function<std::chrono::steady_clock::time_point()> now = [] { return std::chrono::steady_clock::now(); };
+    std::function<std::chrono::steady_clock::time_point()> now{[] { return std::chrono::steady_clock::now(); }};
     std::function<void(const std::string&)> diagnostic;
 };
 
@@ -25,6 +25,6 @@ void resetClipboardSession(ClipboardState& state, const ClipboardServices& servi
                                            ClipboardState& state, const ClipboardServices& services, std::ostream& err);
 [[nodiscard]] bool handleClipboardPacket(const Bytes& keyId, const Bytes& key, const std::string& host,
                                          ClipboardState& state, const ClipboardServices& services,
-                                         const std::string& klass, const Bytes& payload, std::ostream& err);
+                                         const std::string& innerClass, const Bytes& payload, std::ostream& err);
 
 }

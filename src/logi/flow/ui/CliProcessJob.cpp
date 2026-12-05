@@ -44,7 +44,7 @@ CliProcessJob::~CliProcessJob() {
 void CliProcessJob::appendCapped(QByteArray& target, QByteArray chunk) const {
     if (chunk.isEmpty() || target.size() >= kMaxCaptureBytes)
         return;
-    const int remaining = kMaxCaptureBytes - target.size();
+    const qsizetype remaining = kMaxCaptureBytes - target.size();
     if (chunk.size() > remaining)
         chunk.truncate(remaining);
     target += chunk;

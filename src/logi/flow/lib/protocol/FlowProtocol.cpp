@@ -10,6 +10,7 @@
 #include <limits>
 #include <span>
 #include <string_view>
+#include <utility>
 
 namespace logi::flow::lib {
 
@@ -57,7 +58,7 @@ Bytes wrapPlaintextWithFlags(const Bytes& body, int randomLength, std::uint8_t f
     Bytes random;
     if (randomLength > 0) {
         random = randomBytes(randomLength, error);
-        if (static_cast<int>(random.size()) != randomLength)
+        if (std::cmp_not_equal(random.size(), randomLength))
             return {};
     }
 
@@ -81,13 +82,16 @@ Bytes wrapPlaintext(const Bytes& body, int randomLength, std::string* error) {
     return wrapPlaintextWithFlags(body, randomLength, 0, error);
 }
 
-bool parseFarsPacket(const Bytes& body, FarsPacket* packet) {
-    auto result = parseFarsPacketResult(body);
-    if (!result)
-        return false;
-    if (packet)
-        *packet = std::move(result.value());
-    return true;
+namespace {
+std::string currentExceptionMessage() {
+    try {
+        throw;
+    } catch (const std::exception& ex) {
+        return ex.what();
+    } catch (...) {
+        return "unknown exception";
+    }
+}
 }
 
 bool parseFarsPacket(const Bytes& body, std::string* klass, Bytes* payload) {
@@ -106,27 +110,32 @@ core::Result<FarsPacket> parseFarsPacketResult(const Bytes& body) {
     if (body.size() < 8)
         return core::Error(core::ErrorCode::Protocol, "FARS packet too short");
 
-    if (body.substr(0, 4) != "FARS")
+    if (!body.starts_with("FARS"))
         return core::Error(core::ErrorCode::Protocol, "missing FARS magic");
 
     try {
         std::size_t cursor = 4;
         std::string klass;
+
         if (!readBoundedString(body, &cursor, 1024, &klass) || klass.empty())
             return core::Error(core::ErrorCode::Protocol, "FARS packet class missing");
+
         if (body.size() - cursor < 3)
             return core::Error(core::ErrorCode::Protocol, "FARS packet header truncated");
+
         cursor += 2;
         int width = 0;
         const auto length = readEncodedSizeT(body, static_cast<int>(cursor), &width);
         if (width <= 0)
             return core::Error(core::ErrorCode::Protocol, "FARS payload length truncated");
         cursor += static_cast<std::size_t>(width);
+
         if (length > body.size() - cursor)
             return core::Error(core::ErrorCode::Protocol, "FARS packet payload truncated");
+
         return FarsPacket{
-            std::move(klass),
-            body.substr(cursor, static_cast<std::size_t>(length)),
+            .klass = std::move(klass),
+            .payload = body.substr(cursor, static_cast<std::size_t>(length)),
         };
     } catch (const std::exception& ex) {
         return core::Error(core::ErrorCode::Protocol, ex.what());
@@ -138,12 +147,15 @@ core::Result<FarsPacket> parseFarsPacketResult(const Bytes& body) {
 FrameReadStatus readOneFrame(Bytes* buffer, Bytes* frameBytes) {
     if (!buffer || !frameBytes)
         return FrameReadStatus::Invalid;
+
     if (buffer->size() < 36)
         return FrameReadStatus::Incomplete;
+
     const std::size_t frameLength = readU32BeAt(*buffer, 32);
-    constexpr std::size_t overhead = 8 + kAesGcmNonceBytes + kAesGcmTagBytes;
+    constexpr std::size_t overhead{8 + kAesGcmNonceBytes + kAesGcmTagBytes};
     if (frameLength <= overhead || frameLength > kMaxMarconiFrameBytes - 36)
         return FrameReadStatus::Invalid;
+
     if (buffer->size() >= 44) {
         const auto iv = readNetworkValue<std::uint16_t>(*buffer, 36);
         const auto ciphertext = readU32BeAt(*buffer, 38);
@@ -151,9 +163,11 @@ FrameReadStatus readOneFrame(Bytes* buffer, Bytes* frameBytes) {
         if (iv != kAesGcmNonceBytes || mac != kAesGcmTagBytes || ciphertext != frameLength - overhead)
             return FrameReadStatus::Invalid;
     }
+
     const auto total = frameLength + 36;
     if (buffer->size() < total)
         return FrameReadStatus::Incomplete;
+
     *frameBytes = buffer->substr(0, total);
     buffer->erase(0, total);
     return FrameReadStatus::Complete;
@@ -197,7 +211,7 @@ std::string extractPeerHostName(const Bytes& plaintext) {
 }
 
 std::optional<std::uint32_t> extractDiscoveryFlowChannel(const Bytes& payload) {
-    constexpr std::size_t kDeviceIdentityBytes = 8;
+    constexpr std::size_t kDeviceIdentityBytes{8};
     if (payload.size() < kDeviceIdentityBytes + sizeof(std::uint32_t))
         return std::nullopt;
     return readNetworkValue<std::uint32_t>(payload, static_cast<int>(kDeviceIdentityBytes));
@@ -253,22 +267,6 @@ void setFlowProtocolError(std::string* error, std::string message) {
         *error = std::move(message);
 }
 
-std::string currentExceptionMessage() {
-    try {
-        throw;
-    } catch (const std::exception& ex) {
-        return ex.what();
-    } catch (...) {
-        return "unknown exception";
-    }
-}
-
-bool captureCurrentException(std::string* error, std::string_view fallback) {
-    const std::string message = currentExceptionMessage();
-    setFlowProtocolError(error, message.empty() ? std::string(fallback) : std::string(message));
-    return false;
-}
-
 Bytes defaultDeviceIdentity() {
     bool ok = false;
     return hexToBytes(std::string(kFallbackIdentityHex), &ok, nullptr);
@@ -318,7 +316,7 @@ bool replacePacketHostAndResize(Bytes* body, const std::string& hostName, std::s
         return false;
     }
 
-    if (body->size() < 8 || body->substr(0, 4) != "FARS") {
+    if (body->size() < 8 || !body->starts_with("FARS")) {
         setFlowProtocolError(error, "packet header not found");
         return false;
     }
@@ -343,7 +341,7 @@ bool replacePacketHostAndResize(Bytes* body, const std::string& hostName, std::s
 
     const std::size_t sizeOffset = cursor;
     int oldPacketSizeLength = 0;
-    if (sizeOffset + 2 > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+    if (!std::in_range<int>(sizeOffset + 2)) {
         setFlowProtocolError(error, "packet size offset overflow");
         return false;
     }
@@ -355,7 +353,7 @@ bool replacePacketHostAndResize(Bytes* body, const std::string& hostName, std::s
 
     const std::size_t payloadOffset = sizeOffset + 2 + static_cast<std::size_t>(oldPacketSizeLength);
     int oldHostLengthSize = 0;
-    if (payloadOffset > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+    if (!std::in_range<int>(payloadOffset)) {
         setFlowProtocolError(error, "packet hostname offset overflow");
         return false;
     }
@@ -371,10 +369,6 @@ bool replacePacketHostAndResize(Bytes* body, const std::string& hostName, std::s
 
     body->replace(sizeOffset + 2, oldPacketSizeLength, encodeSizeT(body->size() - payloadOffset));
     return true;
-}
-
-Bytes wrapPacketBodyWithFlags(const Bytes& body, int randomLength, std::uint8_t flags, std::string* error) {
-    return wrapPlaintextWithFlags(body, randomLength, flags, error);
 }
 
 Bytes wrapPacketBody(const Bytes& body, int randomLength, std::string* error) {
@@ -401,7 +395,7 @@ Bytes deviceConnectBodyWithIdentity(const ProtocolIdentity& identity, const char
 
 std::optional<DeviceConnectInfo> deviceConnectWithIdentity(const ProtocolIdentity& context, const Bytes& payload) {
     const auto& identity = context.device;
-    if (payload.size() < identity.size() + 5 || payload.substr(0, identity.size()) != identity)
+    if (payload.size() < identity.size() + 5 || !payload.starts_with(identity))
         return std::nullopt;
 
     try {
@@ -427,7 +421,7 @@ Bytes buildHeartbeatBody(std::int64_t lastReceivedPacketTime, std::int64_t curre
 Bytes makeInitiateFlowBody(std::uint32_t direction, float normalizedPosition) {
     if (!std::isfinite(normalizedPosition))
         return {};
-    normalizedPosition = std::clamp(normalizedPosition, 0.0f, 1.0f);
+    normalizedPosition = std::clamp(normalizedPosition, 0.0F, 1.0F);
     WireWriter payload(sizeof(std::uint32_t) + sizeof(float));
     payload.be32(direction);
     payload.be32(std::bit_cast<std::uint32_t>(normalizedPosition));
@@ -479,7 +473,7 @@ core::Result<SetOwnerPayload> parseSetOwnerPayloadResult(const Bytes& payload) {
 Bytes makeGlobalDataBody(const std::string& hostName, const Bytes& innerBody) {
     const Bytes marker = hexToBytes("030302");
     WireWriter payload(encodedSizeTWidth(hostName.size()) + hostName.size() + marker.size() +
-                       encodedSizeTWidth(innerBody.size()) * 2 + 1 + encodedSizeTWidth(kDefaultAllocator.size()) +
+                       (encodedSizeTWidth(innerBody.size()) * 2) + 1 + encodedSizeTWidth(kDefaultAllocator.size()) +
                        kDefaultAllocator.size() + innerBody.size());
     payload.string(hostName);
     payload.raw(marker);
@@ -511,7 +505,7 @@ std::vector<Bytes> makeGlobalDataFrames(const std::string& hostName, const Bytes
         const auto chunkSize = std::min(fragmentPayloadBytes, innerBody.size() - offset);
         const std::string_view chunk(innerBody.data() + offset, chunkSize);
         WireWriter payload(encodedSizeTWidth(hostName.size()) + hostName.size() + encodedSizeTWidth(index + 1) +
-                           encodedSizeTWidth(count) + 1 + encodedSizeTWidth(chunkSize) * 2 + 1 +
+                           encodedSizeTWidth(count) + 1 + (encodedSizeTWidth(chunkSize) * 2) + 1 +
                            encodedSizeTWidth(kDefaultAllocator.size()) + kDefaultAllocator.size() + chunkSize);
         payload.string(hostName);
         payload.sizeT(index + 1);

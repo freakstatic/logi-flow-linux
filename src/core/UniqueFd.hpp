@@ -35,7 +35,7 @@ public:
     }
 
 private:
-    int _fd = -1;
+    int _fd{-1};
 };
 
 }

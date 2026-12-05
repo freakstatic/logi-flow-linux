@@ -20,8 +20,8 @@ struct SetupRuntime {
     std::string settingsPath;
     DaemonSettings settings;
     std::vector<HidRawDeviceInfo> devices;
-    bool interactive = false;
-    std::function<std::optional<int>(const std::string&, int, std::ostream*, std::string*)> inferFlowChannel;
+    bool interactive{false};
+    std::function<std::optional<std::uint32_t>(const std::string&, int, std::ostream*, std::string*)> inferFlowChannel;
     std::function<bool(const std::string&, const DaemonSettings&)> saveSettings;
     std::function<void(std::ostream&)> reportInputDevicePermissions;
 };

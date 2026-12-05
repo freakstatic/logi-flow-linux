@@ -7,8 +7,8 @@ namespace logi::flow::cli {
 
 namespace {
 bool isValidKeyboardIdentity(const lib::Bytes& identity) {
-    return identity.size() == 8 && lib::readU32BeAt(identity, 0) != 0xffffffffu &&
-           lib::readU32BeAt(identity, 4) != 0xffffffffu;
+    return identity.size() == 8 && lib::readU32BeAt(identity, 0) != 0xffffffffU &&
+           lib::readU32BeAt(identity, 4) != 0xffffffffU;
 }
 }
 
@@ -20,7 +20,7 @@ RuntimeDeviceSettings::RuntimeDeviceSettings(DaemonSettings settings, RuntimeDev
 void RuntimeDeviceSettings::initialize() {
     if (_settings.keyboardDevice && _services.probeKeyboardChannel) {
         const auto host = _services.probeKeyboardChannel(_settings);
-        if (host && *host >= 0 && *host <= 3 && _settings.keyboardDevice->lastKnownFlowChannel != host) {
+        if (host && *host <= 3 && _settings.keyboardDevice->lastKnownFlowChannel != host) {
             _settings.keyboardDevice->lastKnownFlowChannel = host;
             if (!_services.save || !_services.save(_settings))
                 _err << "warning: could not persist observed local keyboard host index\n";
@@ -34,10 +34,9 @@ lib::Bytes RuntimeDeviceSettings::apply(bool verbose) {
     if (_settings.keyboardDevice) {
         const auto& keyboard = *_settings.keyboardDevice;
         const std::string identity = !keyboard.uniq.empty() ? keyboard.uniq : keyboard.path;
-        _keyboard_channel =
-            keyboard.lastKnownFlowChannel && *keyboard.lastKnownFlowChannel >= 0 && *keyboard.lastKnownFlowChannel <= 3
-                ? static_cast<std::uint32_t>(*keyboard.lastKnownFlowChannel)
-                : lib::unsetSettingsKeyboardChannel();
+        _keyboard_channel = keyboard.lastKnownFlowChannel && *keyboard.lastKnownFlowChannel <= 3
+                                ? *keyboard.lastKnownFlowChannel
+                                : lib::unsetSettingsKeyboardChannel();
         _keyboard_link_tail = lib::makeKeyboardLinkTail(identity, "keyboard", 84);
         if (keyboard.protocolDeviceId) {
             auto bytes = lib::makeDeviceIdentityFromUniq(keyboard.uniq);

@@ -13,7 +13,9 @@ int main(int argc, char* argv[]) {
     if (continuous || (argc >= 2 && std::strcmp(argv[1], "--portal-edge-helper") == 0)) {
         if (argc < 3 || argc > (continuous ? 6 : 3))
             return 2;
-        bool guard = false, remember = false, prepare = false;
+        bool guard = false;
+        bool remember = false;
+        bool prepare = false;
         for (int i = 3; i < argc; ++i) {
             if (std::strcmp(argv[i], "guard") == 0 && !guard)
                 guard = true;

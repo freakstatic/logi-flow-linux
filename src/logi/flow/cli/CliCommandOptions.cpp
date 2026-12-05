@@ -40,10 +40,10 @@ bool parseSetupOptions(const Args& args, SetupOptions* options, std::string* err
         const auto channel = parseInt(*channelValue);
         if (!channel || *channel < 0 || *channel > 255) {
             if (error != nullptr)
-                *error = "invalid --channel; use 0..255";
+                *error = "invalid --channel; use 0..255 (0-based protocol slot, e.g. 0 = Easy-Switch 1)";
             return false;
         }
-        options->channel = channel;
+        options->channel = static_cast<std::uint32_t>(*channel);
     }
 
     if (options->dryRun && options->start) {
@@ -75,9 +75,14 @@ bool parseStatusOptions(const Args& args, StatusOptions* options, std::string* e
         return true;
     }
 
-    const auto parsed = parseCliOptions(
-        args, {{"--host", true}, {"--port", true}, {"--interval-ms", true}, {"--watch", false}, {"--raw", false}},
-        false, "status", error);
+    const auto parsed = parseCliOptions(args,
+                                        {{"--host", true},
+                                         {"--port", true},
+                                         {"--interval-ms", true},
+                                         {"--watch", false},
+                                         {"--raw", false},
+                                         {"--json", false}},
+                                        false, "status", error);
     if (!parsed)
         return false;
 
@@ -94,6 +99,12 @@ bool parseStatusOptions(const Args& args, StatusOptions* options, std::string* e
     }
     options->watch = parsed->has("--watch");
     options->raw = parsed->has("--raw");
+    options->json = parsed->has("--json");
+    if (options->raw && options->json) {
+        if (error != nullptr)
+            *error = "--raw and --json cannot be combined";
+        return false;
+    }
     if (const auto interval = parsed->value("--interval-ms")) {
         const auto value = parseInt(*interval);
         if (!value || *value < 250 || *value > 60000) {

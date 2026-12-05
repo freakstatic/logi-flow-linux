@@ -1,6 +1,7 @@
 #include "logi/flow/cli/CliPeers.hpp"
 
 #include "logi/flow/cli/CliCommon.hpp"
+#include "logi/flow/cli/CliOptionParser.hpp"
 #include "logi/flow/cli/CliServeConfig.hpp"
 #include "logi/flow/cli/CliUsage.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
@@ -14,7 +15,7 @@ using logi::flow::lib::DiscoveryKind;
 using logi::flow::lib::parseDiscoveryDatagram;
 using logi::flow::lib::ProtocolContext;
 
-constexpr std::uint16_t kDiscoveryPort = kFlowDiscoveryPort;
+constexpr std::uint16_t kDiscoveryPort{kFlowDiscoveryPort};
 
 std::vector<Peer> scanPeers(const std::string& bindAddress, const std::string& broadcastAddress, int timeoutMs,
                             bool active, std::ostream& err) {
@@ -105,6 +106,22 @@ std::string peersControlReply(const std::vector<Peer>& peers, bool debug) {
 }
 
 int commandScan(const Args& args, std::ostream& out, std::ostream& err) {
+    if (hasArg(args, "--help") || hasArg(args, "-h")) {
+        static_cast<void>(usageForTopic("scan", out));
+        return 0;
+    }
+    std::string optionError;
+    if (!parseCliOptions(args,
+                         {{"--bind", true},
+                          {"--broadcast", true},
+                          {"--timeout-ms", true},
+                          {"--passive", false},
+                          {"--json", false},
+                          {"--debug", false}},
+                         false, "scan", &optionError)) {
+        err << optionError << "\n";
+        return 2;
+    }
     std::string bindAddress = argValue(args, "--bind");
     if (bindAddress.empty())
         bindAddress = "0.0.0.0";

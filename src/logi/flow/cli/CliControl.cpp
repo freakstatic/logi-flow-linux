@@ -3,6 +3,7 @@
 #include "logi/flow/cli/CliCommandOptions.hpp"
 #include "logi/flow/cli/CliCommon.hpp"
 #include "logi/flow/cli/CliControlProtocol.hpp"
+#include "logi/flow/cli/CliOptionParser.hpp"
 #include "logi/flow/cli/CliUsage.hpp"
 #include "logi/flow/cli/ControlClipboardPull.hpp"
 #include "logi/flow/cli/LocalControlClient.hpp"
@@ -26,7 +27,7 @@ namespace logi::flow::cli {
 namespace {
 
 std::optional<std::string> stdinToHex() {
-    constexpr std::size_t kMaxRawBytes = kMaxControlLineBytes / 2;
+    constexpr std::size_t kMaxRawBytes{kMaxControlLineBytes / 2};
     std::string raw;
     std::array<char, 8192> chunk{};
     while (std::cin.read(chunk.data(), static_cast<std::streamsize>(chunk.size())) || std::cin.gcount() > 0) {
@@ -79,6 +80,7 @@ int commandStatus(const Args& args, std::ostream& out, std::ostream& err) {
     }
 
     bool first = true;
+    const bool ttyWatch = options.watch && !options.raw && !options.json && isatty(STDOUT_FILENO) != 0;
     do {
         Bytes response;
         if (!queryControlStatus(options.host, options.port, &response) || !startsWith(response, "ok")) {
@@ -87,14 +89,20 @@ int commandStatus(const Args& args, std::ostream& out, std::ostream& err) {
                     << ". Start it with `logi-flow-cli daemon` or run `logi-flow-cli setup`.\n";
                 return 1;
             }
-            if (!first)
+            if (ttyWatch)
+                out << "\033[2J\033[H";
+            else if (!first)
                 out << "\n";
             out << "Daemon: unavailable at " << options.host << ":" << options.port << "\n";
         } else {
-            if (!first && options.watch)
+            if (ttyWatch)
+                out << "\033[2J\033[H";
+            else if (!first && options.watch)
                 out << "\n---\n";
             if (options.raw)
                 out << response;
+            else if (options.json)
+                out << formatJsonStatus(response);
             else
                 out << formatHumanStatus(response);
         }
@@ -143,8 +151,8 @@ int waitForAdvertiseCompletion(const std::string& host, int port, int timeoutMs,
 
 struct BuiltControlRequest {
     std::string request;
-    int advertiseBlockMs = 0;
-    int responseTimeoutMs = 3000;
+    int advertiseBlockMs{0};
+    int responseTimeoutMs{3000};
 };
 
 std::optional<std::string> extractPeerRouting(Args& args, std::ostream& err) {
@@ -181,7 +189,7 @@ std::optional<std::string> extractPeerRouting(Args& args, std::ostream& err) {
 
 std::optional<BuiltControlRequest> buildAdvertiseControlRequest(const Args& args, std::ostream& err) {
     BuiltControlRequest built;
-    if (hasArg(args, "stop")) {
+    if (hasArg(args, "stop") || hasArg(args, "--stop")) {
         built.request = "advertise stop\n";
         return built;
     }
@@ -369,12 +377,77 @@ std::optional<BuiltControlRequest> buildClipboardControlRequest(const Args& args
     return built;
 }
 
+std::optional<BuiltControlRequest> buildPeerPlaceControlRequest(const Args& args, std::ostream& err) {
+    const std::string side = lower(argValue(args, "--side"));
+    if (side != "left" && side != "right") {
+        err << "peer-place requires --side left|right\n";
+        return std::nullopt;
+    }
+    return BuiltControlRequest{.request = "peer-place side=" + side + "\n"};
+}
+
+void stripOptionWithValue(Args& args, std::string_view option) {
+    const std::string opt(option);
+    const std::string prefix = opt + "=";
+    for (std::size_t i = 0; i < args.size();) {
+        if (args[i] == opt) {
+            args.erase(args.begin() + static_cast<std::ptrdiff_t>(i),
+                       args.begin() + static_cast<std::ptrdiff_t>(std::min(i + 2, args.size())));
+        } else if (args[i].starts_with(prefix)) {
+            args.erase(args.begin() + static_cast<std::ptrdiff_t>(i));
+        } else {
+            ++i;
+        }
+    }
+}
+
+std::vector<std::string> positionalArguments(const Args& args, const std::vector<std::string_view>& valueOptions) {
+    std::vector<std::string> positional;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const auto& arg = args[i];
+        if (arg.starts_with("--")) {
+            if (arg.find('=') == std::string::npos &&
+                std::ranges::any_of(valueOptions, [&](std::string_view opt) { return arg == opt; })) {
+                ++i;
+            }
+            continue;
+        }
+        positional.push_back(arg);
+    }
+    return positional;
+}
+
+std::optional<std::string> resolveFriendlyPeerRouting(const std::string& host, int port, std::string_view selector,
+                                                      bool needConnection, std::ostream& err) {
+    Bytes status;
+    if (!queryControlStatus(host, port, &status) || !startsWith(status, "ok")) {
+        err << "could not reach daemon control at " << host << ":" << port
+            << ". Start it with `logi-flow-cli daemon` or run `logi-flow-cli setup`.\n";
+        return std::nullopt;
+    }
+    const auto peers = parseStatusPeers(status);
+    std::string resolveError;
+    const auto resolved = resolveStatusPeer(peers, selector, needConnection, &resolveError);
+    if (!resolved) {
+        err << resolveError << "\n";
+        return std::nullopt;
+    }
+    std::string routing = " peer-id=" + resolved->id;
+    if (needConnection || (!resolved->connection.empty() && resolved->connection != "0" && resolved->connected))
+        routing += " connection=" + resolved->connection;
+    return routing;
+}
+
 int commandControl(const Args& inputArgs, std::ostream& out, std::ostream& err) {
+    if (hasArg(inputArgs, "--help") || hasArg(inputArgs, "-h")) {
+        static_cast<void>(usageForTopic("control", out));
+        return 0;
+    }
     Args args = inputArgs;
     const auto routingOpt = extractPeerRouting(args, err);
     if (!routingOpt)
         return 2;
-    const std::string& routing = *routingOpt;
+    std::string routing = *routingOpt;
 
     std::string host = argValue(args, "--host");
     if (host.empty())
@@ -405,33 +478,145 @@ int commandControl(const Args& inputArgs, std::ostream& out, std::ostream& err) 
     if (mode.empty())
         mode = "status";
 
+    const bool peerRoutableMode = mode == "switch" || mode == "unpair" || mode == "peer-enable" ||
+                                  mode == "peer-disable" || mode == "clipboard" || mode == "clip" ||
+                                  mode == "peer-place";
+    const bool needsConnection = mode == "switch" || mode == "clipboard" || mode == "clip" || mode == "peer-place";
+    std::string peerSelector;
+    if (peerRoutableMode && (hasArg(args, "--peer") || !argValue(args, "--peer").empty())) {
+        peerSelector = argValue(args, "--peer");
+        if (peerSelector.empty()) {
+            err << "missing value for --peer\n";
+            return 2;
+        }
+        stripOptionWithValue(args, "--peer");
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            if (args[i] == mode) {
+                modeIndex = i;
+                break;
+            }
+        }
+    }
+    if (!peerSelector.empty()) {
+        if (!routing.empty()) {
+            err << "--peer cannot be combined with --peer-id/--connection\n";
+            return 2;
+        }
+        const auto resolved = resolveFriendlyPeerRouting(host, port, peerSelector, needsConnection, err);
+        if (!resolved)
+            return 1;
+        routing = *resolved;
+    }
+
+    auto validateControlOptions = [&](const std::vector<CliOptionDefinition>& extra, bool allowPositional) -> bool {
+        Args checkArgs;
+        checkArgs.reserve(args.size());
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            if (i == modeIndex)
+                continue;
+            checkArgs.push_back(args[i]);
+        }
+        std::vector<CliOptionDefinition> defs{{"--host", true}, {"--port", true}};
+        defs.insert(defs.end(), extra.begin(), extra.end());
+        std::string optionError;
+        const auto parsed = parseCliOptions(checkArgs, defs, allowPositional, "control " + mode, &optionError);
+        if (!parsed) {
+            err << optionError << "\n";
+            return false;
+        }
+        if (mode == "advertise") {
+            for (const auto& pos : parsed->positionals) {
+                if (pos != "stop") {
+                    err << "unexpected control advertise argument: " << pos << "\n";
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+
     const bool clipboardPull = (mode == "clipboard" || mode == "clip") && hasArg(args, "--pull");
     std::optional<BuiltControlRequest> built;
-    if (mode == "status")
+    if (mode == "status") {
+        if (!validateControlOptions({}, false))
+            return 2;
         built = BuiltControlRequest{.request = "status\n"};
-    else if (mode == "advertise")
+    } else if (mode == "advertise") {
+        if (!validateControlOptions({{"--stop", false},
+                                     {"--seconds", true},
+                                     {"--duration", true},
+                                     {"--ms", true},
+                                     {"--peer", true},
+                                     {"--pair", false},
+                                     {"--add", false},
+                                     {"--no-block", false}},
+                                    true))
+            return 2;
         built = buildAdvertiseControlRequest(args, err);
-    else if (mode == "scan")
+    } else if (mode == "scan") {
+        if (!validateControlOptions({{"--seconds", true},
+                                     {"--duration", true},
+                                     {"--timeout-ms", true},
+                                     {"--passive", false},
+                                     {"--debug", false}},
+                                    false))
+            return 2;
         built = buildScanControlRequest(args, err);
-    else if (mode == "switch")
+    } else if (mode == "switch") {
+        if (!validateControlOptions({{"--direction", true},
+                                     {"--pos", true},
+                                     {"--count", true},
+                                     {"--hid-index", true},
+                                     {"--hid-timeout-ms", true},
+                                     {"--no-hid", false},
+                                     {"--flow-only", false},
+                                     {"--hid-dry-run", false}},
+                                    false))
+            return 2;
         built = buildSwitchControlRequest(args, err);
-    else if (mode == "unpair")
+    } else if (mode == "peer-place") {
+        if (!validateControlOptions({{"--side", true}}, false))
+            return 2;
+        built = buildPeerPlaceControlRequest(args, err);
+    } else if (mode == "unpair") {
+        if (!validateControlOptions({}, false))
+            return 2;
         built = BuiltControlRequest{.request = "unpair\n"};
-    else if (mode == "service-enable" || mode == "flow-enable")
+    } else if (mode == "service-enable" || mode == "flow-enable") {
+        if (!validateControlOptions({}, false))
+            return 2;
         built = BuiltControlRequest{.request = "service-enable\n"};
-    else if (mode == "service-disable" || mode == "flow-disable")
+    } else if (mode == "service-disable" || mode == "flow-disable") {
+        if (!validateControlOptions({}, false))
+            return 2;
         built = BuiltControlRequest{.request = "service-disable\n"};
-    else if (mode == "peer-enable")
+    } else if (mode == "peer-enable") {
+        if (!validateControlOptions({}, false))
+            return 2;
         built = BuiltControlRequest{.request = "peer-enable\n"};
-    else if (mode == "peer-disable")
+    } else if (mode == "peer-disable") {
+        if (!validateControlOptions({}, false))
+            return 2;
         built = BuiltControlRequest{.request = "peer-disable\n"};
-    else if (mode == "clipboard" || mode == "clip")
+    } else if (mode == "clipboard" || mode == "clip") {
+        if (!validateControlOptions({{"--pull", false},
+                                     {"--hex", true},
+                                     {"--data", true},
+                                     {"--stdin", false},
+                                     {"--format", true},
+                                     {"--seq", true}},
+                                    true))
+            return 2;
         built = buildClipboardControlRequest(args, modeIndex, err);
-    else if (mode == "disable")
+    } else if (mode == "disable") {
+        if (!validateControlOptions({}, false))
+            return 2;
         built = BuiltControlRequest{.request = "disable\n"};
-    else if (mode == "enable")
+    } else if (mode == "enable") {
+        if (!validateControlOptions({}, false))
+            return 2;
         built = BuiltControlRequest{.request = "enable\n"};
-    else {
+    } else {
         err << "unknown control command: " << mode << "\n";
         return 2;
     }
@@ -439,8 +624,7 @@ int commandControl(const Args& inputArgs, std::ostream& out, std::ostream& err) 
         return 2;
 
     if (!routing.empty()) {
-        if (mode != "switch" && mode != "unpair" && mode != "peer-enable" && mode != "peer-disable" &&
-            mode != "clipboard" && mode != "clip") {
+        if (!peerRoutableMode) {
             err << "peer routing options are not valid for " << mode << "\n";
             return 2;
         }
@@ -489,19 +673,318 @@ int commandControl(const Args& inputArgs, std::ostream& out, std::ostream& err) 
 }
 
 int commandClipboard(const Args& args, std::ostream& out, std::ostream& err) {
+    if (hasArg(args, "--help") || hasArg(args, "-h")) {
+        static_cast<void>(usageForTopic("clipboard", out));
+        return 0;
+    }
     Args controlArgs = args;
     controlArgs.insert(controlArgs.begin(), "clipboard");
     return commandControl(controlArgs, out, err);
 }
 
+int commandPlace(const Args& args, std::ostream& out, std::ostream& err) {
+    if (hasArg(args, "--help") || hasArg(args, "-h")) {
+        static_cast<void>(usageForTopic("place", out));
+        return 0;
+    }
+    std::string optionError;
+    if (!parseCliOptions(
+            args, {{"--host", true}, {"--port", true}, {"--peer", true}, {"--peer-id", true}, {"--connection", true}},
+            true, "place", &optionError)) {
+        err << optionError << "\n";
+        return 2;
+    }
+    const auto positional = positionalArguments(args, {"--host", "--port", "--peer", "--peer-id", "--connection"});
+    std::string peerSelector = argValue(args, "--peer");
+    std::string side;
+    if (positional.size() == 1) {
+        side = lower(positional[0]);
+    } else if (positional.size() == 2) {
+        if (!peerSelector.empty()) {
+            err << "usage: logi-flow-cli place [PEER] left|right\n";
+            return 2;
+        }
+        peerSelector = positional[0];
+        side = lower(positional[1]);
+    } else {
+        err << "usage: logi-flow-cli place [PEER] left|right\n";
+        return 2;
+    }
+    if (side != "left" && side != "right") {
+        err << "invalid side '" << side << "'; use left or right\n";
+        return 2;
+    }
+    std::string host = argValue(args, "--host");
+    if (host.empty())
+        host = "127.0.0.1";
+    const std::string portText = argValue(args, "--port");
+    int port = 59900;
+    if (!portText.empty()) {
+        const auto parsedPort = parseInt(portText);
+        if (!parsedPort || *parsedPort <= 0 || *parsedPort > 65535) {
+            err << "invalid --host/--port\n";
+            return 2;
+        }
+        port = *parsedPort;
+    }
+    Args controlArgs{"--host", host, "--port", std::to_string(port), "peer-place", "--side", side};
+    if (const auto explicitId = argValue(args, "--peer-id"); !explicitId.empty()) {
+        controlArgs.emplace_back("--peer-id");
+        controlArgs.push_back(explicitId);
+        if (const auto conn = argValue(args, "--connection"); !conn.empty()) {
+            controlArgs.emplace_back("--connection");
+            controlArgs.push_back(conn);
+        }
+    } else {
+        const auto resolved = resolveFriendlyPeerRouting(host, port, peerSelector, true, err);
+        if (!resolved)
+            return 1;
+        for (const auto& token : splitWhitespace(trim(*resolved))) {
+            const auto eq = token.find('=');
+            if (eq != std::string::npos) {
+                controlArgs.push_back("--" + token.substr(0, eq));
+                controlArgs.push_back(token.substr(eq + 1));
+            }
+        }
+    }
+    return commandControl(controlArgs, out, err);
+}
+
+int commandSwitch(const Args& args, std::ostream& out, std::ostream& err) {
+    if (hasArg(args, "--help") || hasArg(args, "-h")) {
+        static_cast<void>(usageForTopic("switch", out));
+        return 0;
+    }
+    std::string optionError;
+    if (!parseCliOptions(args,
+                         {{"--host", true},
+                          {"--port", true},
+                          {"--peer", true},
+                          {"--peer-id", true},
+                          {"--connection", true},
+                          {"--request-id", true},
+                          {"--direction", true},
+                          {"--pos", true},
+                          {"--count", true},
+                          {"--hid-index", true},
+                          {"--hid-timeout-ms", true},
+                          {"--no-hid", false},
+                          {"--flow-only", false},
+                          {"--hid-dry-run", false}},
+                         true, "switch", &optionError)) {
+        err << optionError << "\n";
+        return 2;
+    }
+    const auto positional =
+        positionalArguments(args, {"--host", "--port", "--peer", "--peer-id", "--connection", "--request-id",
+                                   "--direction", "--pos", "--count", "--hid-index", "--hid-timeout-ms"});
+    std::string peerSelector = argValue(args, "--peer");
+    std::string direction = argValue(args, "--direction");
+    for (const auto& item : positional) {
+        std::uint32_t parsedDir = 0;
+        if (direction.empty() && parseDirectionValue(item, &parsedDir)) {
+            direction = item;
+        } else if (peerSelector.empty()) {
+            peerSelector = item;
+        } else {
+            err << "usage: logi-flow-cli switch [PEER] [left|right] [--pos 0..1]\n";
+            return 2;
+        }
+    }
+    std::string host = argValue(args, "--host");
+    if (host.empty())
+        host = "127.0.0.1";
+    const std::string portText = argValue(args, "--port");
+    int port = 59900;
+    if (!portText.empty()) {
+        const auto parsedPort = parseInt(portText);
+        if (!parsedPort || *parsedPort <= 0 || *parsedPort > 65535) {
+            err << "invalid --host/--port\n";
+            return 2;
+        }
+        port = *parsedPort;
+    }
+    if (direction.empty()) {
+        Bytes status;
+        if (queryControlStatus(host, port, &status) && startsWith(status, "ok")) {
+            std::string ignored;
+            if (const auto target = resolveStatusPeer(parseStatusPeers(status), peerSelector, true, &ignored);
+                target && !target->horizontalSide.empty()) {
+                direction = target->horizontalSide;
+            }
+        }
+    }
+    if (direction.empty()) {
+        err << "switch requires a direction (left or right), or a peer with a known horizontal side\n";
+        return 2;
+    }
+    Args controlArgs;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        if (!args[i].starts_with("--"))
+            continue;
+        if (args[i] == "--peer") {
+            ++i;
+            continue;
+        }
+        if (args[i].starts_with("--peer="))
+            continue;
+        controlArgs.push_back(args[i]);
+        if (args[i].find('=') == std::string::npos && i + 1 < args.size() &&
+            (args[i] == "--host" || args[i] == "--port" || args[i] == "--peer-id" || args[i] == "--connection" ||
+             args[i] == "--request-id" || args[i] == "--direction" || args[i] == "--pos" || args[i] == "--count" ||
+             args[i] == "--hid-index" || args[i] == "--hid-timeout-ms")) {
+            controlArgs.push_back(args[++i]);
+        }
+    }
+    if (argValue(controlArgs, "--direction").empty()) {
+        controlArgs.emplace_back("--direction");
+        controlArgs.push_back(direction);
+    }
+    if (argValue(controlArgs, "--peer-id").empty()) {
+        const auto resolved = resolveFriendlyPeerRouting(host, port, peerSelector, true, err);
+        if (!resolved)
+            return 1;
+        for (const auto& token : splitWhitespace(trim(*resolved))) {
+            const auto eq = token.find('=');
+            if (eq != std::string::npos) {
+                controlArgs.push_back("--" + token.substr(0, eq));
+                controlArgs.push_back(token.substr(eq + 1));
+            }
+        }
+    }
+    controlArgs.insert(controlArgs.begin(), "switch");
+    return commandControl(controlArgs, out, err);
+}
+
+int commandToggleEnabled(const Args& args, bool enable, std::ostream& out, std::ostream& err) {
+    if (hasArg(args, "--help") || hasArg(args, "-h")) {
+        static_cast<void>(usageForTopic(enable ? "enable" : "disable", out));
+        return 0;
+    }
+    std::string optionError;
+    if (!parseCliOptions(
+            args, {{"--host", true}, {"--port", true}, {"--peer", true}, {"--peer-id", true}, {"--connection", true}},
+            true, enable ? "enable" : "disable", &optionError)) {
+        err << optionError << "\n";
+        return 2;
+    }
+    const auto positional = positionalArguments(args, {"--host", "--port", "--peer", "--peer-id", "--connection"});
+    std::string peerSelector = argValue(args, "--peer");
+    if (positional.size() == 1 && peerSelector.empty())
+        peerSelector = positional[0];
+    else if (positional.size() > 1 || (!positional.empty() && !peerSelector.empty())) {
+        err << "usage: logi-flow-cli " << (enable ? "enable" : "disable") << " [PEER]\n";
+        return 2;
+    }
+    std::string host = argValue(args, "--host");
+    if (host.empty())
+        host = "127.0.0.1";
+    const std::string portText = argValue(args, "--port");
+    int port = 59900;
+    if (!portText.empty()) {
+        const auto parsedPort = parseInt(portText);
+        if (!parsedPort || *parsedPort <= 0 || *parsedPort > 65535) {
+            err << "invalid --host/--port\n";
+            return 2;
+        }
+        port = *parsedPort;
+    }
+    Args controlArgs{"--host", host, "--port", std::to_string(port)};
+    const std::string explicitId = argValue(args, "--peer-id");
+    if (peerSelector.empty() && explicitId.empty()) {
+        controlArgs.emplace_back(enable ? "service-enable" : "service-disable");
+        return commandControl(controlArgs, out, err);
+    }
+    controlArgs.emplace_back(enable ? "peer-enable" : "peer-disable");
+    if (!explicitId.empty()) {
+        controlArgs.emplace_back("--peer-id");
+        controlArgs.push_back(explicitId);
+        if (const auto conn = argValue(args, "--connection"); !conn.empty()) {
+            controlArgs.emplace_back("--connection");
+            controlArgs.push_back(conn);
+        }
+    } else {
+        const auto resolved = resolveFriendlyPeerRouting(host, port, peerSelector, false, err);
+        if (!resolved)
+            return 1;
+        for (const auto& token : splitWhitespace(trim(*resolved))) {
+            const auto eq = token.find('=');
+            if (eq != std::string::npos) {
+                controlArgs.push_back("--" + token.substr(0, eq));
+                controlArgs.push_back(token.substr(eq + 1));
+            }
+        }
+    }
+    return commandControl(controlArgs, out, err);
+}
+
+int commandUnpair(const Args& args, std::ostream& out, std::ostream& err) {
+    if (hasArg(args, "--help") || hasArg(args, "-h")) {
+        static_cast<void>(usageForTopic("unpair", out));
+        return 0;
+    }
+    std::string optionError;
+    if (!parseCliOptions(
+            args, {{"--host", true}, {"--port", true}, {"--peer", true}, {"--peer-id", true}, {"--connection", true}},
+            true, "unpair", &optionError)) {
+        err << optionError << "\n";
+        return 2;
+    }
+    const auto positional = positionalArguments(args, {"--host", "--port", "--peer", "--peer-id", "--connection"});
+    std::string peerSelector = argValue(args, "--peer");
+    if (positional.size() == 1 && peerSelector.empty())
+        peerSelector = positional[0];
+    else if (positional.size() > 1 || (!positional.empty() && !peerSelector.empty())) {
+        err << "usage: logi-flow-cli unpair [PEER]\n";
+        return 2;
+    }
+    std::string host = argValue(args, "--host");
+    if (host.empty())
+        host = "127.0.0.1";
+    const std::string portText = argValue(args, "--port");
+    int port = 59900;
+    if (!portText.empty()) {
+        const auto parsedPort = parseInt(portText);
+        if (!parsedPort || *parsedPort <= 0 || *parsedPort > 65535) {
+            err << "invalid --host/--port\n";
+            return 2;
+        }
+        port = *parsedPort;
+    }
+    Args controlArgs{"--host", host, "--port", std::to_string(port), "unpair"};
+    if (const auto explicitId = argValue(args, "--peer-id"); !explicitId.empty()) {
+        controlArgs.emplace_back("--peer-id");
+        controlArgs.push_back(explicitId);
+        if (const auto conn = argValue(args, "--connection"); !conn.empty()) {
+            controlArgs.emplace_back("--connection");
+            controlArgs.push_back(conn);
+        }
+    } else {
+        const auto resolved = resolveFriendlyPeerRouting(host, port, peerSelector, false, err);
+        if (!resolved)
+            return 1;
+        for (const auto& token : splitWhitespace(trim(*resolved))) {
+            const auto eq = token.find('=');
+            if (eq != std::string::npos) {
+                controlArgs.push_back("--" + token.substr(0, eq));
+                controlArgs.push_back(token.substr(eq + 1));
+            }
+        }
+    }
+    return commandControl(controlArgs, out, err);
+}
+
 int commandPair(const Args& args, std::ostream& out, std::ostream& err) {
+    if (hasArg(args, "--help") || hasArg(args, "-h")) {
+        static_cast<void>(usageForTopic("pair", out));
+        return 0;
+    }
     if (rejectRemovedLocalChannel(args, err))
         return 2;
 
     for (std::string_view option : {
              "--flow-channel",
              "--bind",
-             "--host",
              "--broadcast",
              "--local-hostname",
              "--forever",
@@ -511,6 +994,20 @@ int commandPair(const Args& args, std::ostream& out, std::ostream& err) {
                 << " on logi-flow-cli daemon, then run pair to trigger daemon advertising\n";
             return 2;
         }
+    }
+
+    std::string optionError;
+    if (!parseCliOptions(args,
+                         {{"--peer", true},
+                          {"--host", true},
+                          {"--port", true},
+                          {"--control-host", true},
+                          {"--control-port", true},
+                          {"--timeout-ms", true},
+                          {"--no-block", false}},
+                         false, "pair", &optionError)) {
+        err << optionError << "\n";
+        return 2;
     }
 
     int timeoutMs = 60000;
@@ -532,28 +1029,32 @@ int commandPair(const Args& args, std::ostream& out, std::ostream& err) {
     const bool noBlock = hasArg(args, "--no-block");
 
     Args controlArgs;
-    const auto controlHost = argValue(args, "--control-host");
+    std::string controlHost = argValue(args, "--host");
+    if (controlHost.empty())
+        controlHost = argValue(args, "--control-host");
     if (!controlHost.empty()) {
-        controlArgs.push_back("--host");
+        controlArgs.emplace_back("--host");
         controlArgs.push_back(controlHost);
     }
 
-    const auto controlPort = argValue(args, "--control-port");
+    std::string controlPort = argValue(args, "--port");
+    if (controlPort.empty())
+        controlPort = argValue(args, "--control-port");
     if (!controlPort.empty()) {
-        controlArgs.push_back("--port");
+        controlArgs.emplace_back("--port");
         controlArgs.push_back(controlPort);
     }
 
-    controlArgs.push_back("advertise");
-    controlArgs.push_back("--ms");
+    controlArgs.emplace_back("advertise");
+    controlArgs.emplace_back("--ms");
     controlArgs.push_back(std::to_string(timeoutMs));
     if (!explicitPeer.empty()) {
-        controlArgs.push_back("--peer");
+        controlArgs.emplace_back("--peer");
         controlArgs.push_back(explicitPeer);
     }
-    controlArgs.push_back("--add");
+    controlArgs.emplace_back("--add");
     if (noBlock)
-        controlArgs.push_back("--no-block");
+        controlArgs.emplace_back("--no-block");
 
     out << "pair requires running daemon; requesting advertise timeoutMs=" << timeoutMs << (noBlock ? " no-block" : "")
         << (!explicitPeer.empty() ? " peer=" + explicitPeer : std::string{}) << "\n";

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <utility>
 
 namespace logi::flow::cli {
 
@@ -53,7 +54,7 @@ HidppIoResult exchangeHidpp(int fd, std::uint8_t deviceIndex, std::uint8_t featu
     ssize_t written = -1;
     for (;;) {
         written = write(fd, report.data(), report.size());
-        if (written == static_cast<ssize_t>(report.size()))
+        if (std::cmp_equal(written, report.size()))
             break;
         if (written < 0 && errno == EINTR)
             continue;

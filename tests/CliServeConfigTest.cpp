@@ -10,8 +10,8 @@ namespace logi::flow::cli {
 std::vector<HidRawDeviceInfo> enumerateHidrawDevices() {
     return {};
 }
-std::optional<int> inferFlowChannelFromHidDevice(const std::string&, int, std::ostream*, std::string*,
-                                                 HidppDiscoveryCache*) {
+std::optional<std::uint32_t> inferFlowChannelFromHidDevice(const std::string&, int, std::ostream*, std::string*,
+                                                           HidppDiscoveryCache*) {
     return std::nullopt;
 }
 }
@@ -88,6 +88,7 @@ void testInvalidFlagsRejected() {
     expectRejected({"serve-peer", "--flow-channel", "256"}, "out-of-range --flow-channel");
     expectRejected({"serve-peer", "--flow-channel", "-1"}, "negative --flow-channel");
     expectRejected({"serve-peer", "--flow-channel", "auto"}, "unresolvable auto channel without HID device");
+    expectRejected({"serve-peer", "--flow-channel", "0", "--bogus"}, "unknown serve-peer flag");
 }
 
 }

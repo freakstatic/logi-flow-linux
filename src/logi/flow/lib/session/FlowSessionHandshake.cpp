@@ -72,7 +72,7 @@ void FlowSession::Impl::bootstrap(const wire::PlaintextFarsPacket& packet) {
             log("sent ServerHello");
         return;
     }
-    if (packet.klass() != "ServerHelloPacket" || !keyId.empty())
+    if (packet.klass() != "ServerHelloPacket" || !keyId.empty() || !handshake.clientHello || !codec)
         return;
     Bytes publicKey;
     Bytes serverObject;
@@ -82,8 +82,8 @@ void FlowSession::Impl::bootstrap(const wire::PlaintextFarsPacket& packet) {
         stop();
         return;
     }
-    core::SecureBytes secret =
-        wire::deriveX25519SharedSecret(handshake.clientHello->privateKey.asBytes(), publicKey, &error);
+    core::SecureBytes secret{
+        wire::deriveX25519SharedSecret(handshake.clientHello->privateKey.asBytes(), publicKey, &error)};
     if (secret.size() != 32) {
         stop();
         return;
@@ -102,13 +102,17 @@ void FlowSession::Impl::bootstrap(const wire::PlaintextFarsPacket& packet) {
     if (send(wire::makePromoteConnectionFrame(config.localHostName, config.bootstrapId, config.bootstrapKey, &error),
              SendFrame::Kind::Bootstrap, SendFailurePolicy::KeepSession))
         log("sent PromoteConnection outbound");
-    auto body = codec->deviceConnectBody(false, config.localHostName, slot());
-    if (body && send(device(body.value(), wire::DevicePacketProfile::Connect), SendFrame::Kind::Connect,
-                     SendFailurePolicy::KeepSession))
-        log("sent outbound DeviceData(ClientDeviceConnect)");
+    if (codec) {
+        auto body = codec->deviceConnectBody(false, config.localHostName, slot());
+        if (body && send(device(body.value(), wire::DevicePacketProfile::Connect), SendFrame::Kind::Connect,
+                         SendFailurePolicy::KeepSession))
+            log("sent outbound DeviceData(ClientDeviceConnect)");
+    }
 }
 
 void FlowSession::Impl::connectedDevice(const Bytes& payload, bool serverConnect) {
+    if (!codec)
+        return;
     const auto info = codec->deviceConnect(payload);
     if (!info)
         log("DeviceConnect rejected: " + info.error().message(), true);
@@ -160,7 +164,7 @@ void FlowSession::Impl::connectedDevice(const Bytes& payload, bool serverConnect
         if (const auto announced = decodedSettingsBody(body.value()))
             log("sent initial local Settings after ServerDeviceConnect counter=" + std::to_string(announced->counter));
     }
-    if (inbound() && !handshake.serverConnectSent) {
+    if (inbound() && !handshake.serverConnectSent && codec) {
         auto body = codec->deviceConnectBody(true, config.localHostName, slot());
         if (body && send(device(body.value(), wire::DevicePacketProfile::Connect), SendFrame::Kind::Connect)) {
             handshake.serverConnectSent = true;

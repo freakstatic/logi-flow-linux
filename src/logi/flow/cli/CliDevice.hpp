@@ -9,7 +9,7 @@ namespace logi::flow::cli {
 
 struct DeviceCommandResult {
     Bytes reply;
-    bool refreshSessions = false;
+    bool refreshSessions{false};
 };
 
 DeviceCommandResult handleDeviceSettingsCommand(const Args& args,

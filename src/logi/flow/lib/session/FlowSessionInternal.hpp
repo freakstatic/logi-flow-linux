@@ -47,16 +47,16 @@ struct FlowSession::Impl {
         std::optional<wire::PeerClientHelloMaterial> clientHello;
         Bytes clientObject;
         Bytes serverHello;
-        bool serverConnectSent = false;
+        bool serverConnectSent{false};
     } handshake;
 
     struct SettingsState {
-        bool pairingComplete = false;
-        bool initialSettingsSent = false;
-        bool localRowReplied = false;
-        bool postRemoveSettingsSent = false;
-        bool postRemoveFlowSent = false;
-        bool postRemoveOwnerSent = false;
+        bool pairingComplete{false};
+        bool initialSettingsSent{false};
+        bool localRowReplied{false};
+        bool postRemoveSettingsSent{false};
+        bool postRemoveFlowSent{false};
+        bool postRemoveOwnerSent{false};
         Bytes lastPayload;
         std::optional<PeerState> pendingPeer;
     } negotiation;
@@ -65,16 +65,16 @@ struct FlowSession::Impl {
         std::optional<SwitchRequest> queuedRequest;
         std::optional<SwitchRequest> retryRequest;
         std::optional<Clock::time_point> retryAt;
-        std::uint64_t tag = 0;
+        std::uint64_t tag{0};
     } switching;
 
     struct TimerState {
-        Clock::time_point startedAt{};
-        Clock::time_point lastHeartbeatAt{};
+        Clock::time_point startedAt;
+        Clock::time_point lastHeartbeatAt;
         std::optional<Clock::time_point> lastSessionFrameAt;
         std::optional<Clock::time_point> savedSettingsRepliedAt;
         std::optional<Clock::time_point> partialFrameSince;
-        std::int64_t lastReceivedUnixSeconds = 0;
+        std::int64_t lastReceivedUnixSeconds{0};
     } timers;
 
     SessionConfig config;
@@ -83,10 +83,10 @@ struct FlowSession::Impl {
     SessionSnapshot state;
     FlowOwnership owner;
     SessionTime time{};
-    bool started = false;
-    bool busy = false;
-    bool enabled = true;
-    bool settingsHeld = false;
+    bool started{false};
+    bool busy{false};
+    bool enabled{true};
+    bool settingsHeld{false};
     Bytes input;
     Bytes localSettingsBody;
     std::optional<wire::DecodedSettings> receivedSettingsSnapshot;

@@ -28,7 +28,6 @@ add_library(logi-flow-protocol STATIC
     WireReader.hpp
     MarconiCrypto.cpp
     MarconiCrypto.hpp
-    PcapReader.cpp
 )
 add_library(LogiFlow::Protocol ALIAS logi-flow-protocol)
 

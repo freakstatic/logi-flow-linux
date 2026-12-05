@@ -23,32 +23,32 @@ enum class HorizontalPeerSide;
 
 class PeerPlacements {
 public:
-    bool assign(const QString& peerId, std::optional<int> side);
+    bool assign(const QString& peerId, std::optional<int> value);
     void retain(const QStringList& peerIds);
     [[nodiscard]] std::optional<int> side(const QString& peerId) const;
-    [[nodiscard]] QString peerAt(int side) const;
+    [[nodiscard]] QString peerAt(int value) const;
     [[nodiscard]] quint64 generation() const { return _generation; }
     [[nodiscard]] QVector<int> sides() const;
 
 private:
     QMap<QString, int> _sides;
-    quint64 _generation = 0;
+    quint64 _generation{0};
 };
 
 struct PeerCursorPlacement {
     QPoint cursor;
     QRect screen;
     QRect total;
-    double position = 0;
+    double position{0};
 };
 
-[[nodiscard]] std::optional<PeerCursorPlacement> peerCursorPlacement(const QVector<QRect>& screens, int placementSide,
-                                                                     double position);
+[[nodiscard]] std::optional<PeerCursorPlacement> peerCursorPlacement(const QVector<QRect>& geometries,
+                                                                     int placementSide, double position);
 
 struct PeerDragPlacement {
     QPoint topLeft;
-    int highlightedSide = 0;
-    bool snapped = false;
+    int highlightedSide{0};
+    bool snapped{false};
 };
 
 [[nodiscard]] PeerDragPlacement peerDragPlacement(const QRect& localRect, const QSize& peerSize,

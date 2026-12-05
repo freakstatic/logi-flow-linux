@@ -18,15 +18,15 @@ struct ControlStatusView {
     const AdvertisingState& adState;
     const PeerFlowState& peerFlow;
     const ClipboardSyncState& clipboardState;
-    Clock::time_point daemonStart{};
-    int localChannel = 0;
-    bool flowServiceEnabled = false;
-    bool isConnected = false;
-    bool sessionReadyForUnpair = false;
+    Clock::time_point daemonStart;
+    std::uint32_t localChannel{0};
+    bool flowServiceEnabled{false};
+    bool isConnected{false};
+    bool sessionReadyForUnpair{false};
     std::string_view peerHostName;
-    bool peerChannelKnown = false;
-    std::uint32_t peerChannel = 0;
-    int sessionFrames = 0;
+    bool peerChannelKnown{false};
+    std::uint32_t peerChannel{0};
+    int sessionFrames{0};
     const Bytes& sessionKeyId;
 };
 

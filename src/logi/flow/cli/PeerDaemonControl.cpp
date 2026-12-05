@@ -229,8 +229,7 @@ ControlReply PeerDaemon::Impl::remove(Entry& targetEntry) {
         return Bytes("error complete device Settings unavailable\n");
 
     const auto localRow = std::ranges::find_if(current->rows, [&](const auto& candidateRow) {
-        return candidateRow.channel == static_cast<std::uint32_t>(config.localChannel) &&
-               candidateRow.hostName == config.localHostName;
+        return candidateRow.channel == config.localChannel && candidateRow.hostName == config.localHostName;
     });
     if (localRow == current->rows.end())
         return Bytes("error saved peers and device topology disagree\n");
@@ -276,9 +275,8 @@ ControlReply PeerDaemon::Impl::remove(Entry& targetEntry) {
             << "] removed stale offline peer already absent from device Settings\n";
         return Bytes("ok peer removed peer-id=") + targetEntry.peer.peerId + " remoteConfirmed=0 recipients=0\n";
     }
-    const auto bodies =
-        codec.value().hostRemovalBodies(*current, config.localHostName, static_cast<std::uint32_t>(config.localChannel),
-                                        targetEntry.peer.peerHostName, targetEntry.peer.peerChannel);
+    const auto bodies = codec.value().hostRemovalBodies(*current, config.localHostName, config.localChannel,
+                                                        targetEntry.peer.peerHostName, targetEntry.peer.peerChannel);
     if (!bodies)
         return Bytes("error ") + bodies.error().message() + "\n";
     std::vector<Connection*> recipients;
@@ -287,7 +285,7 @@ ControlReply PeerDaemon::Impl::remove(Entry& targetEntry) {
             continue;
         auto& c = *entry->connection;
         if (!connected(*entry) || !ready(*entry) || c.writer->failed() ||
-            c.writer->pendingBytes() > std::size_t{64} * 1024 * 1024 - 8192)
+            c.writer->pendingBytes() > (std::size_t{64} * 1024 * 1024) - 8192)
             return Bytes("error a peer transport cannot accept the removal broadcast\n");
         recipients.push_back(&c);
     }
@@ -458,7 +456,7 @@ void PeerDaemon::Impl::finishRemoval() {
                       " remoteConfirmed=0 recipients=" + std::to_string(removal->recipients) + "\n";
 }
 
-ControlReply PeerDaemon::Impl::controlScan(const Args& tokens) {
+ControlReply PeerDaemon::Impl::controlScan(const Args& tokens) const {
     const auto duration = tokenValue(tokens, "timeout-ms");
     auto parsed = duration.empty() ? std::optional<int>(3000) : parseInt(duration);
     if (const auto seconds = tokenValue(tokens, "seconds"); duration.empty() && !seconds.empty()) {
@@ -528,7 +526,7 @@ ControlReply PeerDaemon::Impl::controlPeerPlacement(Entry& entry, const Args& to
     }
     if (!other)
         return Bytes("error horizontal placement unavailable\n");
-    constexpr std::size_t kMaxPendingBytes = std::size_t{64} * 1024 * 1024 - 8192;
+    constexpr std::size_t kMaxPendingBytes{(std::size_t{64} * 1024 * 1024) - 8192};
     if (entry.connection->writer->failed() || entry.connection->writer->pendingBytes() > kMaxPendingBytes)
         return Bytes("error horizontal placement unavailable\n");
     const bool otherReady = other->connection != nullptr;
@@ -546,7 +544,7 @@ ControlReply PeerDaemon::Impl::controlPeerPlacement(Entry& entry, const Args& to
             table = *otherTable;
     }
     const auto localIt = std::ranges::find_if(table->rows, [&](const auto& row) {
-        return row.channel == static_cast<std::uint32_t>(config.localChannel) && row.hostName == config.localHostName;
+        return row.channel == config.localChannel && row.hostName == config.localHostName;
     });
     const auto peerIt = std::ranges::find_if(table->rows, [&](const auto& row) {
         return row.channel == entry.peer.peerChannel && row.hostName == entry.peer.peerHostName;
@@ -558,9 +556,9 @@ ControlReply PeerDaemon::Impl::controlPeerPlacement(Entry& entry, const Args& to
     if (localIt == table->rows.end() || peerIt == table->rows.end() || (otherReady && otherIt == table->rows.end()))
         return Bytes("error verified horizontal peer layout unavailable\n");
     if (otherIt != table->rows.end()) {
-        const auto localRow = *localIt;
-        const auto peerRow = *peerIt;
-        const auto otherRow = *otherIt;
+        const auto& localRow = *localIt;
+        const auto& peerRow = *peerIt;
+        const auto& otherRow = *otherIt;
         std::vector<w::SettingsRow> desired = placeRight ? std::vector<w::SettingsRow>{otherRow, localRow, peerRow}
                                                          : std::vector<w::SettingsRow>{peerRow, localRow, otherRow};
         const bool unchanged = table->rows.size() == desired.size() && table->rows[0].channel == desired[0].channel &&
@@ -586,7 +584,7 @@ ControlReply PeerDaemon::Impl::controlPeerPlacement(Entry& entry, const Args& to
     if (revision == std::numeric_limits<std::uint32_t>::max())
         return Bytes("error Settings revision exhausted\n");
     table->counter = revision + 1;
-    table->senderChannel = static_cast<std::uint32_t>(config.localChannel);
+    table->senderChannel = config.localChannel;
     const auto codec = w::ProtocolContext::create(identity);
     if (!codec)
         return Bytes("error ") + codec.error().message() + "\n";

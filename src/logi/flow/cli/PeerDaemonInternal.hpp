@@ -35,13 +35,13 @@ struct PeerDaemon::Impl {
         PeerFlowState flow;
         PeerConnectionState reconnect;
         std::unique_ptr<Connection> connection;
-        Clock::time_point nextConnect{};
-        std::uint64_t lastConnection = 0;
-        std::uint64_t lastFrames = 0;
-        bool candidate = false;
-        bool continuation = false;
-        bool discard = false;
-        bool suppressed = false;
+        Clock::time_point nextConnect;
+        std::uint64_t lastConnection{0};
+        std::uint64_t lastFrames{0};
+        bool candidate{false};
+        bool continuation{false};
+        bool discard{false};
+        bool suppressed{false};
     };
 
     struct Connection {
@@ -51,9 +51,9 @@ struct PeerDaemon::Impl {
         std::uint64_t generation;
         bool outbound;
         bool connecting;
-        bool draining = false;
-        bool removal = false;
-        bool retired = false;
+        bool draining{false};
+        bool removal{false};
+        bool retired{false};
         std::optional<Clock::time_point> closeAfter;
         Clock::time_point began;
         session::SessionMode mode;
@@ -61,9 +61,9 @@ struct PeerDaemon::Impl {
         std::unique_ptr<session::FlowSession> protocol;
         ClipboardSyncState clipboard;
         HidSwitchPolicy hidPolicy;
-        std::uint64_t request = 0;
-        std::uint64_t ackRequest = 0;
-        std::uint64_t ownerRevision = 0;
+        std::uint64_t request{0};
+        std::uint64_t ackRequest{0};
+        std::uint64_t ownerRevision{0};
         std::uint32_t peerKeyboardChannel = lib::unsetSettingsKeyboardChannel();
 
         Connection(Impl& parent, Entry& peer, Dial dial, bool initiator, session::SessionTime now);
@@ -75,7 +75,7 @@ struct PeerDaemon::Impl {
         std::vector<std::string> peerIds;
         Bytes localBody;
         Clock::time_point deadline;
-        unsigned recipients = 0;
+        unsigned recipients{0};
         std::optional<Bytes> result;
     };
 
@@ -90,29 +90,29 @@ struct PeerDaemon::Impl {
     std::uint32_t keyboardChannel = lib::unsetSettingsKeyboardChannel();
     Bytes keyboardSerial, keyboardTail;
     std::optional<bool> mouseLocal;
-    bool enabled = true;
-    bool settingsConflict = false;
-    bool legacyGuard = false;
-    std::uint64_t nextConnection = 0;
-    std::uint64_t frames = 0;
+    bool enabled{true};
+    bool settingsConflict{false};
+    bool legacyGuard{false};
+    std::uint64_t nextConnection{0};
+    std::uint64_t frames{0};
     std::string instance = peer_daemon_detail::makeRandomHexId();
     std::string handoffPeer;
-    std::uint64_t handoffConnection = 0;
-    std::uint64_t handoffRequest = 0;
-    bool handoffPending = false;
-    Clock::time_point handoffDeadline{};
+    std::uint64_t handoffConnection{0};
+    std::uint64_t handoffRequest{0};
+    bool handoffPending{false};
+    Clock::time_point handoffDeadline;
     std::shared_ptr<Removal> removal;
     std::vector<session::SettingsRemovalApplied> receivedRemovals;
     std::string candidateId;
     std::string pairingResultId;
     std::string pairingAddress;
-    bool candidateAuthorized = false;
-    Clock::time_point pairingUntil{};
+    bool candidateAuthorized{false};
+    Clock::time_point pairingUntil;
     std::string discoveryPairingAddress;
-    Clock::time_point discoveryPairingUntil{};
+    Clock::time_point discoveryPairingUntil;
     session::SessionTime now = session::SessionTime::now();
-    Clock::time_point started = now.monotonic;
-    Clock::time_point nextPresence{};
+    Clock::time_point started{now.monotonic};
+    Clock::time_point nextPresence;
     AdvertisingState advertising;
 
     Impl(ServeConfig cfg, PersistedPeersState peers, Services effects, std::ostream& output, std::ostream& errors,
@@ -129,7 +129,7 @@ struct PeerDaemon::Impl {
     bool effect(Connection& connection, const session::SessionAction& action);
     bool handlePeerFlowMove(Connection& connection, const session::PeerFlowMove& value);
     void handleSwitchAcknowledged(Connection& connection, const session::SwitchAcknowledged& value);
-    void handleSwitchDevice(Connection& connection, const session::SwitchDevice& value);
+    void handleSwitchDevice(Connection& connection, const session::SwitchDevice& value) const;
     void handleSessionEvent(Connection& connection, const session::SessionEvent& value);
     Entry* candidate(const std::string& address);
     bool attach(Entry& entry, Dial dial, bool outbound);
@@ -146,11 +146,11 @@ struct PeerDaemon::Impl {
     void stageReceivedRemovals();
     void finishRemoval();
     ControlReply control(const Args& tokens);
-    ControlReply controlScan(const Args& tokens);
+    ControlReply controlScan(const Args& tokens) const;
     ControlReply controlServiceToggle(const std::string& verb);
     ControlReply controlDeviceCommand(const std::string& verb, const Args& tokens);
     ControlReply controlPeerPlacement(Entry& entry, const Args& tokens);
-    ControlReply controlPeerToggle(Entry& entry, bool enable);
+    ControlReply controlPeerToggle(Entry& entry, bool on);
     ControlReply controlSwitch(Entry& entry, const Args& tokens);
     ControlReply controlClipboard(Entry& entry, const Args& tokens);
 };

@@ -33,13 +33,13 @@ private:
     std::mutex _mutex;
     std::condition_variable_any _ready;
     struct Job {
-        std::uint64_t generation = 0;
+        std::uint64_t generation{0};
         Task task;
     };
     std::deque<Job> _pending;
     std::vector<Result> _completed;
-    std::uint64_t _generation = 0;
-    bool _active = false;
+    std::uint64_t _generation{0};
+    bool _active{false};
     std::jthread _thread;
 };
 

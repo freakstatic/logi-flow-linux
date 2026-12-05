@@ -12,17 +12,17 @@ enum class DiscoveryKind {
     Ping
 };
 
-inline constexpr int kDiscoveryPad = 95;
-inline constexpr int kBeaconPad = 79;
-inline constexpr int kPingPad = 80;
-inline constexpr int kDiscoveryReplyBroadcastBeaconPad = 44;
-inline constexpr int kDiscoveryReplyBroadcastPingPad = 38;
-inline constexpr int kDiscoveryReplyDirectedBeaconPad = 40;
-inline constexpr int kDiscoveryReplyDirectedPingPad = 62;
-inline constexpr int kDiscoveryReplyPeerDiscoveryPad = 20;
-inline constexpr int kDiscoveryReplyPeerBeaconPad = 29;
-inline constexpr std::string_view kBeaconTailBroadcast = "e9de";
-inline constexpr std::string_view kBeaconTailDirected = "e9df";
+inline constexpr int kDiscoveryPad{95};
+inline constexpr int kBeaconPad{79};
+inline constexpr int kPingPad{80};
+inline constexpr int kDiscoveryReplyBroadcastBeaconPad{44};
+inline constexpr int kDiscoveryReplyBroadcastPingPad{38};
+inline constexpr int kDiscoveryReplyDirectedBeaconPad{40};
+inline constexpr int kDiscoveryReplyDirectedPingPad{62};
+inline constexpr int kDiscoveryReplyPeerDiscoveryPad{20};
+inline constexpr int kDiscoveryReplyPeerBeaconPad{29};
+inline constexpr std::string_view kBeaconTailBroadcast{"e9de"};
+inline constexpr std::string_view kBeaconTailDirected{"e9df"};
 
 struct DiscoveryObservation {
     Bytes keyId;
