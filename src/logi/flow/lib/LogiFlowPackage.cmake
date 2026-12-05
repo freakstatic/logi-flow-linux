@@ -35,6 +35,8 @@ if(EXISTS ${PROJECT_SOURCE_DIR}/docs/library.md)
 endif()
 install(FILES ${PROJECT_SOURCE_DIR}/examples/SessionPeer.cpp
     DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/LogiFlow/examples)
+install(FILES ${PROJECT_SOURCE_DIR}/LICENSE
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/LogiFlow)
 if(EXISTS ${PROJECT_SOURCE_DIR}/docs/third-party-notices.md)
     install(FILES ${PROJECT_SOURCE_DIR}/docs/third-party-notices.md
         DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/LogiFlow)

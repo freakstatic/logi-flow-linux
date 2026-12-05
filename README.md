@@ -141,3 +141,8 @@ the `logi-flow-ui` desktop app, the `logi-flow-cli` command-line tool and daemon
 - [C++20 library & packaging](docs/library.md) — CMake install/embedding, build options, and `LogiFlow::Session` / `LogiFlow::Protocol` APIs ([example](examples/SessionPeer.cpp)).
 - [Third-party notices](docs/third-party-notices.md) — dependency license notices.
 - [Protocol research](https://github.com/freakstatic/logi-flow-protocol-re) — companion reverse-engineering repository.
+
+## License
+
+LogiFlow for Linux is licensed under the [GNU General Public License, version 3 or later](LICENSE)
+(`GPL-3.0-or-later`). See [third-party notices](docs/third-party-notices.md) for dependency licenses.
