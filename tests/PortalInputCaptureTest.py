@@ -187,7 +187,7 @@ class NativePortalTests(unittest.TestCase):
 
     @property
     def permission_path(self):
-        return os.path.join(self.config.name, "LogiOptionsLinux", "portal-input-capture", "restore.json")
+        return os.path.join(self.config.name, "LogiFlowLinux", "portal-input-capture", "restore.json")
 
     def spawn(self, arguments):
         launcher = Gio.SubprocessLauncher.new(

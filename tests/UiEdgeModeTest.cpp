@@ -1,3 +1,4 @@
+#include "logi/flow/ui/AppIcons.hpp"
 #include "logi/flow/ui/ClipboardController.hpp"
 #include "logi/flow/ui/EdgeDetector.hpp"
 #include "logi/flow/ui/MainWindow.hpp"
@@ -444,6 +445,10 @@ struct MainWindowEdgeTestAccess {
         auto* trayIcon = tray.findChild<QSystemTrayIcon*>();
         if (!trayIcon)
             throw std::runtime_error("tray icon missing");
+        if (appIcon().isNull() || appIcon().pixmap(64, 64).isNull() ||
+            trayStatusIcon(TrayIconState::Disconnected).isNull() || trayStatusIcon(TrayIconState::Connected).isNull() ||
+            trayStatusIcon(TrayIconState::Paused).isNull() || trayIcon->icon().isNull())
+            throw std::runtime_error("app or tray icon is missing");
         int notifications = 0;
         DaemonStatus lastNotification;
         QObject::connect(&window, &MainWindow::statusUpdated, &window,

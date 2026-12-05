@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(LogiOptionsLinux VERSION 0.2.0 LANGUAGES CXX)
+project(LogiFlowLinux VERSION 0.2.0 LANGUAGES CXX)
 
 set(_logiflow_top_level OFF)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
