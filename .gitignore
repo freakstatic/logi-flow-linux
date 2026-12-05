@@ -1,6 +1,7 @@
 # Build directories
 build/
 cmake/
+cmake-*/
 CMakeFiles/
 *_autogen/
 
@@ -35,8 +36,8 @@ decrypted/
 dump/
 dumps/
 
-# Local documentation
-docs/
+# Local development notes
+developer-notes/
 
 # Python caches
 __pycache__/
