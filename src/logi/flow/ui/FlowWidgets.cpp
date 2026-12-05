@@ -456,7 +456,7 @@ void ToggleSwitch::paintEvent(QPaintEvent* event) {
 
     const int trackX = text().isEmpty() ? 1 : 0;
     const QRect trackRect(trackX, (height() - trackHeight) / 2, trackWidth, trackHeight);
-    const QColor trackColor = !isEnabled() ? QColor("#2c2e35") : isChecked() ? QColor("#269987") : QColor("#2a2c32");
+    const QColor trackColor = !isEnabled() ? QColor("#2c2e35") : isChecked() ? QColor("#1e6e63") : QColor("#2a2c32");
     const QColor trackBorder = isChecked() && isEnabled() ? QColor("#3eb8a5") : QColor("#4b4e59");
     const QColor thumbColor = isChecked() && isEnabled() ? QColor("#ffffff") : QColor("#a9adb8");
     const QRect thumbRect(isChecked() ? trackRect.right() - thumbSize - margin + 1 : trackRect.left() + margin,
