@@ -1,7 +1,11 @@
-# LogiFlowLinux
+# LogiFlow for Linux
 
 **Logitech Flow interoperability for Linux.** Connects Linux machines to computers running the
 official **Logi Options+** app, enabling Easy-Switch host switching and clipboard sharing over LAN.
+
+<p align="center">
+<img width="857" height="765" alt="image" src="https://github.com/user-attachments/assets/e28b871c-b046-43a7-8d06-215c635262b5" />
+</p>
 
 Includes a reusable C++20 library, a standalone CLI/daemon, and a Qt 6 desktop UI. Focused on Flow
 interoperability rather than full Options+ device configuration; host switching uses Logitech
