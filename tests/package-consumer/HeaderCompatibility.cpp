@@ -22,6 +22,10 @@
 #include "logi/flow/lib/session/ClipboardState.hpp"
 #include "logi/flow/lib/session/FlowOwnership.hpp"
 #include "logi/flow/lib/session/FlowSession.hpp"
+#include "logi/flow/lib/session/GroupCoordinator.hpp"
+#include "logi/flow/lib/session/GroupHandoff.hpp"
+#include "logi/flow/lib/session/GroupPairing.hpp"
+#include "logi/flow/lib/session/GroupSettings.hpp"
 #include "logi/flow/lib/session/PeerState.hpp"
 #include "logi/flow/lib/session/SessionReadiness.hpp"
 #include "logi/flow/lib/session/SessionSettings.hpp"
@@ -36,5 +40,10 @@
 int main() {
     logi::flow::session::FlowSession session({}, [](const logi::flow::session::SessionAction&) { return true; });
     session.close();
-    return session.snapshot().connected ? 1 : 0;
+    const auto emptyBroadcast = logi::flow::session::broadcastGroupSettings({}, {});
+    logi::flow::session::GroupCoordinator group;
+    return session.snapshot().connected || !emptyBroadcast.failure ||
+                   group.pairingOpen(logi::flow::session::Clock::now())
+               ? 1
+               : 0;
 }

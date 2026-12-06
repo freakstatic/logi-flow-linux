@@ -15,6 +15,11 @@ foreach(_header IN LISTS _logiflow_protocol_headers)
     install(FILES ${PROJECT_SOURCE_DIR}/src/logi/flow/lib/${_header}.hpp
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/logi/flow/lib)
 endforeach()
+install(FILES ${PROJECT_SOURCE_DIR}/src/logi/flow/lib/session/GroupSettings.hpp
+    ${PROJECT_SOURCE_DIR}/src/logi/flow/lib/session/GroupHandoff.hpp
+    ${PROJECT_SOURCE_DIR}/src/logi/flow/lib/session/GroupPairing.hpp
+    ${PROJECT_SOURCE_DIR}/src/logi/flow/lib/session/GroupCoordinator.hpp
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/logi/flow/lib/session)
 set(_logiflow_session_headers FlowSession PeerState FlowOwnership SessionReadiness SessionSettings
     ClipboardState ClipboardSession)
 foreach(_header IN LISTS _logiflow_session_headers)

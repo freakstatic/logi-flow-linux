@@ -1,5 +1,6 @@
 add_library(logi-flow-session STATIC
     SessionSettings.cpp
+    GroupSettings.cpp
     FlowSession.cpp
     FlowSessionHandshake.cpp
     FlowSessionSettings.cpp

@@ -5,6 +5,7 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace logi::flow::lib {
@@ -32,14 +33,25 @@ struct SettingsReplyPlan {
     bool duplicateLocalRows{false};
 };
 
+enum class SettingsLayout {
+    Unknown,
+    Horizontal
+};
+
+inline constexpr std::string_view kHorizontalSettingsLayout{"horizontal"};
+
 struct SettingsPreferences {
-    std::string layout{"horizontal"};
+    std::string layout{kHorizontalSettingsLayout};
     bool on{true};
     bool ctrlKey{false};
     bool copyPaste{true};
     bool dragDrop{true};
     bool hotCorners{false};
     bool keyboardLink{false};
+
+    [[nodiscard]] SettingsLayout layoutKind() const noexcept {
+        return layout == kHorizontalSettingsLayout ? SettingsLayout::Horizontal : SettingsLayout::Unknown;
+    }
 };
 
 struct SettingsPacket {

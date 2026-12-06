@@ -14,6 +14,29 @@
 
 namespace logi::flow::lib {
 
+std::vector<DiscoveryTransmission> discoveryPresencePlan() {
+    return {{DiscoveryRoute::Broadcast, DiscoveryKind::Initiate, 1, kDiscoveryPad},
+            {DiscoveryRoute::Broadcast, DiscoveryKind::Beacon, 1, kBeaconPad, kBeaconTailBroadcast}};
+}
+
+std::vector<DiscoveryTransmission> discoveryReplyPlan(bool receivedOnDirectedPort, bool includeDirectedPeerReply) {
+    if (receivedOnDirectedPort)
+        return {{DiscoveryRoute::RequesterDirected, DiscoveryKind::Beacon, 1, kDiscoveryReplyDirectedBeaconPad,
+                 kBeaconTailDirected},
+                {DiscoveryRoute::RequesterDirected, DiscoveryKind::Ping, 1, kDiscoveryReplyDirectedPingPad}};
+
+    std::vector<DiscoveryTransmission> reply{
+        {DiscoveryRoute::Broadcast, DiscoveryKind::Beacon, 1, kDiscoveryReplyBroadcastBeaconPad, kBeaconTailBroadcast},
+        {DiscoveryRoute::RequesterDiscovery, DiscoveryKind::Ping, 1, kDiscoveryReplyBroadcastPingPad}};
+    if (includeDirectedPeerReply) {
+        reply.push_back(
+            {DiscoveryRoute::RequesterDirected, DiscoveryKind::Initiate, 1, kDiscoveryReplyPeerDiscoveryPad});
+        reply.push_back({DiscoveryRoute::RequesterDirected, DiscoveryKind::Beacon, 1, kDiscoveryReplyPeerBeaconPad,
+                         kBeaconTailDirected});
+    }
+    return reply;
+}
+
 Bytes encodeSizeT(std::uint64_t value) {
     WireWriter writer(encodedSizeTWidth(value));
     writer.sizeT(value);

@@ -9,7 +9,6 @@ namespace logi::flow::lib {
 
 namespace {
 
-constexpr std::string_view kSettingsLayout{"horizontal"};
 constexpr int kSettingsFieldsLength{14};
 constexpr std::size_t kSettingsPeerCount{3};
 constexpr std::array<std::uint8_t, 4> kSettingsFlagsPrefix{0x01, 0x00, 0x01, 0x01};
@@ -58,8 +57,9 @@ Bytes makeSettingsFields(const ProtocolIdentity& context, std::uint32_t localKey
 Bytes makeSettingsPayload(const ProtocolIdentity& identity, std::uint32_t localChannel, std::uint32_t settingsCounter,
                           std::uint32_t localKeyboardChannel, std::uint32_t peerKeyboardChannel,
                           const std::optional<SettingsPreferences>& preferences = {}) {
-    Bytes payload = makeSettingsPayloadPrefix(identity, localChannel, settingsCounter,
-                                              preferences ? preferences->layout : std::string(kSettingsLayout));
+    Bytes payload =
+        makeSettingsPayloadPrefix(identity, localChannel, settingsCounter,
+                                  preferences ? preferences->layout : std::string(kHorizontalSettingsLayout));
     payload.append(makeSettingsFields(identity, localKeyboardChannel, peerKeyboardChannel, preferences));
     return payload;
 }

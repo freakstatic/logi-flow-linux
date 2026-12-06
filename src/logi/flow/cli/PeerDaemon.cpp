@@ -37,22 +37,6 @@ std::string makeRandomHexId() {
     return w::bytesToHex(w::randomBytes(16, &error));
 }
 
-bool sameDecodedSettings(const w::DecodedSettings& a, const w::DecodedSettings& b) {
-    if (a.preferences.layout != b.preferences.layout || a.preferences.on != b.preferences.on ||
-        a.preferences.ctrlKey != b.preferences.ctrlKey || a.preferences.copyPaste != b.preferences.copyPaste ||
-        a.preferences.dragDrop != b.preferences.dragDrop || a.preferences.hotCorners != b.preferences.hotCorners ||
-        a.preferences.keyboardLink != b.preferences.keyboardLink || a.keyboardIdentity != b.keyboardIdentity ||
-        a.rows.size() != b.rows.size())
-        return false;
-    for (const auto& row : a.rows) {
-        const auto other = std::ranges::find(b.rows, row.channel, &w::SettingsRow::channel);
-        if (other == b.rows.end() || row.hostName != other->hostName || row.enabled != other->enabled ||
-            row.keyboardChannel != other->keyboardChannel || row.isCompact != other->isCompact)
-            return false;
-    }
-    return true;
-}
-
 }
 
 PeerDaemon::Impl::Connection::Connection(Impl& parent, Entry& peer, Dial dial, bool initiator, s::SessionTime now)
@@ -149,8 +133,7 @@ PeerDaemon::Impl::Impl(ServeConfig cfg, PersistedPeersState peers, Services effe
         entries.emplace(peer.peerId, std::move(entry));
     }
     if (!config.manualAdvertise && entries.empty() && !legacyGuard) {
-        candidateAuthorized = true;
-        pairingUntil = Clock::time_point::max();
+        group.openPairing({}, Clock::time_point::max());
         advertising.untilMs = AdvertisingState::kForever;
         advertising.pairAdvertise = true;
     }
@@ -209,7 +192,7 @@ bool PeerDaemon::Impl::persist(Connection& connection, PersistedPeerState peer) 
                 return true;
             const bool sameEndpoint = removed.peerAddress == peer.peerAddress ||
                                       (!removed.peerHostName.empty() && removed.peerHostName == peer.peerHostName);
-            return sameEndpoint && (!connection.entry.candidate || pairingAddress != peer.peerAddress);
+            return sameEndpoint && (!connection.entry.candidate || group.pairingAddress() != peer.peerAddress);
         })) {
         connection.retired = true;
         return false;
@@ -232,7 +215,7 @@ bool PeerDaemon::Impl::persist(Connection& connection, PersistedPeerState peer) 
     } else {
         *found = peer;
     }
-    if (connection.entry.candidate && peer.confirmed && pairingAddress == peer.peerAddress) {
+    if (connection.entry.candidate && peer.confirmed && group.pairingAddress() == peer.peerAddress) {
         std::erase_if(value.removedPeers, [&](const auto& old) {
             return old.peerAddress == peer.peerAddress || old.peerHostName == peer.peerHostName;
         });
@@ -266,7 +249,7 @@ bool PeerDaemon::Impl::acceptTopology(const Connection& connection, const w::Dec
             continue;
         if (std::ranges::any_of(saved.removedPeers, [&](const auto& old) {
                 return row.hostName == old.peerHostName &&
-                       (!connection.entry.candidate || pairingAddress != connection.entry.peer.peerAddress);
+                       (!connection.entry.candidate || group.pairingAddress() != connection.entry.peer.peerAddress);
             }))
             return false;
     }
@@ -280,13 +263,14 @@ void PeerDaemon::Impl::rememberSettings(Connection& connection, const Bytes& bod
     const auto incoming = decodeSettings(body);
     if (!incoming)
         return;
-    const auto previous = decodeSettings(settingsBody);
-    if (previous && incoming->counter < previous->counter)
-        return;
-    if (previous && incoming->counter == previous->counter &&
-        !peer_daemon_detail::sameDecodedSettings(*previous, *incoming)) {
-        settingsConflict = true;
-        return;
+    if (const auto previous = decodeSettings(settingsBody)) {
+        const auto decision = s::reconcileGroupSettings(*previous, *incoming);
+        if (decision == s::GroupSettingsDecision::Stale)
+            return;
+        if (decision == s::GroupSettingsDecision::Conflict) {
+            settingsConflict = true;
+            return;
+        }
     }
     settingsConflict = false;
     settingsBody = body;
@@ -296,17 +280,13 @@ void PeerDaemon::Impl::rememberSettings(Connection& connection, const Bytes& bod
 
 bool PeerDaemon::Impl::handlePeerFlowMove(Connection& connection, const s::PeerFlowMove& value) {
     auto& entry = connection.entry;
-    if (!ready(entry) || !entry.peer.confirmed ||
-        ((handoffPending || (handoffRequest != 0 && mouseLocal != true)) && handoffPeer != entry.peer.peerId))
+    if (!ready(entry) || !entry.peer.confirmed || !group.handoff.allowsIncoming(entry.peer.peerId, mouseLocal))
         return false;
     entry.flow.seen = true;
     entry.flow.direction = value.direction;
     entry.flow.position = value.position;
     ++entry.flow.seq;
-    handoffPeer = entry.peer.peerId;
-    handoffConnection = connection.generation;
-    handoffRequest = 0;
-    handoffPending = false;
+    group.handoff.incoming(entry.peer.peerId, connection.generation);
     return true;
 }
 
@@ -316,14 +296,12 @@ void PeerDaemon::Impl::handleSwitchAcknowledged(Connection& connection, const s:
     entry.flow.ackTarget = value.target;
     ++entry.flow.ackSeq;
     connection.ackRequest = connection.request;
-    if (handoffPeer == entry.peer.peerId && handoffConnection == connection.generation &&
-        handoffRequest == connection.request)
-        handoffPending = false;
+    group.handoff.acknowledge(entry.peer.peerId, connection.generation, connection.request);
 }
 
 void PeerDaemon::Impl::handleSwitchDevice(Connection& connection, const s::SwitchDevice& value) const {
     auto& entry = connection.entry;
-    if (handoffPending && handoffPeer != entry.peer.peerId)
+    if (group.handoff.pending && group.handoff.peerId != entry.peer.peerId)
         return;
     if (enabled && entry.peer.enabled && entry.peer.confirmed && connection.protocol &&
         connection.protocol->snapshot().peerChannelKnown && services.switchDevice) {
@@ -345,7 +323,7 @@ void PeerDaemon::Impl::handleSessionEvent(Connection& connection, const s::Sessi
             entry.candidate = false;
             pairingResultId = entry.peer.peerId;
             candidateId.clear();
-            candidateAuthorized = false;
+            group.closePairing();
             advertising.untilMs = 0;
             advertising.pairAdvertise = false;
             if (legacyGuard && removePeerStateFile(config.removeGuardFile))
@@ -409,9 +387,8 @@ bool PeerDaemon::Impl::effect(Connection& connection, const s::SessionAction& ac
 }
 
 PeerDaemon::Impl::Entry* PeerDaemon::Impl::candidate(const std::string& address) {
-    if (!candidateAuthorized || now.monotonic >= pairingUntil || entries.size() >= 2 ||
-        (!pairingAddress.empty() && pairingAddress != address) || !candidateId.empty() || !validIpOrAny(address) ||
-        isAnyAddress(address))
+    if (!group.pairingOpen(now.monotonic) || entries.size() >= 2 || !group.matchesPairingAddress(address) ||
+        !candidateId.empty() || !validIpOrAny(address) || isAnyAddress(address))
         return nullptr;
     auto entry = std::make_unique<Entry>();
     entry->peer.peerId = peer_daemon_detail::makeRandomHexId();
@@ -475,34 +452,30 @@ void PeerDaemon::Impl::retire(Entry& entry) {
         c.protocol->close();
     }
     resetClipboardSession(c.clipboard);
-    if (handoffPeer == entry.peer.peerId && handoffConnection == c.generation) {
-        handoffPending = false;
-        handoffPeer.clear();
-        handoffConnection = handoffRequest = 0;
-    }
+    if (group.handoff.peerId == entry.peer.peerId && group.handoff.connection == c.generation)
+        group.handoff = {};
     entry.reconnect.savedPeerReconnectEnabled = entry.reconnect.reconnectEnabled =
         !config.noReconnect && !entry.discard && !entry.suppressed;
-    entry.nextConnect = now.monotonic + 5s;
+    entry.nextConnect = now.monotonic + s::kSavedPeerRetry;
     if (c.mode == s::SessionMode::FreshPairing && entry.peer.confirmed)
         entry.nextConnect = now.monotonic;
     if (entry.candidate) {
         if (entry.peer.confirmed) {
             entry.candidate = false;
             candidateId.clear();
-            candidateAuthorized = false;
+            group.closePairing();
             advertising.untilMs = 0;
             advertising.pairAdvertise = false;
             entry.nextConnect = now.monotonic;
-        } else if (c.mode == s::SessionMode::FreshPairing && candidateAuthorized && !config.noReconnect &&
-                   entry.peer.valid && entry.peer.settingsCounter == 0 && !entry.peer.peerHostName.empty() &&
-                   now.monotonic - c.began >= 60s && !entry.continuation) {
+        } else if (group.pairingAuthorized() && !config.noReconnect &&
+                   s::canContinueFreshPairing(c.mode, entry.peer, entry.continuation, now.monotonic - c.began)) {
             entry.continuation = true;
             entry.nextConnect = now.monotonic;
-        } else if (candidateAuthorized && now.monotonic < pairingUntil && !entry.peer.valid && !entry.suppressed &&
-                   !entry.discard && (!c.protocol || !c.protocol->snapshot().peerChannelKnown)) {
+        } else if (group.pairingOpen(now.monotonic) && !entry.peer.valid && !entry.suppressed && !entry.discard &&
+                   (!c.protocol || !c.protocol->snapshot().peerChannelKnown)) {
         } else {
             eraseCandidate(entry);
-            candidateAuthorized = false;
+            group.closePairing();
             advertising.untilMs = 0;
             advertising.pairAdvertise = false;
         }
@@ -520,21 +493,15 @@ PeerDaemon::~PeerDaemon() = default;
 bool PeerDaemon::accept(UniqueFd socket, const std::string& address, s::SessionTime now) {
     _impl->now = now;
     auto* entry = _impl->byAddress(address);
-    if (_impl->blocked(address) && (!entry || !entry->candidate || _impl->pairingAddress != address))
+    if (_impl->blocked(address) && (!entry || !entry->candidate || _impl->group.pairingAddress() != address))
         return false;
     if (_impl->legacyGuard && (!entry || !entry->candidate))
         return false;
     if (!entry) {
         if (_impl->blocked(address) || _impl->legacyGuard)
             return false;
-        if (!_impl->candidateAuthorized && _impl->enabled && _impl->entries.size() < 2 &&
-            (!_impl->removal || _impl->removal->result) && address == _impl->discoveryPairingAddress &&
-            now.monotonic < _impl->discoveryPairingUntil) {
-            _impl->pairingAddress = address;
-            _impl->pairingUntil = _impl->discoveryPairingUntil;
-            _impl->candidateAuthorized = true;
-            _impl->discoveryPairingUntil = {};
-        }
+        if (_impl->enabled && _impl->entries.size() < 2 && (!_impl->removal || _impl->removal->result))
+            _impl->group.admitSearchConnection(address, now.monotonic);
         entry = _impl->candidate(address);
     }
     return entry && _impl->attach(*entry, {std::move(socket), false}, false);
@@ -544,28 +511,35 @@ void PeerDaemon::advance(s::SessionTime now) {
     auto& i = *_impl;
     i.now = now;
     i.finishRemoval();
-    if (i.handoffPending && now.monotonic >= i.handoffDeadline) {
-        i.handoffPending = false;
-        const auto peer = i.entries.find(i.handoffPeer);
+    if (i.group.handoff.expire(now.monotonic)) {
+        const auto peer = i.entries.find(i.group.handoff.peerId);
         if (peer != i.entries.end() && peer->second->connection &&
-            peer->second->connection->generation == i.handoffConnection && peer->second->connection->protocol)
+            peer->second->connection->generation == i.group.handoff.connection && peer->second->connection->protocol)
             peer->second->connection->protocol->setEnabled(false);
 
         i.err << "host switch acknowledgement timed out; destination unchanged\n";
     }
     for (auto& [id, entryPtr] : i.entries) {
         auto& entry = *entryPtr;
-        if (entry.candidate && !entry.connection &&
-            (!i.candidateAuthorized || (now.monotonic >= i.pairingUntil && !entry.continuation))) {
-            i.eraseCandidate(entry);
-            continue;
-        }
-        if (!entry.connection && !entry.discard && now.monotonic >= entry.nextConnect && i.services.connect &&
-            !entry.suppressed && (entry.candidate || (entry.reconnect.savedPeerReconnectEnabled && !i.legacyGuard))) {
-            if (i.services.presence)
-                i.services.presence(entry.peer.peerAddress);
-            entry.nextConnect = now.monotonic + 5s;
-            static_cast<void>(i.attach(entry, i.services.connect(entry.peer.peerAddress), true));
+        if (!entry.connection) {
+            const auto action =
+                i.group.disconnectedAction({.nextConnect = entry.nextConnect,
+                                            .candidate = entry.candidate,
+                                            .continuation = entry.continuation,
+                                            .discarded = entry.discard,
+                                            .suppressed = entry.suppressed,
+                                            .savedReconnectEnabled = entry.reconnect.savedPeerReconnectEnabled},
+                                           i.legacyGuard, now.monotonic);
+            if (action == s::DisconnectedPeerAction::DiscardCandidate) {
+                i.eraseCandidate(entry);
+                continue;
+            }
+            if (action == s::DisconnectedPeerAction::Dial && i.services.connect) {
+                if (i.services.presence)
+                    i.services.presence(entry.peer.peerAddress);
+                entry.nextConnect = now.monotonic + s::kSavedPeerRetry;
+                static_cast<void>(i.attach(entry, i.services.connect(entry.peer.peerAddress), true));
+            }
         }
         if (!entry.connection)
             continue;
@@ -628,9 +602,8 @@ void PeerDaemon::advance(s::SessionTime now) {
                         i.services.ownerChanged(protocol.ownership());
                 }
 
-                constexpr auto kFreshPairingSettingsWait = 60s;
                 const bool pairingTimedOut =
-                    entry.candidate && !entry.peer.confirmed && now.monotonic - c.began >= kFreshPairingSettingsWait;
+                    entry.candidate && !entry.peer.confirmed && now.monotonic - c.began >= s::kFreshPairingWait;
                 if (pairingTimedOut)
                     i.err << "peer[" << entry.peer.peerId << "] pairing timed out waiting for confirmed Settings\n";
                 if ((c.outbound && protocol.snapshot().phaseComplete) || pairingTimedOut)
@@ -649,11 +622,8 @@ void PeerDaemon::advance(s::SessionTime now) {
             i.retire(entry);
     }
     std::erase_if(i.entries, [](const auto& pair) { return pair.second->discard && !pair.second->connection; });
-    if (i.candidateAuthorized && now.monotonic < i.pairingUntil && now.monotonic >= i.nextPresence) {
-        if (i.services.presence)
-            i.services.presence(i.pairingAddress.empty() ? i.config.broadcastAddress : i.pairingAddress);
-        i.nextPresence = now.monotonic + 1s;
-    }
+    if (i.group.takePresenceDue(now.monotonic) && i.services.presence)
+        i.services.presence(i.group.pairingAddress().empty() ? i.config.broadcastAddress : i.group.pairingAddress());
 }
 
 ControlReply PeerDaemon::control(const Args& tokens) {
@@ -666,10 +636,10 @@ bool PeerDaemon::discovered(const std::string& address, const std::optional<std:
     auto* entry = i.byAddress(address);
 
     const bool availableForDiscovery = discoveryRequest && i.enabled && !i.legacyGuard &&
-                                       (!i.removal || i.removal->result) && !i.candidateAuthorized &&
+                                       (!i.removal || i.removal->result) && !i.group.pairingAuthorized() &&
                                        i.entries.size() < 2 &&
                                        (i.config.peerAddress.empty() || i.config.peerAddress == address);
-    if (i.blocked(address, hostName) && (!entry || !entry->candidate || i.pairingAddress != address))
+    if (i.blocked(address, hostName) && (!entry || !entry->candidate || i.group.pairingAddress() != address))
         return availableForDiscovery;
     if (!entry && !hostName.empty()) {
         for (const auto& [id, candidate] : i.entries) {
@@ -703,12 +673,11 @@ bool PeerDaemon::discovered(const std::string& address, const std::optional<std:
     if (!i.config.peerAddress.empty() && i.config.peerAddress != address)
         return false;
     if (availableForDiscovery) {
-        i.discoveryPairingAddress = address;
-        i.discoveryPairingUntil = i.now.monotonic + 30s;
+        i.group.observeSearch(address, i.now.monotonic);
     }
     if (initiate)
         return i.candidate(address) != nullptr || availableForDiscovery;
-    return i.candidateAuthorized && i.now.monotonic < i.pairingUntil;
+    return i.group.pairingOpen(i.now.monotonic);
 }
 
 void PeerDaemon::updateKeyboard(std::uint32_t channel, Bytes identity, Bytes serial, Bytes tail) {

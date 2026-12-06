@@ -3,6 +3,7 @@
 #include "logi/flow/lib/protocol/MarconiCrypto.hpp"
 
 #include <string_view>
+#include <vector>
 
 namespace logi::flow::lib {
 
@@ -23,6 +24,24 @@ inline constexpr int kDiscoveryReplyPeerDiscoveryPad{20};
 inline constexpr int kDiscoveryReplyPeerBeaconPad{29};
 inline constexpr std::string_view kBeaconTailBroadcast{"e9de"};
 inline constexpr std::string_view kBeaconTailDirected{"e9df"};
+
+enum class DiscoveryRoute {
+    Broadcast,
+    RequesterDiscovery,
+    RequesterDirected
+};
+
+struct DiscoveryTransmission {
+    DiscoveryRoute route;
+    DiscoveryKind kind;
+    std::uint8_t presenceFlag;
+    int padding;
+    std::string_view beaconTail{};
+};
+
+[[nodiscard]] std::vector<DiscoveryTransmission> discoveryPresencePlan();
+[[nodiscard]] std::vector<DiscoveryTransmission> discoveryReplyPlan(bool receivedOnDirectedPort,
+                                                                    bool includeDirectedPeerReply = false);
 
 struct DiscoveryObservation {
     Bytes keyId;

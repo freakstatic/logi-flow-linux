@@ -1,6 +1,6 @@
 #pragma once
 
-#include "logi/flow/session/PeerState.hpp"
+#include "logi/flow/lib/session/GroupSettings.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -11,13 +11,7 @@ namespace logi::flow::cli {
 
 using PersistedPeerState = session::PeerState;
 
-struct PersistedPeersState {
-    std::vector<PersistedPeerState> peers;
-    std::optional<std::uint32_t> preferredPeerChannel;
-    std::string preferredPeerId;
-
-    std::vector<PersistedPeerState> removedPeers;
-};
+using PersistedPeersState = session::PeerGroupState;
 
 [[nodiscard]] std::string defaultPeerStateFilePath();
 [[nodiscard]] PersistedPeersState loadPeerStates(const std::string& path);

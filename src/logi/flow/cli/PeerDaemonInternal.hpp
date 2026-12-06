@@ -7,6 +7,7 @@
 #include "logi/flow/cli/PeerDaemon.hpp"
 #include "logi/flow/cli/PeerFlowState.hpp"
 #include "logi/flow/cli/SocketUtil.hpp"
+#include "logi/flow/lib/session/GroupCoordinator.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -25,7 +26,6 @@ namespace w = lib;
 
 [[nodiscard]] std::optional<std::uint64_t> parseUnsignedToken(const std::string& text);
 [[nodiscard]] std::string makeRandomHexId();
-[[nodiscard]] bool sameDecodedSettings(const w::DecodedSettings& a, const w::DecodedSettings& b);
 }
 
 struct PeerDaemon::Impl {
@@ -70,11 +70,8 @@ struct PeerDaemon::Impl {
         bool start(session::SessionTime now);
     };
 
-    struct Removal {
+    struct Removal : session::GroupRemoval {
         std::string peerId;
-        std::vector<std::string> peerIds;
-        Bytes localBody;
-        Clock::time_point deadline;
         unsigned recipients{0};
         std::optional<Bytes> result;
     };
@@ -96,23 +93,13 @@ struct PeerDaemon::Impl {
     std::uint64_t nextConnection{0};
     std::uint64_t frames{0};
     std::string instance = peer_daemon_detail::makeRandomHexId();
-    std::string handoffPeer;
-    std::uint64_t handoffConnection{0};
-    std::uint64_t handoffRequest{0};
-    bool handoffPending{false};
-    Clock::time_point handoffDeadline;
+    session::GroupCoordinator group;
     std::shared_ptr<Removal> removal;
     std::vector<session::SettingsRemovalApplied> receivedRemovals;
     std::string candidateId;
     std::string pairingResultId;
-    std::string pairingAddress;
-    bool candidateAuthorized{false};
-    Clock::time_point pairingUntil;
-    std::string discoveryPairingAddress;
-    Clock::time_point discoveryPairingUntil;
     session::SessionTime now = session::SessionTime::now();
     Clock::time_point started{now.monotonic};
-    Clock::time_point nextPresence;
     AdvertisingState advertising;
 
     Impl(ServeConfig cfg, PersistedPeersState peers, Services effects, std::ostream& output, std::ostream& errors,

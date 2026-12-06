@@ -165,7 +165,8 @@ bool FlowSession::Impl::completeUpdateTopology(const wire::DecodedSettings& sett
 
 std::optional<wire::DecodedSettings> FlowSession::Impl::horizontalSettings() const {
     auto settings = receivedSettingsSnapshot ? receivedSettingsSnapshot : decodedSettingsBody(localSettingsBody);
-    if (!settings || settings->preferences.layout != "horizontal" || !completeUpdateTopology(*settings))
+    if (!settings || settings->preferences.layoutKind() != wire::SettingsLayout::Horizontal ||
+        !completeUpdateTopology(*settings))
         return {};
     return settings;
 }

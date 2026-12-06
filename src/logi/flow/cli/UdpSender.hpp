@@ -35,6 +35,10 @@ struct UdpSender {
     void sendBroadcastPresenceTo(const std::string& address, std::uint16_t port = cli::kFlowDiscoveryPort);
 
     void sendDiscoveryReplyTo(const std::string& address, std::uint16_t rxPort, bool includeDirectedPeerReply = false);
+
+private:
+    void sendDiscoveryTransmission(const std::string& address, std::uint16_t port,
+                                   const lib::DiscoveryTransmission& transmission);
 };
 
 }

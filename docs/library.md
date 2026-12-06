@@ -9,9 +9,13 @@ Logitech Flow (tested with **GCC 15** and **Clang 21**). Dependencies are OpenSS
 | `LogiFlow::Protocol` | Packet codecs, framing, OpenSSL cryptography, and per-instance identities. |
 | `LogiFlow::Session` | Connection lifecycle, settings, ownership, host handoff, and clipboard state (includes `Protocol`). |
 
-Your application owns networking, discovery/reconnect policy, persistence, HID switching, and OS
-clipboard access. See [`examples/SessionPeer.cpp`](../examples/SessionPeer.cpp) for an in-memory
-two-peer example.
+Your application owns networking, when to discover or reconnect, persistence, HID switching, and
+OS clipboard access. The library provides discovery packet sequences, group Settings operations,
+pairing admission helpers, and handoff routing state. The host still owns the event loop,
+connection scheduling, and commits to durable storage.
+See [`examples/SessionPeer.cpp`](../examples/SessionPeer.cpp) for an in-memory example with two
+saved peers, targeted handoff and clipboard traffic, reconnect, and selective removal. The
+installed-consumer test builds and runs it against the relocated library without CLI code.
 
 ## Build and install
 
@@ -70,7 +74,9 @@ for unmapped keyboards (channel `0` is valid).
 Domain headers under `logi/flow/lib/protocol/`:
 - `Channels.hpp` — typed Flow/keyboard channels, slots, and Settings-row conversions.
 - `Settings.hpp` — native Settings tables, reply planning, and serialization.
-- `Discovery.hpp` — LAN discovery frame builders and parsers.
+- `Discovery.hpp` — LAN discovery parsing and ordered presence/reply plans. Use
+  `discoveryPresencePlan()` or `discoveryReplyPlan()` to choose the packet kinds, destinations,
+  flags, and padding; encode each with `ProtocolContext::discoveryFrame()` and send it via UDP.
 - `DevicePackets.hpp` — `DeviceConnect` metadata and packet profiles.
 - `ProtocolIdentity.hpp` & `Packets.hpp` — identities and FARS packet envelopes.
 
@@ -117,6 +123,35 @@ new `FlowSession` to reconnect. Never log `sessionKey()` or `sessionKeyId()`.
 | `ClipboardPacket` | Route to `ClipboardSession` (below). |
 
 Only `SendFrame`, `PersistPeer`, and `CheckSettingsTopology` use the sink's boolean return value.
+
+### Coordinating multiple sessions
+
+Include `logi/flow/lib/session/GroupSettings.hpp` for operations shared by a group of sessions:
+
+- `placeHorizontalGroupPeer()` reorders the complete Settings rows while preserving channel and
+  keyboard mappings. Select a current snapshot, assign a new revision, and encode the result with
+  `ProtocolContext::settingsTableBody()`.
+- `broadcastGroupSettings()` queues the same Settings body on each selected session. The host checks
+  transport readiness first. A failed broadcast reports how many recipients were queued; queued
+  packets cannot be rolled back, and queue acceptance is not remote confirmation.
+- `groupRemovalPeerIds()` resolves an incoming removal against saved peer IDs using channel and
+  hostname. For native removal, build the broadcast and local Settings bodies with
+  `ProtocolContext::hostRemovalBodies()`. `GroupRemoval` stages the local update, merges overlapping
+  removals, and prepares the registry and Settings snapshot after the grace period. The host drains
+  the affected transports and persists the resulting registry and Settings.
+- `PeerGroupState`, `removeSavedGroupPeers()`, and `clearRemovedGroupRows()` maintain the in-memory
+  registry and Settings rows before the host commits them. `reconcileGroupSettings()` classifies
+  incoming tables as accepted, stale, or conflicting.
+
+Keep one `GroupCoordinator` (from `logi/flow/lib/session/GroupCoordinator.hpp`) for the peer group.
+It tracks pairing authorization, discovery admission, presence timing, and the active handoff
+across your `FlowSession` instances. Apply endpoint and removal policy before admitting or dialing
+a candidate; discovery alone does not confirm pairing. Use `disconnectedAction()` to decide when
+to wait, dial, or discard an expired candidate. Handoffs are pinned to a peer, connection generation,
+and request ID so stale acknowledgements cannot finish a different handoff.
+
+The daemon remains the reference for orchestrating these operations with discovery, pairing,
+reconnect, and handoff routing.
 
 ### Clipboard integration
 
