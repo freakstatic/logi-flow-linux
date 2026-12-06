@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 project(LogiFlowIndependentConsumer LANGUAGES CXX)
 include(CTest)
 
-find_package(LogiFlow 0.2.0 EXACT CONFIG REQUIRED)
+find_package(LogiFlow 1.0.0 EXACT CONFIG REQUIRED)
 
 add_executable(installed-consumer main.cpp)
 target_link_libraries(installed-consumer PRIVATE LogiFlow::Protocol)
